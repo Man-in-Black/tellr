@@ -621,6 +621,10 @@ Dank Modul-System gut nachrüstbar:
 - **Volltextsuche-Index** (lokaler Cache), Offline-Modus
 - **Freigaben** von Kalendern/Postfächern zwischen Tellr-Benutzern
 
+## Mitwirkende
+
+- **Sascha Jelinek** ([@Man-in-Black](https://github.com/Man-in-Black))
+
 ## Lizenz
 
 Tellr ist freie Software unter der **GNU Affero General Public License v3.0 oder neuer** (AGPL-3.0-or-later) – siehe [LICENSE](LICENSE).

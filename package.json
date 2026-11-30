@@ -2,7 +2,13 @@
   "name": "tellr",
   "private": true,
   "license": "AGPL-3.0-or-later",
-  "version": "1.0.0",
+  "contributors": [
+    {
+      "name": "Sascha Jelinek",
+      "url": "https://github.com/Man-in-Black"
+    }
+  ],
+  "version": "1.0.1",
   "description": "Tellr – modularer, selbst gehosteter Webmail-, Kalender-, Kontakte- und Aufgaben-Client",
   "workspaces": ["shared", "server", "web"],
   "scripts": {

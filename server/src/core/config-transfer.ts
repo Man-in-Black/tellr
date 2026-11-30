@@ -19,6 +19,8 @@ import { z } from 'zod';
 import {
   cleanDisplayName,
   CONFIG_FILE_FORMAT,
+  CONFIG_FILE_FORMATS_ACCEPTED,
+  type ConfigFileFormat,
   CONFIG_FILE_VERSION,
   type ConfigFile,
   type ConfigFileUser,
@@ -302,7 +304,9 @@ function deriveKey(passphrase: string, salt: Buffer, n: number, r: number, p: nu
   );
 }
 
-const aad = (kind: ConfigKind) => Buffer.from(`${CONFIG_FILE_FORMAT}:${CONFIG_FILE_VERSION}:${kind}`);
+/** Zusatzdaten der Verschlüsselung; Kuvert-Sicherungen tragen ihren eigenen Formatnamen darin */
+const aad = (kind: ConfigKind, format: ConfigFileFormat = CONFIG_FILE_FORMAT) =>
+  Buffer.from(`${format}:${CONFIG_FILE_VERSION}:${kind}`);
 
 async function seal(value: unknown, passphrase: string, kind: ConfigKind): Promise<ConfigSecretsBlock> {
   const salt = crypto.randomBytes(16);
@@ -335,13 +339,13 @@ const secretsBlockSchema = z.object({
   data: z.string(),
 });
 
-async function open(block: ConfigSecretsBlock, passphrase: string, kind: ConfigKind): Promise<SecretsPayload> {
+async function open(block: ConfigSecretsBlock, passphrase: string, kind: ConfigKind, format: ConfigFileFormat): Promise<SecretsPayload> {
   const b = parseSection(secretsBlockSchema, block, 'Zugangsdaten');
   if (b.n & (b.n - 1)) throw new BadRequestError('Zugangsdaten: ungültige Parameter');
   const key = await deriveKey(passphrase, Buffer.from(b.salt, 'base64'), b.n, b.r, b.p);
   try {
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(b.iv, 'base64'));
-    decipher.setAAD(aad(kind));
+    decipher.setAAD(aad(kind, format));
     decipher.setAuthTag(Buffer.from(b.tag, 'base64'));
     const plain = Buffer.concat([decipher.update(Buffer.from(b.data, 'base64')), decipher.final()]).toString('utf8');
     return JSON.parse(plain) as SecretsPayload;
@@ -390,11 +394,12 @@ interface UserRowLite {
 /* ═════════════════════════════ Ablauf ═════════════════════════════ */
 
 const fileSchema = z.object({
-  format: z.literal(CONFIG_FILE_FORMAT),
+  format: z.enum(CONFIG_FILE_FORMATS_ACCEPTED),
   version: z.number().int().min(1),
   kind: z.enum(['user', 'system']),
   exportedAt: z.string().max(100),
   tellrVersion: z.string().max(100).optional(),
+  kuvertVersion: z.string().max(100).optional(),
   exportedBy: z.string().max(300).optional(),
   labels: z.record(z.string(), z.string().max(300)).optional(),
   sections: z.record(z.string().max(100), z.unknown()),
@@ -529,7 +534,7 @@ export class ConfigTransfer {
       );
     }
     let secrets: SecretsPayload = {};
-    if (file.secrets && opts.passphrase) secrets = await open(file.secrets as ConfigSecretsBlock, opts.passphrase, file.kind);
+    if (file.secrets && opts.passphrase) secrets = await open(file.secrets as ConfigSecretsBlock, opts.passphrase, file.kind, file.format);
     const withSecrets = !!(file.secrets && opts.passphrase);
     const wanted = opts.sections?.length ? new Set(opts.sections) : null;
     let restart = false;

@@ -4,6 +4,9 @@
  */
 
 export const CONFIG_FILE_FORMAT = 'tellr-config';
+/** Formate, die der Import annimmt: Tellr selbst und Sicherungen aus Kuvert (dem Vorgänger von Tellr) */
+export const CONFIG_FILE_FORMATS_ACCEPTED = [CONFIG_FILE_FORMAT, 'kuvert-config'] as const;
+export type ConfigFileFormat = (typeof CONFIG_FILE_FORMATS_ACCEPTED)[number];
 export const CONFIG_FILE_VERSION = 1;
 
 export type ConfigKind = 'user' | 'system';
@@ -49,11 +52,13 @@ export interface ConfigFileUser {
 }
 
 export interface ConfigFile {
-  format: typeof CONFIG_FILE_FORMAT;
+  format: ConfigFileFormat;
   version: number;
   kind: ConfigKind;
   exportedAt: string;
   tellrVersion: string;
+  /** Nur in Sicherungen aus Kuvert */
+  kuvertVersion?: string;
   /** E-Mail-Adresse des exportierenden Benutzers */
   exportedBy: string;
   /** Bezeichnungen der enthaltenen Abschnitte (zur Anzeige beim Import) */

@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { AlertTriangle, CheckCircle2, Download, FileJson, KeyRound, Upload, XCircle } from 'lucide-react';
 import {
-  CONFIG_FILE_FORMAT,
+  CONFIG_FILE_FORMATS_ACCEPTED,
   type ConfigFile,
   type ConfigImportResult,
   type ConfigImportSectionResult,
@@ -278,7 +278,9 @@ function ImportCard({ mode }: { mode: Mode }) {
     if (!f) return;
     try {
       const parsed = JSON.parse(await f.text()) as ConfigFile;
-      if (parsed?.format !== CONFIG_FILE_FORMAT || typeof parsed.sections !== 'object') throw new Error('Keine Tellr-Konfigurationsdatei');
+      if (!(CONFIG_FILE_FORMATS_ACCEPTED as readonly string[]).includes(String(parsed?.format)) || typeof parsed.sections !== 'object') {
+        throw new Error('Keine Tellr- oder Kuvert-Konfigurationsdatei');
+      }
       if (parsed.kind !== expectedKind) {
         throw new Error(
           expectedKind === 'user'
@@ -368,6 +370,7 @@ function ImportCard({ mode }: { mode: Mode }) {
             <span className="text-muted">exportiert {formatDate(file.exportedAt)}</span>
             {file.exportedBy && <span className="text-muted">von {file.exportedBy}</span>}
             {file.tellrVersion && <span className="text-muted">Tellr {file.tellrVersion}</span>}
+            {!file.tellrVersion && file.kuvertVersion && <span className="text-muted">aus Kuvert {file.kuvertVersion}</span>}
             <Badge tone={file.secrets ? 'success' : 'neutral'}>{file.secrets ? 'mit verschlüsselten Zugangsdaten' : 'ohne Zugangsdaten'}</Badge>
           </div>
 

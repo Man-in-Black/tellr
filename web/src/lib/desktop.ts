@@ -1,5 +1,5 @@
 /**
- * Tellr-Desktop-App (in Vorbereitung): Electron-Hülle um diese Oberfläche, eigenes Projekt
+ * Tellr-Desktop-App: Electron-Hülle um diese Oberfläche, eigenes Projekt
  * https://github.com/Man-in-Black/tellr-desktop. Im Browser ist `desktop` undefined;
  * in der App stellt deren preload.js die Schnittstelle bereit. Änderungen hier nur
  * abwärtskompatibel, denn ältere App-Versionen laden immer die aktuelle Oberfläche.

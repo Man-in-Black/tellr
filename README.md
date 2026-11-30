@@ -490,14 +490,13 @@ damit nach Sekunden durchsuchbar –, danach werden Nachrichtentexte und Anhangn
 
 ## Desktop-App
 
-> Die Desktop-App für Tellr ist noch in Vorbereitung.
-
-**Tellr Desktop** wird eine schlanke Hülle (Electron) um die
+[Tellr Desktop](https://github.com/Man-in-Black/tellr-desktop) ist eine schlanke Hülle (Electron) um die
 Tellr-Oberfläche für Linux, Windows und macOS: eigenes Fenster, Symbol im Infobereich mit Hinweis auf neue
 Nachrichten, Autostart und mailto:-Links aus dem System. Links auf andere Seiten öffnen im Standardbrowser des
 Systems – Chromium-Browser nehmen dafür das zuletzt aktive Profil, anders als eine installierte PWA, die immer
 ihr eigenes Profil verwendet. Die App lädt die Oberfläche vom Server; neue Tellr-Funktionen brauchen also kein
 App-Update. Web Push entfällt dort, Benachrichtigungen kommen, solange die App läuft.
+Pakete für alle Systeme gibt es unter [Releases](https://github.com/Man-in-Black/tellr-desktop/releases/latest).
 
 ---
 

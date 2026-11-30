@@ -1,0 +1,228 @@
+/* FullCalendar an die Tellr-Design-Tokens anpassen (hell/dunkel) */
+.tellr-cal {
+  --fc-border-color: var(--k-border);
+  --fc-page-bg-color: var(--k-surface);
+  --fc-neutral-bg-color: var(--k-surface-2);
+  --fc-neutral-text-color: var(--k-muted);
+  --fc-today-bg-color: color-mix(in srgb, var(--k-primary) 7%, transparent);
+  --fc-now-indicator-color: var(--k-danger);
+  --fc-list-event-hover-bg-color: var(--k-hover);
+  --fc-highlight-color: color-mix(in srgb, var(--k-primary) 16%, transparent);
+  --fc-non-business-color: color-mix(in srgb, var(--k-surface-2) 55%, transparent);
+  --fc-event-border-color: transparent;
+  --fc-small-font-size: 0.8em;
+  font-size: 12px;
+  height: 100%;
+}
+
+.tellr-cal .fc {
+  height: 100%;
+}
+
+.tellr-cal a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.tellr-cal .fc-col-header-cell-cushion {
+  padding: 6px 4px;
+  font-weight: 600;
+  color: var(--k-muted);
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+
+.tellr-cal .fc-timegrid-slot-label-cushion,
+.tellr-cal .fc-timegrid-axis-cushion {
+  color: var(--k-muted);
+  font-size: 11px;
+}
+
+.tellr-cal .fc-timegrid-slot {
+  height: 2.2em;
+}
+
+.tellr-cal .fc-daygrid-day-number {
+  color: var(--k-fg);
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
+.tellr-cal .fc-day-other .fc-daygrid-day-number {
+  color: var(--k-muted);
+  opacity: 0.6;
+}
+
+.tellr-cal .fc-day-today .fc-daygrid-day-number {
+  background: var(--k-primary);
+  color: var(--k-primary-fg);
+  border-radius: 9999px;
+  min-width: 22px;
+  height: 22px;
+  margin: 3px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tellr-cal .fc-event {
+  border-radius: 4px;
+  cursor: pointer;
+  border-width: 0;
+  box-shadow: 0 1px 1px rgb(0 0 0 / 0.08);
+}
+
+.tellr-cal .fc-timegrid-event .fc-event-main {
+  padding: 2px 4px;
+}
+
+.tellr-cal .fc-daygrid-event {
+  padding: 0 3px;
+}
+
+.tellr-cal .fc-daygrid-dot-event:hover,
+.tellr-cal .fc-daygrid-dot-event.fc-event-mirror {
+  background: var(--k-hover);
+}
+
+.tellr-cal .fc-event.is-cancelled .fc-event-title {
+  text-decoration: line-through;
+  opacity: 0.8;
+}
+
+.tellr-cal .fc-event.is-tentative {
+  background-image: repeating-linear-gradient(45deg, transparent 0 5px, rgb(255 255 255 / 0.22) 5px 10px);
+}
+
+/* Abwesend: dichter und dunkler schraffiert als „Mit Vorbehalt“ und in Gegenrichtung */
+.tellr-cal .fc-event.is-oof {
+  background-image: repeating-linear-gradient(-45deg, transparent 0 4px, rgb(0 0 0 / 0.28) 4px 8px);
+}
+
+.tellr-cal .fc-event.is-free {
+  opacity: 0.65;
+}
+
+.tellr-cal .fc-event.is-pending {
+  outline: 1.5px dashed rgb(255 255 255 / 0.8);
+  outline-offset: -3px;
+}
+
+.tellr-cal .fc-list {
+  border-color: var(--k-border);
+}
+
+.tellr-cal .fc-list-day-cushion {
+  background: var(--k-surface-2);
+}
+
+.tellr-cal .fc-list-event:hover td {
+  background: var(--k-hover);
+}
+
+.tellr-cal .fc-list-empty {
+  background: var(--k-surface);
+  color: var(--k-muted);
+}
+
+.tellr-cal .fc-popover {
+  background: var(--k-surface);
+  border-color: var(--k-border);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.18);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.tellr-cal .fc-popover-header {
+  background: var(--k-surface-2);
+  color: var(--k-fg);
+}
+
+.tellr-cal .fc-more-link {
+  color: var(--k-muted);
+  font-size: 11px;
+}
+
+.tellr-cal .fc-scrollgrid {
+  border-radius: 0;
+}
+
+.tellr-cal .fc-theme-standard .fc-scrollgrid {
+  border-left: 0;
+  border-right: 0;
+}
+
+/* Serientermine: Wiederholungssymbol vor dem Titel; einzeln geänderte Termine durchgestrichen (wie Outlook) */
+.tellr-cal .fc-event.is-recurring .fc-event-title::before,
+.tellr-cal .fc-list-event.is-recurring .fc-list-event-title a::before {
+  content: '';
+  display: inline-block;
+  width: 0.95em;
+  height: 0.95em;
+  margin-right: 3px;
+  vertical-align: -0.12em;
+  background-color: currentColor;
+  opacity: 0.85;
+  -webkit-mask: var(--k-repeat-icon) center / contain no-repeat;
+  mask: var(--k-repeat-icon) center / contain no-repeat;
+}
+
+.tellr-cal .fc-event.is-recurring,
+.tellr-cal .fc-list-event.is-recurring {
+  --k-repeat-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m17 2 4 4-4 4'/%3E%3Cpath d='M3 11v-1a4 4 0 0 1 4-4h14'/%3E%3Cpath d='m7 22-4-4 4-4'/%3E%3Cpath d='M21 13v1a4 4 0 0 1-4 4H3'/%3E%3C/svg%3E");
+}
+
+.tellr-cal .fc-event.is-exception,
+.tellr-cal .fc-list-event.is-exception {
+  --k-repeat-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m17 2 4 4-4 4'/%3E%3Cpath d='M3 11v-1a4 4 0 0 1 4-4h14'/%3E%3Cpath d='m7 22-4-4 4-4'/%3E%3Cpath d='M21 13v1a4 4 0 0 1-4 4H3'/%3E%3Cpath d='M3 3l18 18'/%3E%3C/svg%3E");
+}
+
+/* Terminkacheln (Woche/Tag): Ort, Online-Besprechung, Organisator unter dem Titel.
+   Spaltenumbruch + overflow: Zeilen, die nicht mehr passen, rutschen in eine zweite, unsichtbare
+   Spalte und verschwinden ganz, statt halb angeschnitten zu werden. */
+.tellr-cal .fc-timegrid-event .k-ev-body {
+  display: flex;
+  flex-direction: column;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  overflow: hidden;
+}
+
+.tellr-cal .fc-timegrid-event .k-ev-body > * {
+  flex: none;
+  width: 100%;
+}
+
+.tellr-cal .k-ev-meta {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 1px;
+  font-size: 0.9em;
+  line-height: 1.35;
+  opacity: 0.9;
+  white-space: nowrap;
+}
+
+.tellr-cal .fc-event-title + .k-ev-meta {
+  margin-top: 3px;
+}
+
+.tellr-cal .k-ev-meta svg {
+  width: 1em;
+  height: 1em;
+  flex-shrink: 0;
+}
+
+.tellr-cal .k-ev-meta span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Kurze Termine (einzeilig): kein Platz für Zusatzangaben */
+.tellr-cal .fc-timegrid-event-short .k-ev-meta {
+  display: none;
+}

@@ -1,0 +1,93 @@
+services:
+  tellr:
+    # Fertiges Image aus der GitHub Container Registry (amd64 + arm64).
+    # Selbst bauen: docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+    image: ghcr.io/man-in-black/tellr:${TELLR_VERSION:-latest}
+    container_name: tellr
+    restart: unless-stopped
+    ports:
+      # Hinter einem Reverse Proxy auf dem Host nur lokal veröffentlichen ("127.0.0.1:8080:8080") und in der .env
+      # TRUST_PROXY auf das Docker-Gateway setzen (z. B. 172.18.0.1 oder 172.16.0.0/12): Verbindungen vom Host kommen
+      # über docker-proxy von dort. Ohne TRUST_PROXY vertraut Tellr nur Loopback (siehe .env.example).
+      - "8080:8080"
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /data
+      MEILI_URL: http://meilisearch:7700
+    volumes:
+      - tellr-data:/data
+    depends_on:
+      - meilisearch
+
+  # Volltext-Suchindex für die Suche über alle Konten (nur intern erreichbar)
+  meilisearch:
+    image: getmeili/meilisearch:v1.58
+    container_name: tellr-meilisearch
+    restart: unless-stopped
+    environment:
+      MEILI_ENV: production
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:?Bitte MEILI_MASTER_KEY in der .env setzen (z. B. mit openssl rand -hex 32)}
+      MEILI_NO_ANALYTICS: "true"
+      # Ohne WARN protokolliert Meilisearch jede einzelne HTTP-Anfrage des Indexers
+      MEILI_LOG_LEVEL: ${MEILI_LOG_LEVEL:-WARN}
+    volumes:
+      - meili-data:/meili_data
+
+  # Lokales LLM für den KI-Assistenten (optional):
+  #   docker compose --profile ai up -d
+  #   docker compose exec ollama ollama pull llama3.1:8b
+  ollama:
+    image: ollama/ollama:latest
+    container_name: tellr-ollama
+    profiles: ["ai"]
+    restart: unless-stopped
+    volumes:
+      - ollama-models:/root/.ollama
+    # NVIDIA-GPU nutzen (nvidia-container-toolkit erforderlich):
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  # Anrufe im Team-Chat (optional, Audio/Video/Bildschirm/Whiteboard):
+  #   LIVEKIT_URL, LIVEKIT_API_KEY und LIVEKIT_API_SECRET in der .env setzen, dann
+  #   docker compose --profile meet up -d
+  # Die Signalisierung läuft über Tellr (wss://<tellr>/api/meet/lk); für die Medien müssen
+  # TCP 7881 und UDP 7882 von außen erreichbar sein (Firewall/Portweiterleitung).
+  livekit:
+    image: livekit/livekit-server:v1.13
+    container_name: tellr-livekit
+    profiles: ["meet"]
+    restart: unless-stopped
+    ports:
+      - "7881:7881"
+      - "7882:7882/udp"
+    environment:
+      LIVEKIT_CONFIG: |
+        port: 7880
+        log_level: info
+        rtc:
+          tcp_port: 7881
+          udp_port: 7882
+          # Öffentliche IP per STUN ermitteln (hinter NAT); bei fester IP stattdessen node_ip setzen
+          use_external_ip: true
+        keys:
+          ${LIVEKIT_API_KEY:-tellr}: ${LIVEKIT_API_SECRET:-}
+        # Räume legt nur Tellr an (vor jedem Beitritt) – mit einem von LiveKit erneuerten Token lässt sich ein
+        # beendeter Anruf so nicht wieder eröffnen
+        room:
+          auto_create: false
+        # Meldet Beitritte sofort an Tellr – Unberechtigte (z. B. entfernte Mitglieder) fliegen dann sofort raus
+        webhook:
+          api_key: ${LIVEKIT_API_KEY:-tellr}
+          urls:
+            - http://tellr:8080/api/meet/livekit/webhook
+
+volumes:
+  tellr-data:
+  meili-data:
+  ollama-models:

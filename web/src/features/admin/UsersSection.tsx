@@ -20,13 +20,14 @@ import {
   Users,
   UserX,
 } from 'lucide-react';
-import type { AccountInfo, AdminUser, RolesView, SessionInfo } from '@tellr/shared';
+import type { AccountInfo, AdminUser, Role, RolesView, SessionInfo, UserGroup } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { useAppInfo } from '@/lib/queries';
 import {
   Avatar,
   Badge,
   Button,
+  Checkbox,
   ColorDot,
   CopyButton,
   Drawer,
@@ -49,6 +50,34 @@ import { parseUserAgent, relativeTime } from '@/features/profile/format';
 import { overviewKey } from './OverviewSection';
 
 const usersKey = ['admin', 'users'] as const;
+const rolesKey = ['admin', 'roles'] as const;
+const groupsKey = ['admin', 'groups'] as const;
+
+interface UserRole {
+  role: Role;
+  /** Dem Benutzer direkt zugewiesen */
+  direct: boolean;
+  /** Namen der Gruppen, über die der Benutzer die Rolle hat */
+  groups: string[];
+}
+
+/** Rollen je Benutzer samt Herkunft (direkt oder über Gruppen) und lesbare Berechtigungsnamen */
+function useUserRoles() {
+  const { data: rolesView } = useQuery({ queryKey: rolesKey, queryFn: () => api<RolesView>('/admin/roles') });
+  const { data: groups } = useQuery({ queryKey: groupsKey, queryFn: () => api<UserGroup[]>('/admin/groups') });
+  return useMemo(() => {
+    const groupName = new Map((groups ?? []).map((g) => [g.id, g.name]));
+    const roles = rolesView?.roles ?? [];
+    const rolesFor = (u: AdminUser): UserRole[] =>
+      roles.flatMap((role) => {
+        const direct = role.userIds.includes(u.id);
+        const via = role.groupIds.filter((g) => u.groupIds.includes(g)).map((g) => groupName.get(g) ?? 'Gruppe');
+        return direct || via.length ? [{ role, direct, groups: via }] : [];
+      });
+    const permLabel = new Map((rolesView?.permissions ?? []).map((p) => [p.id, `${p.moduleName}: ${p.label}`]));
+    return { roles, loaded: !!rolesView, rolesFor, permLabel };
+  }, [rolesView, groups]);
+}
 
 /** Zufälliges, gut lesbares Startpasswort */
 export function generatePassword(len = 14): string {
@@ -64,10 +93,9 @@ export function UsersSection() {
   const [params, setParams] = useSearchParams();
   const { confirm, dialog } = useConfirm();
   const { data: users, isLoading } = useQuery({ queryKey: usersKey, queryFn: () => api<AdminUser[]>('/admin/users') });
-  const { data: rolesView } = useQuery({ queryKey: ['admin', 'roles'], queryFn: () => api<RolesView>('/admin/roles') });
-  /** Rollen eines Benutzers – direkt oder über eine seiner Gruppen */
-  const rolesOf = (u: AdminUser) =>
-    (rolesView?.roles ?? []).filter((r) => r.userIds.includes(u.id) || r.groupIds.some((g) => u.groupIds.includes(g))).map((r) => r.name);
+  const { rolesFor } = useUserRoles();
+  /** Rollennamen eines Benutzers – direkt oder über eine seiner Gruppen */
+  const rolesOf = (u: AdminUser) => rolesFor(u).map((r) => r.role.name);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'admins' | 'guests' | 'disabled' | 'no2fa' | 'nosso'>('all');
   const [creating, setCreating] = useState(false);
@@ -258,6 +286,20 @@ export function UsersSection() {
                         {u.id === app?.user?.id && <Badge>Du</Badge>}
                       </span>
                       <span className="block truncate text-xs text-muted">{u.email}</span>
+                      {/* Auf schmalen Bildschirmen fehlt die Spalte „Rolle“ */}
+                      {(u.isAdmin || rolesOf(u).length > 0) && (
+                        <span className="mt-1 flex flex-wrap gap-1 md:hidden">
+                          {u.isAdmin ? (
+                            <Badge tone="primary">Super-Admin</Badge>
+                          ) : (
+                            rolesOf(u).map((n) => (
+                              <Badge key={n} tone="info">
+                                {n}
+                              </Badge>
+                            ))
+                          )}
+                        </span>
+                      )}
                     </span>
                   </button>
                 </Td>
@@ -381,7 +423,13 @@ function CreateUserDialog({ onClose, onCreated }: { onClose: () => void; onCreat
 }
 
 function EditUserDialog({ user, isSelf, onClose, onSaved }: { user: AdminUser; isSelf: boolean; onClose: () => void; onSaved: () => void }) {
+  const qc = useQueryClient();
   const { confirm, dialog } = useConfirm();
+  const { roles, loaded: rolesLoaded, rolesFor } = useUserRoles();
+  const viaGroups = new Map(rolesFor(user).map((r) => [r.role.id, r.groups]));
+  /** Geänderte direkte Zuweisungen (Rollen-ID → zugewiesen) */
+  const [roleChanges, setRoleChanges] = useState<Record<string, boolean>>({});
+  const isDirect = (r: Role) => roleChanges[r.id] ?? r.userIds.includes(user.id);
   const [emailSelfSet, setEmailSelfSet] = useState(!!user.emailSelfSet);
   const confirmEmail = useMutation({
     mutationFn: () => api(`/admin/users/${user.id}/confirm-email`, { method: 'POST' }),
@@ -398,13 +446,23 @@ function EditUserDialog({ user, isSelf, onClose, onSaved }: { user: AdminUser; i
   const [isGuest, setIsGuest] = useState(!!user.isGuest);
   const [disabled, setDisabled] = useState(user.disabled);
   const m = useMutation({
-    mutationFn: () => api(`/admin/users/${user.id}`, { method: 'PATCH', body: { name, email, isAdmin, isGuest, disabled } }),
+    mutationFn: async () => {
+      await api(`/admin/users/${user.id}`, { method: 'PATCH', body: { name, email, isAdmin, isGuest, disabled } });
+      // Direkte Rollenzuweisungen: nur geänderte Rollen speichern
+      for (const r of roles) {
+        const want = roleChanges[r.id];
+        if (want === undefined || want === r.userIds.includes(user.id)) continue;
+        const userIds = want ? [...r.userIds, user.id] : r.userIds.filter((id) => id !== user.id);
+        await api(`/admin/roles/${r.id}`, { method: 'PATCH', body: { userIds } });
+      }
+    },
     onSuccess: () => {
       toast.success('Gespeichert');
       onSaved();
       onClose();
     },
     onError: (err) => toast.error(errorMessage(err)),
+    onSettled: () => qc.invalidateQueries({ queryKey: rolesKey }),
   });
   return (
     <Modal
@@ -479,6 +537,40 @@ function EditUserDialog({ user, isSelf, onClose, onSaved }: { user: AdminUser; i
           {isGuest !== !!user.isGuest && <p className="text-xs text-muted">Die Person wird dabei abgemeldet und sieht beim nächsten Login die passende Oberfläche.</p>}
           {isSelf && <p className="text-xs text-muted">Rolle und Status des eigenen Kontos können nicht geändert werden.</p>}
         </div>
+        {rolesLoaded && (
+          <div className="space-y-3 rounded-xl border border-border p-3">
+            <div className="text-xs font-semibold uppercase tracking-wider text-subtle">Rollen</div>
+            {roles.length === 0 ? (
+              <p className="text-sm text-muted">Noch keine Rollen angelegt (Admin → Rollen).</p>
+            ) : (
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                {roles.map((r) => {
+                  const groups = viaGroups.get(r.id) ?? [];
+                  return (
+                    <Checkbox
+                      key={r.id}
+                      checked={isDirect(r)}
+                      onChange={(v) => setRoleChanges((c) => ({ ...c, [r.id]: v }))}
+                      label={
+                        <span>
+                          {r.name}
+                          {groups.length > 0 && <span className="text-muted"> · auch über {groups.join(', ')}</span>}
+                          {r.description && <span className="block text-xs text-muted">{r.description}</span>}
+                        </span>
+                      }
+                    />
+                  );
+                })}
+              </div>
+            )}
+            {(isAdmin || isGuest) && roles.length > 0 && (
+              <p className="text-xs text-muted">
+                {isAdmin ? 'Super-Admins dürfen ohnehin alles' : 'Gäste erhalten über Rollen keine Berechtigungen'} – die Rollen wirken erst wieder für normale
+                Benutzer.
+              </p>
+            )}
+          </div>
+        )}
       </div>
       {dialog}
     </Modal>
@@ -524,6 +616,7 @@ function PasswordDialog({ user, onClose, onSaved }: { user: AdminUser; onClose: 
 /* ───────────────────────────── Details ───────────────────────────── */
 
 function UserDrawer({ user, onClose }: { user: AdminUser | null; onClose: () => void }) {
+  const { rolesFor, permLabel } = useUserRoles();
   const { data: accounts, isLoading: la } = useQuery({
     queryKey: ['admin', 'users', user?.id, 'accounts'],
     queryFn: () => api<AccountInfo[]>(`/admin/users/${user!.id}/accounts`),
@@ -574,6 +667,36 @@ function UserDrawer({ user, onClose }: { user: AdminUser | null; onClose: () => 
             </div>
           ))}
         </dl>
+
+        <section>
+          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-subtle">Rollen und Berechtigungen</h3>
+          {user.isAdmin ? (
+            <p className="text-sm text-muted">Super-Admin – darf alles, unabhängig von Rollen.</p>
+          ) : user.isGuest ? (
+            <p className="text-sm text-muted">Gast – Rollen wirken für Gäste nicht.</p>
+          ) : !rolesFor(user).length ? (
+            <p className="text-sm text-muted">Keine Rollen – normale Benutzerrechte.</p>
+          ) : (
+            <ul className="space-y-1.5">
+              {rolesFor(user).map(({ role, direct, groups }) => (
+                <li key={role.id} className="rounded-xl border border-border px-3 py-2 text-sm">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-medium">{role.name}</span>
+                    {direct && <Badge>direkt</Badge>}
+                    {groups.map((g) => (
+                      <Badge key={g} tone="info">
+                        über {g}
+                      </Badge>
+                    ))}
+                  </div>
+                  <div className="mt-1 text-xs text-muted">
+                    {role.permissions.length ? role.permissions.map((p) => permLabel.get(p) ?? p).join(' · ') : 'Keine Berechtigungen'}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
 
         <section>
           <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-subtle">Verbundene Konten</h3>

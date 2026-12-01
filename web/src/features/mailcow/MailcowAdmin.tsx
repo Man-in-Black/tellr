@@ -8,6 +8,8 @@ import { toast } from 'sonner';
 import { Activity, CheckCircle2, HardDrive, Pencil, Plug, Plus, Server, Trash2, XCircle } from 'lucide-react';
 import type { MailcowInstanceInfo } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
+import { can } from '@/lib/permissions';
+import { useAppInfo } from '@/lib/queries';
 import {
   Badge,
   Button,
@@ -36,6 +38,10 @@ export function MailcowAdmin() {
   const [editing, setEditing] = useState<MailcowInstanceInfo | 'new' | null>(null);
   const { confirm, dialog } = useConfirm();
   const qc = useQueryClient();
+  const user = useAppInfo().data?.user;
+  // Anbindung (Instanzen mit API-Schlüssel) und Postfachverwaltung sind getrennte Berechtigungen
+  const canConfig = can(user, 'mailcow.config');
+  const canManage = can(user, 'mailcow.manage');
 
   useEffect(() => {
     if (!instances?.length) setSelected(undefined);
@@ -73,9 +79,11 @@ export function MailcowAdmin() {
         title="mailcow"
         description="Postfächer, Aliasse und Quarantäne deines mailcow-Servers direkt aus Tellr verwalten. Benutzer erhalten Self-Service für ihre verknüpften Postfächer."
         actions={
-          <Button variant="primary" icon={<Plus className="h-4 w-4" />} onClick={() => setEditing('new')}>
-            Instanz verbinden
-          </Button>
+          canConfig && (
+            <Button variant="primary" icon={<Plus className="h-4 w-4" />} onClick={() => setEditing('new')}>
+              Instanz verbinden
+            </Button>
+          )
         }
       />
 
@@ -84,13 +92,19 @@ export function MailcowAdmin() {
       ) : !instances?.length ? (
         <Card>
           <EmptyState icon={<Plug />} title="Noch keine mailcow-Instanz verbunden">
-            Lege in mailcow unter <em>System → Konfiguration → Zugang → API</em> einen <strong>Lese-/Schreib-Schlüssel</strong> an und gib die IP-Adresse
-            des Tellr-Servers frei.
-            <div className="mt-4">
-              <Button variant="primary" onClick={() => setEditing('new')}>
-                Instanz verbinden
-              </Button>
-            </div>
+            {canConfig ? (
+              <>
+                Lege in mailcow unter <em>System → Konfiguration → Zugang → API</em> einen <strong>Lese-/Schreib-Schlüssel</strong> an und gib die
+                IP-Adresse des Tellr-Servers frei.
+                <div className="mt-4">
+                  <Button variant="primary" onClick={() => setEditing('new')}>
+                    Instanz verbinden
+                  </Button>
+                </div>
+              </>
+            ) : (
+              'Eine Instanz verbindet, wer für mailcow die Berechtigung „Anbindung einrichten“ hat.'
+            )}
           </EmptyState>
         </Card>
       ) : (
@@ -113,35 +127,49 @@ export function MailcowAdmin() {
                 <div className="text-xs text-muted">{current?.baseUrl}</div>
               </div>
             )}
-            <Badge tone="neutral">Schlüssel {current?.keyHint}</Badge>
-            <div className="ml-auto flex flex-wrap gap-2">
-              <Button size="sm" icon={<Activity className="h-3.5 w-3.5" />} onClick={test}>
-                Testen
-              </Button>
-              <Button size="sm" icon={<Pencil className="h-3.5 w-3.5" />} onClick={() => current && setEditing(current)}>
-                Bearbeiten
-              </Button>
-              <Button size="sm" variant="ghost" className="text-danger" icon={<Trash2 className="h-3.5 w-3.5" />} onClick={remove}>
-                Entfernen
-              </Button>
-            </div>
+            {canConfig && (
+              <>
+                <Badge tone="neutral">Schlüssel {current?.keyHint}</Badge>
+                <div className="ml-auto flex flex-wrap gap-2">
+                  <Button size="sm" icon={<Activity className="h-3.5 w-3.5" />} onClick={test}>
+                    Testen
+                  </Button>
+                  <Button size="sm" icon={<Pencil className="h-3.5 w-3.5" />} onClick={() => current && setEditing(current)}>
+                    Bearbeiten
+                  </Button>
+                  <Button size="sm" variant="ghost" className="text-danger" icon={<Trash2 className="h-3.5 w-3.5" />} onClick={remove}>
+                    Entfernen
+                  </Button>
+                </div>
+              </>
+            )}
           </Card>
 
-          <Tabs<Tab>
-            value={tab}
-            onChange={setTab}
-            tabs={[
-              { value: 'overview', label: 'Übersicht' },
-              { value: 'mailboxes', label: 'Postfächer' },
-              { value: 'domains', label: 'Domains' },
-              { value: 'aliases', label: 'Aliasse' },
-              { value: 'quarantine', label: 'Quarantäne' },
-              { value: 'sync', label: 'Sync-Jobs' },
-              { value: 'links', label: 'Verknüpfungen' },
-            ]}
-          />
+          {!canManage && (
+            <Card>
+              <EmptyState icon={<Server />} title="Nur Anbindung">
+                Postfächer, Aliasse und Verknüpfungen verwaltet, wer für mailcow die Berechtigung „Postfächer verwalten“ hat.
+              </EmptyState>
+            </Card>
+          )}
 
-          {current && (
+          {canManage && (
+            <Tabs<Tab>
+              value={tab}
+              onChange={setTab}
+              tabs={[
+                { value: 'overview', label: 'Übersicht' },
+                { value: 'mailboxes', label: 'Postfächer' },
+                { value: 'domains', label: 'Domains' },
+                { value: 'aliases', label: 'Aliasse' },
+                { value: 'quarantine', label: 'Quarantäne' },
+                { value: 'sync', label: 'Sync-Jobs' },
+                { value: 'links', label: 'Verknüpfungen' },
+              ]}
+            />
+          )}
+
+          {canManage && current && (
             <div key={current.id} className="animate-fade-in">
               {tab === 'overview' && <Overview instance={current} />}
               {tab === 'mailboxes' && <MailboxesTab instance={current} />}

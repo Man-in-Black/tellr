@@ -129,6 +129,21 @@ export interface ServerModule {
   shutdown?(): void | Promise<void>;
   /** Abschnitte für Export/Import der Konfiguration (Admin-Konfiguration, persönliche Zugangsdaten …) */
   configSections?: ConfigSection[];
+  /**
+   * Berechtigungen, die sich über Rollen vergeben lassen (ID = `<modul>.<kind>`). Routen prüfen sie mit
+   * requirePermission(req, '<modul>.config') – Super-Admins dürfen immer alles.
+   */
+  permissions?: ModulePermission[];
+}
+
+/**
+ * Berechtigung eines Moduls: config = Anbindung einrichten (Adresse, Zugangsdaten, Test),
+ * manage = Inhalte verwalten (Postfächer, Nebenstellen …). Ohne label die Standardbeschriftung.
+ */
+export interface ModulePermission {
+  kind: 'config' | 'manage';
+  label?: string;
+  description?: string;
 }
 
 export function defineModule(m: ServerModule): ServerModule {

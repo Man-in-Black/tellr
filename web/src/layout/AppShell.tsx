@@ -244,7 +244,7 @@ function Sidebar({ main, system, collapsed, onToggle }: { main: NavItem[]; syste
               {!collapsed && (
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium">{user?.name}</span>
-                  <span className="block truncate text-xs text-muted">{user?.isAdmin ? 'Administrator' : user?.email}</span>
+                  <span className="block truncate text-xs text-muted">{user?.isAdmin ? 'Super-Admin' : user?.email}</span>
                 </span>
               )}
               {!collapsed && <MoreHorizontal className="h-4 w-4 shrink-0 text-subtle" />}

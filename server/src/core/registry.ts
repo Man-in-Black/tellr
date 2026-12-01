@@ -1,4 +1,4 @@
-import type { AccountTypeInfo, ModuleInfo } from '@tellr/shared';
+import type { AccountTypeInfo, ModuleInfo, PermissionInfo } from '@tellr/shared';
 import type { AccountTypeDefinition, ServerModule } from './module.js';
 
 /** Hält alle geladenen Module und deren Kontotypen. */
@@ -36,6 +36,20 @@ export class Registry {
 
   listModules(): ModuleInfo[] {
     return this.modules.map((m) => ({ id: m.id, name: m.name, description: m.description, features: m.features }));
+  }
+
+  /** Über Rollen vergebbare Berechtigungen aller aktiven Module */
+  permissions(): PermissionInfo[] {
+    return this.modules.flatMap((m) =>
+      (m.permissions ?? []).map((p) => ({
+        id: `${m.id}.${p.kind}`,
+        module: m.id,
+        moduleName: m.name,
+        kind: p.kind,
+        label: p.label ?? (p.kind === 'config' ? 'Anbindung einrichten' : 'Verwalten'),
+        description: p.description,
+      })),
+    );
   }
 
   features(): Record<string, boolean> {

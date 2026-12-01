@@ -17,6 +17,7 @@ import type { SearchGroup } from '@/modules/types';
 import { openCompose } from '@/features/mail/compose-api';
 import { Kbd } from '@/components/ui';
 import { THEME_OPTIONS, useLogout, useShellActions, useThemeSwitch } from './shell-helpers';
+import { canSeeAdminSection, hasAdminAccess } from '@/lib/permissions';
 
 const OPEN_EVENT = 'tellr:command-palette';
 const FAILED_PAUSE_MS = 5 * 60_000;
@@ -100,8 +101,11 @@ export function CommandPalette() {
         run: go(`/settings/${s.id}`),
       });
     }
-    if (app?.user?.isAdmin) {
-      const adminSections = mods.flatMap((m) => m.admin ?? []).sort((a, b) => a.order - b.order);
+    if (hasAdminAccess(app?.user)) {
+      const adminSections = mods
+        .flatMap((m) => m.admin ?? [])
+        .filter((s) => canSeeAdminSection(app?.user, s))
+        .sort((a, b) => a.order - b.order);
       for (const s of adminSections) {
         list.push({
           id: `adm-${s.id}`,
@@ -120,7 +124,7 @@ export function CommandPalette() {
     list.push({ id: 'logout', group: 'Konto', label: 'Abmelden', icon: <LogOut />, keywords: 'logout', run: () => void logout() });
     return list;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mods, shellActions, app?.user?.isAdmin]);
+  }, [mods, shellActions, app?.user]);
 
   // Zentrale Suche: alle aktiven Quellen (E-Mails, Kontakte, Termine, Chat, Wiki …) parallel abfragen
   const qc = useQueryClient();

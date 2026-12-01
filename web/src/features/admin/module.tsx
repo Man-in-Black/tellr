@@ -1,7 +1,9 @@
-import { DatabaseBackup, KeyRound, LayoutDashboard, Puzzle, ScrollText, Server, Shield, SlidersHorizontal, Users, UsersRound } from 'lucide-react';
+import { DatabaseBackup, KeyRound, KeySquare, LayoutDashboard, Puzzle, ScrollText, Server, Shield, SlidersHorizontal, Users, UsersRound } from 'lucide-react';
 import type { WebModule } from '@/modules/types';
 import { useExtensions } from '@/modules/context';
 import { SectionLayout } from '@/layout/SectionLayout';
+import { useAppInfo } from '@/lib/queries';
+import { canSeeAdminSection, hasAdminAccess } from '@/lib/permissions';
 import { OverviewSection } from './OverviewSection';
 import { UsersSection } from './UsersSection';
 import { PoliciesSection } from './PoliciesSection';
@@ -11,22 +13,26 @@ import { ServicesSection } from './ServicesSection';
 import { ModulesSection } from './ModulesSection';
 import { GuestsSection } from './GuestsSection';
 import { BackupSection } from './BackupSection';
+import { RolesSection } from './RolesSection';
 
 /** Admin-Bereich: eigene Abschnitte + Abschnitte anderer Module (`admin`-Erweiterungspunkt, z. B. Integrationen) */
 function AdminPage() {
-  const sections = useExtensions('admin');
+  const user = useAppInfo().data?.user;
+  // Ohne Super-Admin nur die Abschnitte, für die eine Rolle Berechtigungen gibt
+  const sections = useExtensions('admin').filter((s) => canSeeAdminSection(user, s));
   return <SectionLayout title="Admin-Bereich" subtitle="Verwaltung & Sicherheit" icon={<Shield />} basePath="/admin" sections={sections} />;
 }
 
 const mod: WebModule = {
   id: 'admin',
-  isActive: ({ app }) => !!app.user?.isAdmin,
+  isActive: ({ app }) => hasAdminAccess(app.user),
   nav: [{ path: 'admin', label: 'Admin', icon: Shield, order: 90 }],
   routes: [{ path: 'admin/*', element: <AdminPage /> }],
   admin: [
     { id: 'overview', label: 'Übersicht', icon: LayoutDashboard, order: 0, component: OverviewSection },
     { id: 'users', label: 'Benutzer', icon: Users, order: 10, component: UsersSection },
     { id: 'guests', label: 'Gäste & Gruppen', icon: UsersRound, order: 11, component: GuestsSection },
+    { id: 'roles', label: 'Rollen', icon: KeySquare, order: 11.5, component: RolesSection },
     { id: 'modules', label: 'Module', icon: Puzzle, order: 12, component: ModulesSection },
     { id: 'services', label: 'Dienste & Anmeldung', icon: KeyRound, order: 15, component: ServicesSection },
     { id: 'policies', label: 'Richtlinien', icon: SlidersHorizontal, order: 20, component: PoliciesSection },

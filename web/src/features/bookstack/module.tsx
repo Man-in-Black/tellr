@@ -11,6 +11,7 @@ import type { LinkSourceDialogProps, WebModule } from '@/modules/types';
 import { Skeleton } from '@/components/ui';
 import type { AttachSourceDialogProps } from '@/features/mail/extension-types';
 import { wikiSearch } from './search';
+import { can } from '@/lib/permissions';
 
 const PageLazy = lazy(() => import('./BookStackPage').then((m) => ({ default: m.BookStackPage })));
 const SettingsLazy = lazy(() => import('./BookStackSettings').then((m) => ({ default: m.BookStackSettingsSection })));
@@ -55,8 +56,8 @@ function BookStackPickerDialog(props: AttachSourceDialogProps | LinkSourceDialog
 
 export const bookstackAdminModule: WebModule = {
   id: 'bookstack-admin',
-  isActive: ({ app }) => !!app.user?.isAdmin && app.modules.some((m) => m.id === 'bookstack'),
-  admin: [{ id: 'bookstack', label: 'BookStack', icon: BookOpen, order: 65, component: BookStackAdmin }],
+  isActive: ({ app }) => can(app.user, 'bookstack.config') && app.modules.some((m) => m.id === 'bookstack'),
+  admin: [{ id: 'bookstack', label: 'BookStack', icon: BookOpen, order: 65, component: BookStackAdmin, permission: 'bookstack.config' }],
 };
 
 const mod: WebModule = {

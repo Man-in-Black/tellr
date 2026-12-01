@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { AdminOverview } from '@tellr/shared';
+import type { AdminOverview, RolesView } from '@tellr/shared';
 import { config } from '../config.js';
 import { audit } from '../core/audit.js';
 import { getDb } from '../core/db.js';
@@ -13,6 +13,7 @@ import { envAllows, moduleAvailable, moduleSettings, restartable } from '../core
 import { allModules } from '../modules/index.js';
 import { policies } from '../core/policies.js';
 import { userGroups } from '../core/groups.js';
+import { roles } from '../core/roles.js';
 import { apiTokens } from '../core/tokens.js';
 import { loginGuard, sessions, users } from '../core/users.js';
 import { systemSettings } from '../core/system-settings.js';
@@ -46,12 +47,44 @@ export function isAdminReq(req: FastifyRequest): boolean {
   return req.auth?.type !== 'token' || req.auth.scopes.includes('admin');
 }
 
-/** Admin-Rechte; per API-Token zusätzlich Scope "admin" (auch für Admin-Routen der Module außerhalb von /api/admin) */
+/** Super-Admin-Rechte; per API-Token zusätzlich Scope "admin" (auch für Admin-Routen der Module außerhalb von /api/admin) */
 export function requireAdmin(req: FastifyRequest) {
-  if (!req.user?.isAdmin) throw new AppError(403, 'forbidden', 'Nur für Administratoren');
+  if (!req.user?.isAdmin) throw new AppError(403, 'forbidden', 'Nur für Super-Admins');
   if (req.auth?.type === 'token' && !req.auth.scopes.includes('admin')) {
     throw new AppError(403, 'insufficient_scope', 'Token benötigt den Scope "admin"');
   }
+}
+
+/** Berechtigungen aus Rollen je Anfrage nur einmal lesen */
+const permissionCache = new WeakMap<FastifyRequest, string[]>();
+
+function rolePermissions(req: FastifyRequest): string[] {
+  let p = permissionCache.get(req);
+  if (!p) permissionCache.set(req, (p = roles.permissionsFor(req.user.id)));
+  return p;
+}
+
+/**
+ * Darf die Anfrage eine der Berechtigungen ausüben (z. B. "mailcow.manage")? Super-Admins immer, sonst über Rollen.
+ * Wie bei requireAdmin gilt per API-Token zusätzlich der Scope "admin" – ein read/write-Token verwaltet nichts.
+ */
+export function hasPermission(req: FastifyRequest, ...perms: string[]): boolean {
+  if (!req.user || req.user.isGuest) return false;
+  if (req.auth?.type === 'token' && !req.auth.scopes.includes('admin')) return false;
+  if (req.user.isAdmin) return true;
+  const mine = rolePermissions(req);
+  return perms.some((p) => mine.includes(p));
+}
+
+/** Eine der Berechtigungen ist nötig (Super-Admins dürfen immer) */
+export function requirePermission(req: FastifyRequest, ...perms: string[]) {
+  if (hasPermission(req, ...perms)) return;
+  // Berechtigt, aber per Token ohne Scope "admin" → verständlichere Meldung
+  const tokenWithoutScope = req.auth?.type === 'token' && !req.auth.scopes.includes('admin');
+  if (tokenWithoutScope && req.user && !req.user.isGuest && (req.user.isAdmin || rolePermissions(req).some((p) => perms.includes(p)))) {
+    throw new AppError(403, 'insufficient_scope', 'Token benötigt den Scope "admin"');
+  }
+  throw new AppError(403, 'forbidden', 'Dafür fehlt die Berechtigung');
 }
 
 function dirSize(dir: string): number {
@@ -280,6 +313,46 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
     const group = userGroups.get(req.params.id);
     userGroups.delete(req.params.id);
     audit.log('admin.group_deleted', { req, details: { id: group.id, name: group.name } });
+    return { ok: true };
+  });
+
+  /* ───────────── Rollen (Modul-Berechtigungen) ───────────── */
+
+  const permissionList = z.array(z.string().max(120)).max(500);
+  const roleSchema = z.object({
+    name: z.string().trim().min(1).max(80),
+    description: z.string().max(500).nullish(),
+    permissions: permissionList.optional(),
+    userIds: z.array(z.string().max(100)).max(5000).optional(),
+    groupIds: z.array(z.string().max(100)).max(1000).optional(),
+  });
+  const knownPermissions = () => new Set(ctx.registry.permissions().map((p) => p.id));
+  const roleAudit = (r: { id: string; name: string; permissions: string[]; userIds: string[]; groupIds: string[] }) => ({
+    id: r.id,
+    name: r.name,
+    permissions: r.permissions,
+    users: r.userIds.length,
+    groups: r.groupIds.length,
+  });
+
+  app.get('/api/admin/roles', async (): Promise<RolesView> => ({ roles: roles.list(), permissions: ctx.registry.permissions() }));
+
+  app.post('/api/admin/roles', async (req) => {
+    const role = roles.create(parse(roleSchema, req.body), knownPermissions());
+    audit.log('admin.role_created', { req, details: roleAudit(role) });
+    return role;
+  });
+
+  app.patch<{ Params: { id: string } }>('/api/admin/roles/:id', async (req) => {
+    const role = roles.update(req.params.id, parse(roleSchema.partial(), req.body), knownPermissions());
+    audit.log('admin.role_updated', { req, details: roleAudit(role) });
+    return role;
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/admin/roles/:id', async (req) => {
+    const role = roles.get(req.params.id);
+    roles.delete(req.params.id);
+    audit.log('admin.role_deleted', { req, details: { id: role.id, name: role.name } });
     return { ok: true };
   });
 

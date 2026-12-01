@@ -10,6 +10,7 @@ import { parseSection, tryDecrypt, userTableSection, type ConfigSection } from '
 import { uuid } from '../core/crypto.js';
 import { getDb, kv } from '../core/db.js';
 import { userGroups } from '../core/groups.js';
+import { roles } from '../core/roles.js';
 import { moduleSettings } from '../core/module-settings.js';
 import { policies } from '../core/policies.js';
 import { SERVICE_FIELDS, systemSettings } from '../core/system-settings.js';
@@ -381,6 +382,67 @@ const groupsSection: ConfigSection = {
   },
 };
 
+/** Alle Berechtigungen, die Module anmelden – auch die gerade abgeschalteter Module */
+const allPermissionIds = () => new Set(allModules.flatMap((m) => (m.permissions ?? []).map((p) => `${m.id}.${p.kind}`)));
+
+const rolesSection: ConfigSection = {
+  id: 'roles',
+  label: 'Rollen',
+  scope: 'system',
+  // nach den Benutzergruppen – Rollen verweisen per Name auf sie
+  order: 41,
+  export({ emailOf }) {
+    const list = roles.list();
+    if (!list.length) return undefined;
+    const groupName = new Map(userGroups.list().map((g) => [g.id, g.name]));
+    return {
+      data: list.map((r) => ({
+        id: r.id,
+        name: r.name,
+        description: r.description,
+        permissions: r.permissions,
+        members: r.userIds.map(emailOf).filter(Boolean),
+        groups: r.groupIds.map((id) => groupName.get(id)).filter(Boolean),
+      })),
+    };
+  },
+  import(payload, ctx) {
+    const rows = parseSection(
+      z
+        .array(
+          z.object({
+            id: z.string().max(100),
+            name: z.string().min(1).max(200),
+            description: z.string().max(2000).nullable().optional(),
+            permissions: z.array(z.string().max(120)).max(500),
+            members: z.array(z.string().max(254)).max(10_000),
+            groups: z.array(z.string().max(200)).max(1000),
+          }),
+        )
+        .max(1000),
+      payload.data,
+      'Rollen',
+    );
+    const known = allPermissionIds();
+    const groupByName = new Map(userGroups.list().map((g) => [g.name.toLowerCase(), g.id]));
+    const existing = roles.list();
+    let missing = 0;
+    let unknown = 0;
+    for (const r of rows) {
+      const userIds = r.members.map((e) => ctx.userIdByEmail(e)).filter((x): x is string => !!x);
+      const groupIds = r.groups.map((n) => groupByName.get(n.toLowerCase())).filter((x): x is string => !!x);
+      missing += r.members.length - userIds.length + r.groups.length - groupIds.length;
+      unknown += r.permissions.filter((p) => !known.has(p)).length;
+      const input = { name: r.name, description: r.description ?? null, permissions: r.permissions, userIds, groupIds };
+      const match = existing.find((x) => x.id === r.id) ?? existing.find((x) => x.name.toLowerCase() === r.name.toLowerCase());
+      if (match) roles.update(match.id, input, known);
+      else roles.create(input, known);
+    }
+    if (missing) ctx.warn(`${missing} Rollen-Zuweisung(en) übersprungen – Benutzer bzw. Gruppe hier nicht vorhanden`);
+    if (unknown) ctx.warn(`${unknown} unbekannte Berechtigung(en) übersprungen`);
+  },
+};
+
 export const coreConfigSections: ConfigSection[] = [
   accountsSection,
   profileSection,
@@ -392,4 +454,5 @@ export const coreConfigSections: ConfigSection[] = [
   policiesSection,
   modulesSection,
   groupsSection,
+  rolesSection,
 ];

@@ -74,7 +74,7 @@ const mod: WebModule = {
     },
   ],
   settings: [{ id: 'timetrack', label: 'Zeiterfassung', icon: Timer, order: 70, component: TimetrackSettings }],
-  admin: [{ id: 'timetrack', label: 'Zeiterfassung', icon: Timer, order: 58, component: TimetrackAdmin }],
+  admin: [{ id: 'timetrack', label: 'Zeiterfassung', icon: Timer, order: 58, component: TimetrackAdmin, permission: 'timetrack.config' }],
   services: [TimetrackSync],
 };
 

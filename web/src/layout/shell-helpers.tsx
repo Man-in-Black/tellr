@@ -7,6 +7,7 @@ import type { UserSettings } from '@tellr/shared';
 import { clearUserStorage, leaveAfterLogout, logoutOnServer, LOGOUT_FAILED_TEXT } from '@/lib/logout-cleanup';
 import { unsubscribePushQuietly } from '@/features/notifications/push';
 import { useAppInfo, useSettings, useUpdateSettings } from '@/lib/queries';
+import { hasAdminAccess } from '@/lib/permissions';
 import { useModules } from '@/modules/context';
 import { useIsMobile } from '@/lib/useIsMobile';
 import type { NavItem, ShellAction, SidePanelDef } from '@/modules/types';
@@ -115,7 +116,7 @@ export function useUserMenuItems(): MenuItem[] {
     { divider: true, label: '' },
     { label: 'Mein Profil', icon: <UserRound />, onClick: () => navigate('/settings/profile') },
     { label: 'Einstellungen', icon: <SettingsIcon />, onClick: () => navigate('/settings') },
-    ...(user?.isAdmin ? [{ label: 'Admin-Bereich', icon: <Shield />, onClick: () => navigate('/admin') } as MenuItem] : []),
+    ...(hasAdminAccess(user) ? [{ label: 'Admin-Bereich', icon: <Shield />, onClick: () => navigate('/admin') } as MenuItem] : []),
     { divider: true, label: '' },
     ...THEME_OPTIONS.map<MenuItem>((t) => ({ label: t.label, icon: <t.icon />, checked: theme === t.value, onClick: () => setTheme(t.value) })),
     { divider: true, label: '' },

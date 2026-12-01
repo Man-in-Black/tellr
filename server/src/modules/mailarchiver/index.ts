@@ -23,7 +23,7 @@ import { emlFilename } from '../../core/mime.js';
 import { defineModule } from '../../core/module.js';
 import { kvSection, userTableSection } from '../../core/config-transfer.js';
 import { uploads } from '../../core/uploads.js';
-import { requireAdmin } from '../../routes/admin.js';
+import { requirePermission } from '../../routes/admin.js';
 import { parse, sendFile } from '../../routes/util.js';
 import { ArchiverClient, normalizeArchiverUrl } from './client.js';
 import { adminConfig, credentials, migrations } from './store.js';
@@ -81,6 +81,7 @@ export default defineModule({
     }),
   ],
   name: 'Mail-Archiver',
+  permissions: [{ kind: 'config', description: 'Adresse des Mail-Archivers festlegen, Modul ein-/ausschalten, Verbindung testen' }],
   description: 'Archivierte E-Mails aus Mail-Archiver durchsuchen und öffnen',
   migrations,
   /** Bestand einmalig an die aktuelle Admin-URL binden (nur nötig, wenn diese aus der Umgebung stammt) */
@@ -98,12 +99,12 @@ export default defineModule({
     /* ═════════════════════════════ Admin ═════════════════════════════ */
 
     app.get('/admin/config', async (req): Promise<ArchiverAdminConfig> => {
-      requireAdmin(req);
+      requirePermission(req, 'mailarchiver.config');
       return adminConfig.get();
     });
 
     app.put('/admin/config', async (req): Promise<ArchiverAdminConfig> => {
-      requireAdmin(req);
+      requirePermission(req, 'mailarchiver.config');
       const b = parse(z.object({ enabled: z.boolean(), baseUrl: z.string().max(500).default('') }), req.body);
       const cfg = { enabled: b.enabled, baseUrl: b.baseUrl.trim() ? normalizeArchiverUrl(b.baseUrl) : '' };
       adminConfig.set(cfg);
@@ -113,7 +114,7 @@ export default defineModule({
 
     /** Erreichbarkeit prüfen; mit eigenem Schlüssel des Admins auch die Anmeldung */
     app.post('/admin/test', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'mailarchiver.config');
       const b = parse(z.object({ baseUrl: z.string().max(500).optional() }), req.body ?? {});
       const url = normalizeArchiverUrl(b.baseUrl || adminConfig.get().baseUrl);
       // Eigenen Schlüssel nur an die Adresse senden, für die er hinterlegt ist

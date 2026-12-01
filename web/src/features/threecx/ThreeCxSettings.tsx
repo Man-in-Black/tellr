@@ -8,7 +8,8 @@ import { toast } from 'sonner';
 import { AlertTriangle, CheckCircle2, PhoneCall, PhoneIncoming, PhoneOutgoing, PlugZap, Smartphone, Sparkles, Users } from 'lucide-react';
 import type { ThreeCxAdminConfig, ThreeCxAssignment, ThreeCxAutoAssignResult, ThreeCxTestResult } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
-import { qk, useFeature } from '@/lib/queries';
+import { qk, useAppInfo, useFeature } from '@/lib/queries';
+import { can } from '@/lib/permissions';
 import { Badge, Button, Card, EmptyState, Field, Input, PageHeader, Select, Skeleton, Switch, Table, Td, Th } from '@/components/ui';
 import { callViaThreeCx, tk, useThreeCxAdminConfig, useThreeCxAssignments, useThreeCxMe } from './api';
 
@@ -309,6 +310,7 @@ function AssignmentsCard({ ready }: { ready: boolean }) {
 
 export function ThreeCxAdminSection() {
   const { data, isLoading } = useThreeCxAdminConfig();
+  const user = useAppInfo().data?.user;
   const ready = !!data && data.enabled && !!data.baseUrl && !!data.clientId && data.secretConfigured;
   return (
     <div className="space-y-6">
@@ -317,8 +319,8 @@ export function ThreeCxAdminSection() {
         <Skeleton className="h-40 w-full rounded-2xl" />
       ) : (
         <>
-          <ConnectionCard data={data} />
-          <AssignmentsCard ready={ready} />
+          {can(user, 'threecx.config') && <ConnectionCard data={data} />}
+          {can(user, 'threecx.manage') && <AssignmentsCard ready={ready} />}
         </>
       )}
     </div>

@@ -26,7 +26,7 @@ import { AppError, BadRequestError } from '../../core/errors.js';
 import { defineModule } from '../../core/module.js';
 import { kvSection, userTableSection } from '../../core/config-transfer.js';
 import { uploads } from '../../core/uploads.js';
-import { requireAdmin } from '../../routes/admin.js';
+import { requirePermission } from '../../routes/admin.js';
 import { parse, sendFile } from '../../routes/util.js';
 import { normalizePaperlessUrl, PaperlessClient } from './client.js';
 import { adminConfig, credentials, migrations } from './store.js';
@@ -163,6 +163,7 @@ export default defineModule({
     }),
   ],
   name: 'Paperless-ngx',
+  permissions: [{ kind: 'config', description: 'Adresse von Paperless-ngx festlegen, Modul ein-/ausschalten, Verbindung testen' }],
   description: 'Dokumente aus Paperless-ngx anhängen und Mail-Anhänge an Paperless übergeben',
   migrations,
   /** Bestand einmalig an die aktuelle Admin-URL binden (nur nötig, wenn diese aus der Umgebung stammt) */
@@ -180,12 +181,12 @@ export default defineModule({
     /* ═════════════════════════════ Admin ═════════════════════════════ */
 
     app.get('/admin/config', async (req): Promise<PaperlessAdminConfig> => {
-      requireAdmin(req);
+      requirePermission(req, 'paperless.config');
       return adminConfig.get();
     });
 
     app.put('/admin/config', async (req): Promise<PaperlessAdminConfig> => {
-      requireAdmin(req);
+      requirePermission(req, 'paperless.config');
       const b = parse(z.object({ enabled: z.boolean(), baseUrl: z.string().max(500).default('') }), req.body);
       const cfg = { enabled: b.enabled, baseUrl: b.baseUrl.trim() ? normalizePaperlessUrl(b.baseUrl) : '' };
       adminConfig.set(cfg);
@@ -195,7 +196,7 @@ export default defineModule({
 
     /** Erreichbarkeit prüfen; mit eigenem Token des Admins auch die Anmeldung */
     app.post('/admin/test', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'paperless.config');
       const b = parse(z.object({ baseUrl: z.string().max(500).optional() }), req.body ?? {});
       const url = normalizePaperlessUrl(b.baseUrl || adminConfig.get().baseUrl);
       // Eigenen Token nur an die Adresse senden, für die er hinterlegt ist

@@ -12,6 +12,7 @@ import { Skeleton } from '@/components/ui';
 import type { AttachSourceDialogProps } from '@/features/mail/extension-types';
 import { SaveToPaperlessAction } from './SaveToPaperless';
 import { paperlessSearch } from './search';
+import { can } from '@/lib/permissions';
 
 const PageLazy = lazy(() => import('./PaperlessPage').then((m) => ({ default: m.PaperlessPage })));
 const SettingsLazy = lazy(() => import('./PaperlessSettings').then((m) => ({ default: m.PaperlessSettingsSection })));
@@ -56,8 +57,8 @@ function PaperlessPickerDialog(props: AttachSourceDialogProps) {
 
 export const paperlessAdminModule: WebModule = {
   id: 'paperless-admin',
-  isActive: ({ app }) => !!app.user?.isAdmin && app.modules.some((m) => m.id === 'paperless'),
-  admin: [{ id: 'paperless', label: 'Paperless', icon: Leaf, order: 64, component: PaperlessAdmin }],
+  isActive: ({ app }) => can(app.user, 'paperless.config') && app.modules.some((m) => m.id === 'paperless'),
+  admin: [{ id: 'paperless', label: 'Paperless', icon: Leaf, order: 64, component: PaperlessAdmin, permission: 'paperless.config' }],
 };
 
 const mod: WebModule = {

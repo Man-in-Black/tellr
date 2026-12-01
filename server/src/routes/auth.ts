@@ -10,6 +10,7 @@ import { AppError, BadRequestError } from '../core/errors.js';
 import type { ModuleContext } from '../core/module.js';
 import { placesAvailable } from '../core/places.js';
 import { policies } from '../core/policies.js';
+import { roles } from '../core/roles.js';
 import { finishSso, passwordLoginAllowed, resolveSsoUser, SSO_COOKIE, SsoError, ssoInfo, ssoLogoutUrl, ssoReady, startSso } from '../core/sso.js';
 import { generateRecoveryCodes, generateSecret, otpauthUrl, verifyTotp } from '../core/totp.js';
 import { apiTokens } from '../core/tokens.js';
@@ -92,7 +93,9 @@ function guestFeatures(ctx: ModuleContext): Record<string, boolean> {
 
 export async function authRoutes(app: FastifyInstance, ctx: ModuleContext) {
   app.get('/api/app', { config: { public: true } }, async (req): Promise<AppInfo> => {
-    const user = sessions.resolve(req) ?? null;
+    const resolved = sessions.resolve(req) ?? null;
+    // Berechtigungen aus Rollen (Super-Admins dürfen ohnehin alles, Gäste nichts)
+    const user = resolved && { ...resolved, permissions: resolved.isAdmin || resolved.isGuest ? [] : roles.permissionsFor(resolved.id) };
     const p = policies.get();
     return {
       name: config.appName,

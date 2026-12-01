@@ -20,7 +20,7 @@ import { defineModule, type ModuleContext } from '../../core/module.js';
 import { parseSection, tryDecrypt, type ConfigSection } from '../../core/config-transfer.js';
 import { kv } from '../../core/db.js';
 import { users } from '../../core/users.js';
-import { isAdminReq, requireAdmin } from '../../routes/admin.js';
+import { isAdminReq, requirePermission } from '../../routes/admin.js';
 import { parse } from '../../routes/util.js';
 import { isExternalId } from '../chat/bridges/common.js';
 import { meetCalls, memberIdentity, newDeviceId, type CallJoin } from './calls.js';
@@ -234,6 +234,7 @@ export default defineModule({
   id: 'meet',
   configSections: [adminSection],
   name: 'Anrufe (LiveKit)',
+  permissions: [{ kind: 'config', description: 'LiveKit-Server, API-Schlüssel und Geheimnis festlegen, Verbindung testen' }],
   description: 'Audio- und Videoanrufe mit Bildschirmfreigabe und Whiteboard im Team-Chat, auch mit Gästen',
   migrations,
   /** Feature-Flags nur bei vollständiger Einrichtung und aktivem Chat */
@@ -487,12 +488,12 @@ export default defineModule({
     /* ═════════════════════════════ Admin ═════════════════════════════ */
 
     app.get('/admin/config', async (req): Promise<MeetAdminConfig> => {
-      requireAdmin(req);
+      requirePermission(req, 'meet.config');
       return meetConfig.get();
     });
 
     app.put('/admin/config', async (req): Promise<MeetAdminConfig> => {
-      requireAdmin(req);
+      requirePermission(req, 'meet.config');
       const b = parse(configSchema, req.body);
       const input = {
         enabled: b.enabled,
@@ -519,7 +520,7 @@ export default defineModule({
 
     /** Verbindung und Zugangsdaten prüfen (auch mit noch nicht gespeicherten Werten) */
     app.post('/admin/test', async (req): Promise<MeetTestResult> => {
-      requireAdmin(req);
+      requirePermission(req, 'meet.config');
       const b = parse(z.object({ url: z.string().max(500).optional(), apiKey: z.string().max(200).optional(), apiSecret: z.string().max(500).optional() }), req.body ?? {});
       const url = b.url?.trim() ? toHttp(normalizeUrl(b.url)) : undefined;
       try {

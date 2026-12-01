@@ -7,7 +7,8 @@
  */
 import { lazy, Suspense } from 'react';
 import { Archive, Inbox, Server } from 'lucide-react';
-import type { WebModule } from '@/modules/types';
+import type { AdminSection, WebModule } from '@/modules/types';
+import { canSeeAdminSection } from '@/lib/permissions';
 import { EmptyState, Skeleton } from '@/components/ui';
 import { useFeature } from '@/lib/queries';
 
@@ -43,16 +44,19 @@ function MyMailboxSection() {
   );
 }
 
+const adminSections: AdminSection[] = [
+  { id: 'mailcow', label: 'mailcow', icon: Server, order: 60, component: MailcowAdminSection, permission: ['mailcow.config', 'mailcow.manage'] },
+  { id: 'mailarchiver', label: 'Mail-Archiver', icon: Archive, order: 61, component: ArchiveAdminSection, permission: 'mailarchiver.config' },
+];
+
 const mod: WebModule = {
   id: 'mailcow',
-  /** Für Admins immer; sonst nur, wenn ein mailcow- oder IMAP-Konto existiert (mögliche Verknüpfung) */
+  /** Für Super-Admins und Berechtigte immer; sonst nur, wenn ein mailcow- oder IMAP-Konto existiert (mögliche Verknüpfung) */
   isActive: ({ app, accounts }) =>
-    !!app.user?.isAdmin || (!!app.features.mailcow && accounts.some((a) => a.type === 'mailcow' || a.type === 'imap')),
+    adminSections.some((s) => canSeeAdminSection(app.user, s)) ||
+    (!!app.features.mailcow && accounts.some((a) => a.type === 'mailcow' || a.type === 'imap')),
   settings: [{ id: 'mailbox', label: 'Mein Postfach', icon: Inbox, order: 15, component: MyMailboxSection }],
-  admin: [
-    { id: 'mailcow', label: 'mailcow', icon: Server, order: 60, component: MailcowAdminSection },
-    { id: 'mailarchiver', label: 'Mail-Archiver', icon: Archive, order: 61, component: ArchiveAdminSection },
-  ],
+  admin: adminSections,
 };
 
 export default mod;

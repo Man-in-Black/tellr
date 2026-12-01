@@ -15,17 +15,17 @@ import { kv } from '../../core/db.js';
 import { parse } from '../../routes/util.js';
 import { KimaiClient, importStatus, kimaiConn, normalizeKimaiUrl, startKimaiImport } from './kimai.js';
 import { cleanTagList, entries, masterData, migrations, ROUND_START_OPTIONS, ROUND_UP_OPTIONS, roundDownStart, toIso, ttAdmin, ttSettings } from './store.js';
-import { isAdminReq, requireAdmin } from '../../routes/admin.js';
+import { hasPermission, requirePermission } from '../../routes/admin.js';
 import { transferSections } from './transfer.js';
 
 type IdParams = { Params: { id: string } };
 
 /** Darf der Benutzer Stammdaten ändern? */
 function canEditMaster(req: FastifyRequest): boolean {
-  return !ttAdmin.get().masterDataAdminOnly || isAdminReq(req);
+  return !ttAdmin.get().masterDataAdminOnly || hasPermission(req, 'timetrack.manage');
 }
 
-/** Stammdaten ändern – ggf. nur Administratoren (zentrale Vorgabe) */
+/** Stammdaten ändern – ggf. nur Super-Admins und Berechtigte (zentrale Vorgabe) */
 function requireMasterEdit(req: FastifyRequest) {
   if (!canEditMaster(req)) {
     throw new AppError(403, 'tt_master_admin_only', 'Kunden, Projekte und Tätigkeiten dürfen nur Administratoren ändern');
@@ -211,6 +211,10 @@ export default defineModule({
   id: 'timetrack',
   configSections: [...configSections, ...transferSections],
   name: 'Zeiterfassung',
+  permissions: [
+    { kind: 'config', label: 'Zentrale Vorgaben festlegen', description: 'Stundensatz, Währung, Rundung, Status-Schlagworte und Stammdaten-Freigabe für alle' },
+    { kind: 'manage', label: 'Stammdaten pflegen', description: 'Kunden, Projekte und Tätigkeiten ändern, auch wenn das nur der Administration erlaubt ist' },
+  ],
   description: 'Zeiterfassung mit Timer, Kunden/Projekten/Tätigkeiten und Kimai-Import',
   features: ['timetrack'],
   migrations,
@@ -315,7 +319,7 @@ export default defineModule({
 
     /* ═════════════════════════════ Einstellungen ═════════════════════════════ */
 
-    app.get('/settings', async (req): Promise<TtSettings> => ttSettings.get(req.user.id, isAdminReq(req)));
+    app.get('/settings', async (req): Promise<TtSettings> => ttSettings.get(req.user.id, canEditMaster(req)));
 
     app.put('/settings', async (req): Promise<TtSettings> => {
       const b = parse(
@@ -334,18 +338,18 @@ export default defineModule({
       if ((b.roundUp !== undefined || b.roundStart !== undefined) && admin.roundUpLocked) throw new AppError(403, 'tt_locked', 'Die Rundung hat der Administrator für alle festgelegt');
       if (b.quickTags !== undefined && admin.quickTagsLocked) throw new AppError(403, 'tt_locked', 'Die Status-Schlagworte hat der Administrator für alle festgelegt');
       ttSettings.set(req.user.id, { roundUp: b.roundUp, roundStart: b.roundStart, quickTags: b.quickTags });
-      return ttSettings.get(req.user.id, isAdminReq(req));
+      return ttSettings.get(req.user.id, canEditMaster(req));
     });
 
     /* ═════════════════════════════ Admin: zentrale Vorgaben ═════════════════════════════ */
 
     app.get('/admin/settings', async (req): Promise<TtAdminSettings> => {
-      requireAdmin(req);
+      requirePermission(req, 'timetrack.config');
       return ttAdmin.get();
     });
 
     app.put('/admin/settings', async (req): Promise<TtAdminSettings> => {
-      requireAdmin(req);
+      requirePermission(req, 'timetrack.config');
       const b = parse(
         z.object({
           defaultHourlyRate: rate,

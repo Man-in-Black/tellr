@@ -20,7 +20,7 @@ import {
   Users,
   UserX,
 } from 'lucide-react';
-import type { AccountInfo, AdminUser, SessionInfo } from '@tellr/shared';
+import type { AccountInfo, AdminUser, RolesView, SessionInfo } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { useAppInfo } from '@/lib/queries';
 import {
@@ -64,6 +64,10 @@ export function UsersSection() {
   const [params, setParams] = useSearchParams();
   const { confirm, dialog } = useConfirm();
   const { data: users, isLoading } = useQuery({ queryKey: usersKey, queryFn: () => api<AdminUser[]>('/admin/users') });
+  const { data: rolesView } = useQuery({ queryKey: ['admin', 'roles'], queryFn: () => api<RolesView>('/admin/roles') });
+  /** Rollen eines Benutzers – direkt oder über eine seiner Gruppen */
+  const rolesOf = (u: AdminUser) =>
+    (rolesView?.roles ?? []).filter((r) => r.userIds.includes(u.id) || r.groupIds.some((g) => u.groupIds.includes(g))).map((r) => r.name);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'admins' | 'guests' | 'disabled' | 'no2fa' | 'nosso'>('all');
   const [creating, setCreating] = useState(false);
@@ -215,7 +219,7 @@ export function UsersSection() {
           onChange={setFilter}
           tabs={[
             { value: 'all', label: `Alle${users ? ` (${users.length})` : ''}` },
-            { value: 'admins', label: 'Admins' },
+            { value: 'admins', label: 'Super-Admins' },
             ...(users?.some((u) => u.isGuest) ? [{ value: 'guests' as const, label: 'Gäste' }] : []),
             { value: 'no2fa', label: 'Ohne 2FA' },
             ...(users?.some((u) => u.ssoLinked) ? [{ value: 'nosso' as const, label: 'SSO noch nicht verknüpft' }] : []),
@@ -258,7 +262,21 @@ export function UsersSection() {
                   </button>
                 </Td>
                 <Td className="hidden md:table-cell">
-                  {u.isAdmin ? <Badge tone="primary">Administrator</Badge> : u.isGuest ? <Badge tone="warning">Gast</Badge> : <span className="text-muted">Benutzer</span>}
+                  {u.isAdmin ? (
+                    <Badge tone="primary">Super-Admin</Badge>
+                  ) : u.isGuest ? (
+                    <Badge tone="warning">Gast</Badge>
+                  ) : rolesOf(u).length ? (
+                    <div className="flex flex-wrap gap-1">
+                      {rolesOf(u).map((n) => (
+                        <Badge key={n} tone="info">
+                          {n}
+                        </Badge>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="text-muted">Benutzer</span>
+                  )}
                 </Td>
                 <Td className="hidden sm:table-cell">
                   <div className="flex flex-wrap gap-1">
@@ -355,7 +373,7 @@ function CreateUserDialog({ onClose, onCreated }: { onClose: () => void; onCreat
         </Field>
         <div className="space-y-3 rounded-xl border border-border p-3">
           <Switch checked={mustChange} onChange={setMustChange} label="Muss Passwort bei der ersten Anmeldung ändern" />
-          <Switch checked={isAdmin} onChange={setIsAdmin} label="Administrator-Rechte" />
+          <Switch checked={isAdmin} onChange={setIsAdmin} label="Super-Admin (darf alles)" />
         </div>
       </div>
     </Modal>
@@ -446,7 +464,7 @@ function EditUserDialog({ user, isSelf, onClose, onSaved }: { user: AdminUser; i
               if (v) setIsGuest(false);
             }}
             disabled={isSelf}
-            label="Administrator"
+            label="Super-Admin (darf alles)"
           />
           <Switch
             checked={isGuest}
@@ -533,7 +551,7 @@ function UserDrawer({ user, onClose }: { user: AdminUser | null; onClose: () => 
         <div className="flex items-center gap-4">
           <Avatar name={user.name} email={user.email} src={user.avatarUrl} size={56} />
           <div className="flex flex-wrap gap-1.5">
-            {user.isAdmin && <Badge tone="primary">Administrator</Badge>}
+            {user.isAdmin && <Badge tone="primary">Super-Admin</Badge>}
             {user.isGuest && <Badge tone="warning">Gast</Badge>}
             {user.disabled ? <Badge tone="danger">Deaktiviert</Badge> : <Badge tone="success">Aktiv</Badge>}
             {user.twoFactorEnabled ? <Badge tone="info">2FA aktiv</Badge> : <Badge tone="warning">ohne 2FA</Badge>}

@@ -125,6 +125,14 @@ export interface SettingsSection {
   component: ComponentType;
 }
 
+/**
+ * Abschnitt im Admin-Bereich. permission: Berechtigung(en) aus Rollen, mit denen der Abschnitt sichtbar ist
+ * (eine genügt, z. B. ['mailcow.config', 'mailcow.manage']) – ohne Angabe nur für Super-Admins.
+ */
+export interface AdminSection extends SettingsSection {
+  permission?: string | string[];
+}
+
 /** Ein Treffer der zentralen Suche (Strg/⌘ + K) */
 export interface SearchHit {
   /** Eindeutig innerhalb der Quelle */
@@ -197,7 +205,7 @@ export interface WebModule {
   /** Einstellungsseiten (für jeden Benutzer) */
   settings?: SettingsSection[];
   /** Seiten im Admin-Bereich (nur Administratoren), z. B. Integrationen */
-  admin?: SettingsSection[];
+  admin?: AdminSection[];
   /** Buttons in der Werkzeugleiste des Editors (z. B. KI, Teams-Meeting) */
   composerToolbar?: ComponentType<ComposerExtensionProps>[];
   /** Zusätzliche Optionen im Verfassen-Dialog (z. B. S/MIME-Schalter) */

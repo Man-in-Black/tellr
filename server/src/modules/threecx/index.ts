@@ -31,7 +31,7 @@ import { defineModule } from '../../core/module.js';
 import { parseSection, sameOriginUrl, tryDecrypt, userTableSection, type ConfigSection } from '../../core/config-transfer.js';
 import { kv } from '../../core/db.js';
 import { users } from '../../core/users.js';
-import { requireAdmin } from '../../routes/admin.js';
+import { requirePermission } from '../../routes/admin.js';
 import { parse } from '../../routes/util.js';
 import { normalizeExtension, normalizeNumber, normalizeThreeCxUrl } from './client.js';
 import { activeCalls, callLog, colleagues, searchContacts, setMyProfile } from './directory.js';
@@ -111,6 +111,10 @@ const configSections: ConfigSection[] = [
 export default defineModule({
   id: 'threecx',
   name: '3CX',
+  permissions: [
+    { kind: 'config', description: 'Adresse der Telefonanlage, Client-ID und Geheimnis festlegen, Verbindung testen' },
+    { kind: 'manage', label: 'Nebenstellen zuordnen', description: 'Benutzern ihre Nebenstelle zuweisen, auch automatisch' },
+  ],
   description: 'Click-to-Call über die 3CX-Telefonanlage',
   migrations,
   configSections,
@@ -137,13 +141,14 @@ export default defineModule({
   routes(app, ctx) {
     /* ═════════════════════════════ Admin ═════════════════════════════ */
 
+    // Auch für die Nebenstellen-Zuordnung (zeigt, ob die Anbindung steht) – das Geheimnis liefert die Route nie aus
     app.get('/admin/config', async (req): Promise<ThreeCxAdminConfig> => {
-      requireAdmin(req);
+      requirePermission(req, 'threecx.config', 'threecx.manage');
       return adminConfig.get();
     });
 
     app.put('/admin/config', async (req): Promise<ThreeCxAdminConfig> => {
-      requireAdmin(req);
+      requirePermission(req, 'threecx.config');
       const b = parse(
         z.object({
           enabled: z.boolean(),
@@ -170,7 +175,7 @@ export default defineModule({
 
     /** Anmeldung und Call-Control-Zugriff prüfen (mit noch nicht gespeicherten Werten möglich) */
     app.post('/admin/test', async (req): Promise<ThreeCxTestResult> => {
-      requireAdmin(req);
+      requirePermission(req, 'threecx.config');
       const b = parse(z.object({ baseUrl: z.string().max(500).optional(), clientId: z.string().max(200).optional(), secret: z.string().max(500).optional() }), req.body ?? {});
       const client = adminConfig.client({
         baseUrl: b.baseUrl?.trim() ? normalizeThreeCxUrl(b.baseUrl) : undefined,
@@ -212,7 +217,7 @@ export default defineModule({
     });
 
     app.get('/admin/assignments', async (req): Promise<ThreeCxAssignmentList> => {
-      requireAdmin(req);
+      requirePermission(req, 'threecx.manage');
       const ext = new Map(extensions.all().map((r) => [r.user_id, r.extension]));
       let monitored: string[] | null = null;
       let monitoredError: string | null = null;
@@ -231,7 +236,7 @@ export default defineModule({
     });
 
     app.put<IdParams>('/admin/assignments/:id', async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'threecx.manage');
       const u = users.get(req.params.id);
       if (!u) throw new AppError(404, 'not_found', 'Benutzer nicht gefunden');
       const b = parse(z.object({ extension: z.string().max(20).nullable() }), req.body);
@@ -243,7 +248,7 @@ export default defineModule({
 
     /** Nebenstellen über die E-Mail-Adresse zuordnen (nur Benutzer ohne Zuordnung, keine Gäste) */
     app.post('/admin/auto-assign', async (req): Promise<ThreeCxAutoAssignResult> => {
-      requireAdmin(req);
+      requirePermission(req, 'threecx.manage');
       let pbxUsers: { number: string; email: string }[];
       try {
         pbxUsers = await adminConfig.client().users();

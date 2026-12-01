@@ -10,6 +10,7 @@ import type { WebModule } from '@/modules/types';
 import { Skeleton } from '@/components/ui';
 import { CallService } from './CallService';
 import { phonebookSearch } from './search';
+import { can } from '@/lib/permissions';
 
 const SettingsLazy = lazy(() => import('./ThreeCxSettings').then((m) => ({ default: m.ThreeCxSettingsSection })));
 const PhoneLazy = lazy(() => import('./PhonePage').then((m) => ({ default: m.PhonePage })));
@@ -45,9 +46,9 @@ function ThreeCxAdmin() {
 
 const mod: WebModule = {
   id: 'threecx',
-  isActive: ({ app }) => !!app.user?.isAdmin || !!app.features.threecx,
+  isActive: ({ app }) => can(app.user, 'threecx.config', 'threecx.manage') || !!app.features.threecx,
   settings: [{ id: 'telephony', label: 'Telefonie', icon: PhoneCall, order: 69, component: ThreeCxSettings }],
-  admin: [{ id: 'threecx', label: '3CX', icon: PhoneCall, order: 64, component: ThreeCxAdmin }],
+  admin: [{ id: 'threecx', label: '3CX', icon: PhoneCall, order: 64, component: ThreeCxAdmin, permission: ['threecx.config', 'threecx.manage'] }],
 };
 
 /** Bereich „Telefon“ und Panel rechts nur mit aktiver Anbindung */

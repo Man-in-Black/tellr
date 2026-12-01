@@ -11,12 +11,12 @@
 import crypto from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { MailcowLink, MailcowLinkedMailbox, MailcowLinkResult, MailcowProvisionResult } from '@tellr/shared';
+import type { MailcowLink, MailcowLinkedMailbox, MailcowLinkResult, MailcowProvisionResult, UserBrief } from '@tellr/shared';
 import { audit } from '../../core/audit.js';
 import { AppError, BadRequestError, NotFoundError, publicErrorMessage } from '../../core/errors.js';
 import { defineModule, type AccountRecord, type ModuleContext } from '../../core/module.js';
 import { users } from '../../core/users.js';
-import { requireAdmin } from '../../routes/admin.js';
+import { requirePermission } from '../../routes/admin.js';
 import { parse } from '../../routes/util.js';
 import { verifyImapLogin, type ImapConfig, type ImapSecrets } from '../imap/config.js';
 import { buildMailcowSetup, mailcowAccountType } from './account.js';
@@ -241,6 +241,14 @@ const mailboxCreateSchema = z.object({
 export default defineModule({
   id: 'mailcow',
   name: 'mailcow',
+  permissions: [
+    { kind: 'config', description: 'mailcow-Instanzen mit Adresse und API-Schlüssel anlegen, ändern, löschen und testen' },
+    {
+      kind: 'manage',
+      label: 'Postfächer verwalten',
+      description: 'Domains, Postfächer, Aliasse, Quarantäne und Sync-Jobs; Postfächer mit Tellr-Benutzern verknüpfen und neue Benutzer anlegen',
+    },
+  ],
   description: 'Verwaltung und Self-Service für mailcow-Mailserver',
   features: ['mailcow'],
   migrations,
@@ -274,12 +282,12 @@ export default defineModule({
     /* ═════════════════════════════ Admin ═════════════════════════════ */
 
     app.get('/instances', async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.config', 'mailcow.manage');
       return instances.list();
     });
 
     app.post('/instances', async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.config');
       const body = parse(z.object({ name: z.string().max(100).default(''), baseUrl: z.string().min(3), apiKey: z.string().min(8) }), req.body);
       const inst = instances.create(body);
       audit.log('mailcow.instance_created', { req, details: { baseUrl: inst.baseUrl } });
@@ -287,7 +295,7 @@ export default defineModule({
     });
 
     app.patch<InstParams>('/instances/:id', async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.config');
       const body = parse(z.object({ name: z.string().max(100).optional(), baseUrl: z.string().optional(), apiKey: z.string().optional() }), req.body);
       const inst = instances.update(req.params.id, body);
       audit.log('mailcow.instance_updated', { req, details: { id: inst.id, keyChanged: !!body.apiKey } });
@@ -295,20 +303,20 @@ export default defineModule({
     });
 
     app.delete<InstParams>('/instances/:id', async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.config');
       instances.delete(req.params.id);
       audit.log('mailcow.instance_deleted', { req, details: { id: req.params.id } });
       return { ok: true };
     });
 
     app.post<InstParams>('/instances/:id/test', async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.config');
       const v = await instances.client(req.params.id).getObject<{ version?: string }>('status/version');
       return { ok: true, version: v?.version ?? null };
     });
 
     app.get<InstParams>('/instances/:id/status', async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.manage');
       const c = instances.client(req.params.id);
       const [version, containers, vmail] = await Promise.allSettled([c.getObject('status/version'), c.getObject('status/containers'), c.getObject('status/vmail')]);
       if (version.status === 'rejected' && containers.status === 'rejected') throw version.reason;
@@ -317,17 +325,17 @@ export default defineModule({
     });
 
     app.get<InstParams>('/instances/:id/domains', async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.manage');
       return (await instances.client(req.params.id).getList('domain/all')).map(mapDomain);
     });
 
     app.get<InstParams>('/instances/:id/mailboxes', async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.manage');
       return (await instances.client(req.params.id).getList('mailbox/all')).map(mapMailbox).sort((a, b) => a.username.localeCompare(b.username));
     });
 
     app.post<InstParams>('/instances/:id/mailboxes', async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.manage');
       const b = parse(mailboxCreateSchema, req.body);
       await instances.client(req.params.id).write('add/mailbox', {
         local_part: b.localPart,
@@ -347,7 +355,7 @@ export default defineModule({
     });
 
     app.patch<InstParams & { Params: { mailbox: string } }>('/instances/:id/mailboxes/:mailbox', async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.manage');
       const b = parse(
         z.object({ name: z.string().max(200).optional(), quotaMb: z.number().int().min(0).optional(), active: z.boolean().optional(), password: z.string().min(8).optional() }),
         req.body,
@@ -367,19 +375,19 @@ export default defineModule({
     });
 
     app.delete<InstParams & { Params: { mailbox: string } }>('/instances/:id/mailboxes/:mailbox', async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.manage');
       await instances.client(req.params.id).write('delete/mailbox', [req.params.mailbox]);
       audit.log('mailcow.mailbox_deleted', { req, details: { mailbox: req.params.mailbox } });
       return { ok: true };
     });
 
     app.get<InstParams>('/instances/:id/aliases', async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.manage');
       return (await instances.client(req.params.id).getList('alias/all')).map(mapAlias).sort((a, b) => a.address.localeCompare(b.address));
     });
 
     app.post<InstParams>('/instances/:id/aliases', async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.manage');
       const b = parse(z.object({ address: z.string().min(3), goto: z.string().min(3), active: z.boolean().default(true) }), req.body);
       await instances.client(req.params.id).write('add/alias', { address: b.address, goto: b.goto, active: b.active ? '1' : '0' });
       audit.log('mailcow.alias_created', { req, details: { address: b.address, goto: b.goto } });
@@ -387,32 +395,41 @@ export default defineModule({
     });
 
     app.delete<InstParams & { Params: { aliasId: string } }>('/instances/:id/aliases/:aliasId', async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.manage');
       await instances.client(req.params.id).write('delete/alias', [req.params.aliasId]);
       audit.log('mailcow.alias_deleted', { req, details: { id: req.params.aliasId } });
       return { ok: true };
     });
 
     app.get<InstParams>('/instances/:id/quarantine', async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.manage');
       return (await instances.client(req.params.id).getList('quarantine/all')).map(mapQuarantine);
     });
 
     app.delete<InstParams & { Params: { qid: string } }>('/instances/:id/quarantine/:qid', async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.manage');
       await instances.client(req.params.id).write('delete/qitem', [req.params.qid]);
       return { ok: true };
     });
 
     app.get<InstParams>('/instances/:id/syncjobs', async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.manage');
       return (await instances.client(req.params.id).getList('syncjobs/all/no_log')).map(mapSyncJob);
     });
 
     /* ───────────── Verknüpfungen Benutzer ↔ Postfach ───────────── */
 
+    /** Benutzer zur Auswahl beim Verknüpfen und Anlegen (ohne Gäste) */
+    app.get('/users', async (req): Promise<UserBrief[]> => {
+      requirePermission(req, 'mailcow.manage');
+      return users
+        .adminList()
+        .filter((u) => !u.isGuest)
+        .map((u) => ({ id: u.id, name: u.name, email: u.email }));
+    });
+
     app.get('/links', async (req): Promise<MailcowLink[]> => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.manage');
       return links.all().map((l) => {
         const acc = mailAccountFor(ctx, l.userId, l.mailbox);
         return { ...l, mailAccess: acc ? (isManaged(acc) ? 'managed' : 'own') : null };
@@ -421,7 +438,7 @@ export default defineModule({
 
     /** Verknüpfen; mit createAccount zusätzlich das Postfach per App-Passwort unter „Mails“ einrichten (auch für bestehende Verknüpfungen) */
     app.post('/links', async (req): Promise<MailcowLinkResult> => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.manage');
       const b = parse(z.object({ userId: z.string(), instanceId: z.string(), mailbox: z.string().email(), createAccount: z.boolean().default(false) }), req.body);
       if (!users.get(b.userId)) throw new NotFoundError('Benutzer');
       instances.get(b.instanceId);
@@ -448,7 +465,7 @@ export default defineModule({
 
     /** Verknüpfung lösen; mit revoke=1 auch das vom Admin eingerichtete Konto samt App-Passwort entfernen */
     app.delete<{ Querystring: { userId: string; instanceId: string; mailbox: string; revoke?: string } }>('/links', async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.manage');
       const { userId, instanceId } = req.query;
       const mailbox = String(req.query.mailbox ?? '').trim().toLowerCase();
       let revoked = 0;
@@ -467,7 +484,7 @@ export default defineModule({
     /* ───────────── Provisionierung ───────────── */
 
     app.post('/provision', async (req): Promise<MailcowProvisionResult> => {
-      requireAdmin(req);
+      requirePermission(req, 'mailcow.manage');
       const b = parse(
         mailboxCreateSchema.extend({
           instanceId: z.string(),
@@ -487,6 +504,10 @@ export default defineModule({
         }),
         req.body,
       );
+      // Wer nur mailcow verwalten darf, legt keine Super-Admins an
+      if (b.tellrUser.mode === 'new' && b.tellrUser.isAdmin && !req.user.isAdmin) {
+        throw new AppError(403, 'forbidden', 'Nur Super-Admins können Super-Admins anlegen');
+      }
       const warnings: string[] = [];
       const client = instances.client(b.instanceId);
       if (b.tellrUser.mode === 'existing' && !users.get(b.tellrUser.userId)) throw new NotFoundError('Tellr-Benutzer');

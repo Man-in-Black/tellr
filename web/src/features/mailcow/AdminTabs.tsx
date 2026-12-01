@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { AtSign, Link2, Mail, Pencil, Plus, RefreshCw, Search, ShieldAlert, Trash2, UserPlus } from 'lucide-react';
-import type { AdminUser, MailcowInstanceInfo, MailcowLink, MailcowLinkResult, MailcowMailbox } from '@tellr/shared';
+import type { MailcowInstanceInfo, MailcowLink, MailcowLinkResult, MailcowMailbox, UserBrief } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import {
   Avatar,
@@ -466,7 +466,7 @@ export function SyncJobsTab({ instance }: P) {
 export function LinksTab({ instance }: P) {
   const qc = useQueryClient();
   const { data: links, isLoading } = useLinks();
-  const { data: users } = useQuery({ queryKey: ['admin', 'users'], queryFn: () => api<AdminUser[]>('/admin/users') });
+  const { data: users } = useQuery({ queryKey: ['mailcow', 'users'], queryFn: () => api<UserBrief[]>('/mailcow/users') });
   const { data: mailboxes } = useMailboxes(instance.id);
   const [userId, setUserId] = useState('');
   const [mailbox, setMailbox] = useState('');

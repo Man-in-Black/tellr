@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { CheckCircle2, KeyRound, Sparkles } from 'lucide-react';
-import type { AdminUser, MailcowInstanceInfo, MailcowProvisionRequest, MailcowProvisionResult } from '@tellr/shared';
+import type { MailcowInstanceInfo, MailcowProvisionRequest, MailcowProvisionResult, UserBrief } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { Button, Checkbox, CodeBox, Field, Input, Modal, Select, Switch, Tabs } from '@/components/ui';
 import { generatePassword, mk, useDomains } from './api';
@@ -16,7 +16,7 @@ type UserMode = 'none' | 'existing' | 'new';
 export function ProvisionDialog({ instance, onClose }: { instance: MailcowInstanceInfo; onClose: () => void }) {
   const qc = useQueryClient();
   const { data: domains } = useDomains(instance.id);
-  const { data: users } = useQuery({ queryKey: ['admin', 'users'], queryFn: () => api<AdminUser[]>('/admin/users') });
+  const { data: users } = useQuery({ queryKey: ['mailcow', 'users'], queryFn: () => api<UserBrief[]>('/mailcow/users') });
 
   const [localPart, setLocalPart] = useState('');
   const [domain, setDomain] = useState('');

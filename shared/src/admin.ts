@@ -142,6 +142,48 @@ export interface UserGroup {
   createdAt: string;
 }
 
+/**
+ * Berechtigung, die ein Modul anmeldet. Je Modul gibt es höchstens zwei:
+ * `<modul>.config` (Anbindung einrichten: Adresse, Zugangsdaten, Test) und
+ * `<modul>.manage` (Inhalte verwalten, z. B. Postfächer oder Nebenstellen).
+ * Super-Admins (isAdmin) haben immer alle Berechtigungen.
+ */
+export interface PermissionInfo {
+  /** z. B. "mailcow.config" */
+  id: string;
+  /** Modul-ID, z. B. "mailcow" */
+  module: string;
+  /** Anzeigename des Moduls */
+  moduleName: string;
+  kind: 'config' | 'manage';
+  label: string;
+  description?: string;
+}
+
+/** Rolle: Bündel von Berechtigungen, zugewiesen an Benutzer und/oder Benutzergruppen */
+export interface Role {
+  id: string;
+  name: string;
+  description: string | null;
+  permissions: string[];
+  userIds: string[];
+  groupIds: string[];
+  createdAt: string;
+}
+
+export interface RolesView {
+  roles: Role[];
+  /** Berechtigungen aller aktiven Module */
+  permissions: PermissionInfo[];
+}
+
+/** Benutzer in Kurzform (Auswahllisten in Modul-Verwaltungen ohne Zugriff auf die Benutzerverwaltung) */
+export interface UserBrief {
+  id: string;
+  name: string;
+  email: string;
+}
+
 export interface SystemPolicies {
   allowRegistration: boolean;
   /** Zwei-Faktor-Authentifizierung für alle Benutzer verpflichtend */

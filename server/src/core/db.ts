@@ -222,6 +222,31 @@ const coreMigrations: { id: string; sql: string; run?: (d: DB) => void }[] = [
       );
     `,
   },
+  {
+    id: 'core-007-roles',
+    sql: `
+      -- Rollen bündeln Modul-Berechtigungen (z. B. "mailcow.manage"); Super-Admins (is_admin) brauchen keine
+      CREATE TABLE roles (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT,
+        permissions_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      );
+      CREATE TABLE role_users (
+        role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        PRIMARY KEY (role_id, user_id)
+      );
+      CREATE INDEX role_users_user ON role_users(user_id);
+      CREATE TABLE role_groups (
+        role_id TEXT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+        group_id TEXT NOT NULL REFERENCES user_groups(id) ON DELETE CASCADE,
+        PRIMARY KEY (role_id, group_id)
+      );
+      CREATE INDEX role_groups_group ON role_groups(group_id);
+    `,
+  },
 ];
 
 /** SHA-256 als Hex (Sitzungs-IDs in der Datenbank) */

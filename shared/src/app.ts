@@ -23,6 +23,11 @@ export interface User {
   ssoLinked?: boolean;
   /** Gast (per Einladung): nur Chat und Anrufe, sieht nur Personen aus gemeinsamen Chats und Gruppen */
   isGuest?: boolean;
+  /**
+   * Berechtigungen aus Rollen (z. B. "mailcow.manage") – nur in /api/app gesetzt. Super-Admins (isAdmin)
+   * dürfen ohnehin alles; die Liste ist für sie leer.
+   */
+  permissions?: string[];
 }
 
 export interface ModuleInfo {

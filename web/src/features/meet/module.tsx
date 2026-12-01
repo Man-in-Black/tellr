@@ -9,6 +9,7 @@ import type { WebModule } from '@/modules/types';
 import { Skeleton } from '@/components/ui';
 import { CallHost } from './CallHost';
 import { startAdhocMeeting } from './store';
+import { can } from '@/lib/permissions';
 
 const AdminLazy = lazy(() => import('./MeetAdmin').then((m) => ({ default: m.MeetAdminSection })));
 const JoinLazy = lazy(() => import('./JoinPages').then((m) => ({ default: m.MemberJoinPage })));
@@ -24,8 +25,8 @@ function MeetAdmin() {
 /** Admin-Seite, sobald das Server-Modul geladen ist */
 export const meetAdminModule: WebModule = {
   id: 'meet-admin',
-  isActive: ({ app }) => !!app.user?.isAdmin && app.modules.some((m) => m.id === 'meet'),
-  admin: [{ id: 'meet', label: 'Anrufe', icon: Video, order: 63, component: MeetAdmin }],
+  isActive: ({ app }) => can(app.user, 'meet.config') && app.modules.some((m) => m.id === 'meet'),
+  admin: [{ id: 'meet', label: 'Anrufe', icon: Video, order: 63, component: MeetAdmin, permission: 'meet.config' }],
 };
 
 /** Spontanmeeting ohne Termin: Seitenleiste, Befehlspalette, mobil im „Mehr“-Menü – Gäste können keins starten */

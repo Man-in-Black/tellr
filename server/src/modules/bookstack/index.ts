@@ -24,7 +24,7 @@ import { AppError, BadRequestError } from '../../core/errors.js';
 import type { KnowledgeHit } from '../../core/hooks.js';
 import { defineModule } from '../../core/module.js';
 import { kvSection, userTableSection } from '../../core/config-transfer.js';
-import { requireAdmin } from '../../routes/admin.js';
+import { requirePermission } from '../../routes/admin.js';
 import { parse } from '../../routes/util.js';
 import { BookStackClient, normalizeBookStackUrl } from './client.js';
 import { adminConfig, credentials, migrations } from './store.js';
@@ -179,6 +179,7 @@ async function knowledgeSearch(userId: string, query: string, limit: number): Pr
 export default defineModule({
   id: 'bookstack',
   name: 'BookStack',
+  permissions: [{ kind: 'config', description: 'Adresse und Zugangsdaten von BookStack festlegen, Verbindung testen' }],
   description: 'Wiki durchsuchen, Seitenlinks einfügen und das Wiki im KI-Chat nutzen',
   migrations,
   configSections: [
@@ -223,12 +224,12 @@ export default defineModule({
     /* ═════════════════════════════ Admin ═════════════════════════════ */
 
     app.get('/admin/config', async (req): Promise<BookStackAdminConfig> => {
-      requireAdmin(req);
+      requirePermission(req, 'bookstack.config');
       return adminConfig.get();
     });
 
     app.put('/admin/config', async (req): Promise<BookStackAdminConfig> => {
-      requireAdmin(req);
+      requirePermission(req, 'bookstack.config');
       const b = parse(z.object({ enabled: z.boolean(), baseUrl: z.string().max(500).default('') }), req.body);
       const cfg = { enabled: b.enabled, baseUrl: b.baseUrl.trim() ? normalizeBookStackUrl(b.baseUrl) : '' };
       adminConfig.set(cfg);
@@ -238,7 +239,7 @@ export default defineModule({
 
     /** Erreichbarkeit prüfen; mit eigenem Token des Admins auch die Anmeldung */
     app.post('/admin/test', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
-      requireAdmin(req);
+      requirePermission(req, 'bookstack.config');
       const b = parse(z.object({ baseUrl: z.string().max(500).optional() }), req.body ?? {});
       const url = normalizeBookStackUrl(b.baseUrl || adminConfig.get().baseUrl);
       // Eigenen Token nur an die Adresse senden, für die er hinterlegt ist

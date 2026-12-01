@@ -93,7 +93,8 @@ services:
         turn:
           enabled: ${LIVEKIT_TURN_ENABLED:-false}
           domain: "${LIVEKIT_TURN_DOMAIN:-}"
-          tls_port: 443
+          # Browser verbinden sich immer auf Port 443 (fest in LiveKit) – ein anderer Port nur hinter einer Weiche
+          tls_port: ${LIVEKIT_TURN_TLS_PORT:-443}
           udp_port: 3478
           cert_file: /etc/letsencrypt/live/${LIVEKIT_TURN_DOMAIN:-turn}/fullchain.pem
           key_file: /etc/letsencrypt/live/${LIVEKIT_TURN_DOMAIN:-turn}/privkey.pem

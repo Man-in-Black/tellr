@@ -437,6 +437,36 @@ und braucht eine eigene Subdomain mit Zertifikat:
    `docker compose --profile meet up -d`.
 4. In der Firewall **TCP 443 und UDP 3478** öffnen.
 
+**Port 443 schon belegt** (z. B. Nginx Proxy Manager, Traefik oder Caddy für andere Seiten): Ein kleiner nginx im
+Stream-Modus übernimmt Port 443, liest nur den Hostnamen aus dem TLS-Handshake (ohne zu entschlüsseln) und leitet
+`turn.example.com` an LiveKit, alles andere an den Reverse Proxy weiter. LiveKit nennt den Browsern immer Port 443,
+lauscht selbst aber auf 5349. Port 80 bleibt beim Reverse Proxy.
+
+1. Den Reverse Proxy von 443 auf einen internen Port verlegen, z. B. `"127.0.0.1:8443:443"` statt `"443:443"`.
+2. In der `.env` zusätzlich `LIVEKIT_TURN_TLS_PORT=5349` und `LIVEKIT_TURN_PUBLISH=127.0.0.1:5349`.
+3. Die Weiche starten (`network_mode: host`, z. B. als Dienst `image: nginx:1.27-alpine` mit
+   `./sni.conf:/etc/nginx/nginx.conf:ro`):
+   ```nginx
+   events {}
+   stream {
+     map $ssl_preread_server_name $ziel {
+       turn.example.com  127.0.0.1:5349;
+       default           127.0.0.1:8443;
+     }
+     server {
+       listen 443;
+       listen [::]:443;
+       ssl_preread on;
+       proxy_pass $ziel;
+       proxy_connect_timeout 5s;
+     }
+   }
+   ```
+
+Der Reverse Proxy sieht danach als Absender aller Anfragen `127.0.0.1` statt der echten Besucher-IP (Zugriffslisten
+nach IP, Logs, fail2ban). Abhilfe schafft das PROXY-Protokoll (`proxy_protocol on;` in der Weiche), sofern der
+Reverse Proxy es auf diesem Port annimmt. Die Weiche funktioniert, weil Browser bei `turns:` den Hostnamen mitschicken.
+
 Steht der Server hinter einem Router mit Portweiterleitung, muss dieser Verbindungen auf die eigene öffentliche IP
 zurück ins Netz leiten können (Hairpin-NAT) – der TURN-Server reicht die Medien darüber an LiveKit weiter.
 
@@ -623,7 +653,7 @@ Alle Variablen mit Erklärung: [`.env.example`](.env.example). Die wichtigsten:
 | `AI_BACKEND` / `AI_BASE_URL` / `AI_MODEL` | KI-Assistent (Vorgabe, auch im Admin-Bereich einstellbar) |
 | `AI_TRIAGE_CONCURRENCY` / `AI_TRIAGE_RETENTION_DAYS` | KI-Triage: gleichzeitige Einordnungen (Standard 1), Aufbewahrung in Tagen (Standard 180) |
 | `TELLR_MODULES` / `TELLR_DISABLED_MODULES` | Module ein-/ausschalten (haben Vorrang vor *Admin → Module*) |
-| `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | Anrufe im Chat über LiveKit (Vorgabe, auch unter *Admin → Anrufe*); `LIVEKIT_PUBLIC_URL` optional; `LIVEKIT_TURN_ENABLED` / `LIVEKIT_TURN_DOMAIN` / `LIVEKIT_TURN_CERT_DIR` = eingebauter TURN-Server (mit `docker-compose.turn.yml`); `LIVEKIT_PROXY_MAX_PER_IP` / `LIVEKIT_PROXY_MAX_PER_IP_VALID` = gleichzeitige Signalisierungs-Verbindungen je Client-Adresse ohne bzw. mit gültigem Token (Vorgabe 20 bzw. 500, `0` = unbegrenzt) |
+| `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | Anrufe im Chat über LiveKit (Vorgabe, auch unter *Admin → Anrufe*); `LIVEKIT_PUBLIC_URL` optional; `LIVEKIT_TURN_ENABLED` / `LIVEKIT_TURN_DOMAIN` / `LIVEKIT_TURN_CERT_DIR` / `LIVEKIT_TURN_TLS_PORT` / `LIVEKIT_TURN_PUBLISH` = eingebauter TURN-Server (mit `docker-compose.turn.yml`); `LIVEKIT_PROXY_MAX_PER_IP` / `LIVEKIT_PROXY_MAX_PER_IP_VALID` = gleichzeitige Signalisierungs-Verbindungen je Client-Adresse ohne bzw. mit gültigem Token (Vorgabe 20 bzw. 500, `0` = unbegrenzt) |
 | `CHAT_BRIDGES` | `false` schaltet die Anbindung von Mattermost/Nextcloud Talk/Teams im Chat ab |
 | `TRUST_PROXY` | Vertrauenswürdige Reverse Proxys (leer = nur Loopback, `false` = keine, Zahl = Hops, oder Proxy-IPs/CIDR, z. B. Docker-Gateway `172.18.0.1`), siehe oben |
 | `ALLOW_REGISTRATION` | Selbstregistrierung erlauben |

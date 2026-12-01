@@ -2,7 +2,8 @@
 # erlauben (Firmen, Hotels, Gäste-WLAN). Voraussetzungen:
 #   - eigene Subdomain (z. B. turn.example.com) als A/AAAA-Eintrag direkt auf die öffentliche IP dieses Servers –
 #     bei Cloudflare „DNS only“ (graue Wolke), nicht über den Proxy oder einen Tunnel
-#   - Port 443 auf dem Host frei (kein Reverse Proxy darauf; mit cloudflared-Tunnel ist er das in der Regel)
+#   - Port 443 auf dem Host frei (mit cloudflared-Tunnel ist er das in der Regel) – sonst Weiche nach Hostnamen
+#     vor dem Reverse Proxy, siehe README (Abschnitt Anrufe, „Port 443 schon belegt“)
 #   - Zertifikat von Let's Encrypt unter /etc/letsencrypt/live/<domain>/ (z. B. certbot mit DNS-01)
 #   - in der .env: LIVEKIT_TURN_ENABLED=true und LIVEKIT_TURN_DOMAIN=turn.example.com
 #   - Firewall: TCP 443 und UDP 3478 offen
@@ -13,7 +14,9 @@
 services:
   livekit:
     ports:
-      - "443:443"
+      # Hinter einer Weiche nach Hostnamen (Port 443 schon von einem Reverse Proxy belegt, siehe README):
+      # LIVEKIT_TURN_TLS_PORT=5349 und LIVEKIT_TURN_PUBLISH=127.0.0.1:5349
+      - "${LIVEKIT_TURN_PUBLISH:-443}:${LIVEKIT_TURN_TLS_PORT:-443}"
       - "3478:3478/udp"
     volumes:
       # Ganzes Verzeichnis, weil live/ nur Verweise nach archive/ enthält

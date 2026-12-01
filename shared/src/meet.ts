@@ -129,6 +129,7 @@ export function cleanDisplayName(raw: string): string {
 /** Datenkanal-Themen im Anruf */
 export const MEET_TOPIC_WHITEBOARD = 'tellr.whiteboard';
 export const MEET_TOPIC_CHAT = 'tellr.chat';
+export const MEET_TOPIC_FRAMING = 'tellr.framing';
 
 /** Einstellungen der LiveKit-Anbindung im Admin-Bereich */
 export interface MeetAdminConfig {

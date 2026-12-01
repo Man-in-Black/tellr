@@ -53,6 +53,7 @@ import { BackgroundMenu } from './BackgroundMenu';
 import { effectsActive, ensureEffect } from './effects';
 import { WhiteboardSync } from './whiteboard-sync';
 import { ChatSync } from './chat-sync';
+import { FramingContext, FramingSync, useFraming } from './framing';
 import { CallChatPanel } from './CallChat';
 import { lobbyWaiting, PeoplePanel, useMeetCallState } from './People';
 import { GUEST_PREFIX, ParticipantLabel } from './names';
@@ -285,12 +286,22 @@ export default function CallRoom({ call, title }: { call: ActiveCall; title: str
       style={{ background: '#0f1115', ...(mini && { right: mini.right, bottom: mini.bottom }) }}
     >
       <LayoutContextProvider>
-        <CallContent call={call} title={title} onMiniMove={moveMini} />
+        <Framing>
+          <CallContent call={call} title={title} onMiniMove={moveMini} />
+        </Framing>
       </LayoutContextProvider>
       <RoomAudioRenderer />
       <ConnectionStateToast />
     </LiveKitRoom>
   );
+}
+
+/** Gesichter in den Kacheln mittig halten: eigene Kopfposition ermitteln und verschicken (framing.ts) */
+function Framing({ children }: { children: ReactNode }) {
+  const room = useRoomContext();
+  const framing = useMemo(() => new FramingSync(room), [room]);
+  useEffect(() => framing.start(), [framing]);
+  return <FramingContext.Provider value={framing}>{children}</FramingContext.Provider>;
 }
 
 function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: string; onMiniMove: (pos: MiniPos) => void }) {
@@ -589,11 +600,12 @@ function TileBody() {
   const trackRef = useEnsureTrackRef();
   const encrypted = useIsEncrypted(trackRef.participant);
   const camera = trackRef.source === Track.Source.Camera;
+  const framing = useFraming(trackRef.participant.identity, camera, trackRef.publication?.trackSid);
   return (
     <>
       {isTrackReference(trackRef) &&
         (trackRef.publication.kind === 'video' || camera || trackRef.source === Track.Source.ScreenShare ? (
-          <VideoTrack trackRef={trackRef} />
+          <VideoTrack trackRef={trackRef} ref={framing.ref} style={framing.style} />
         ) : (
           <AudioTrack trackRef={trackRef} />
         ))}

@@ -58,6 +58,7 @@ services:
   #   docker compose --profile meet up -d
   # Die Signalisierung läuft über Tellr (wss://<tellr>/api/meet/lk); für die Medien müssen
   # TCP 7881 und UDP 7882 von außen erreichbar sein (Firewall/Portweiterleitung).
+  # TURN über TLS auf Port 443 (optional): siehe docker-compose.turn.yml.
   livekit:
     image: livekit/livekit-server:v1.13
     container_name: tellr-livekit
@@ -86,6 +87,16 @@ services:
           api_key: ${LIVEKIT_API_KEY:-tellr}
           urls:
             - http://tellr:8080/api/meet/livekit/webhook
+        # Eingebauter TURN-Server (optional) für Netze, die nur HTTPS nach außen erlauben. Einschalten über
+        # docker-compose.turn.yml (Ports + Zertifikat) und LIVEKIT_TURN_ENABLED/LIVEKIT_TURN_DOMAIN in der .env.
+        # LiveKit gibt den Browsern die TURN-Zugangsdaten beim Beitritt selbst mit.
+        turn:
+          enabled: ${LIVEKIT_TURN_ENABLED:-false}
+          domain: "${LIVEKIT_TURN_DOMAIN:-}"
+          tls_port: 443
+          udp_port: 3478
+          cert_file: /etc/letsencrypt/live/${LIVEKIT_TURN_DOMAIN:-turn}/fullchain.pem
+          key_file: /etc/letsencrypt/live/${LIVEKIT_TURN_DOMAIN:-turn}/privkey.pem
 
 volumes:
   tellr-data:

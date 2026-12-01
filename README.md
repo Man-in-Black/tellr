@@ -416,6 +416,30 @@ Für die Medien müssen **TCP 7881 und UDP 7882** von außen erreichbar sein. Al
 *Admin → Anrufe* eine eigene LiveKit-Adresse für Browser eintragen. Dort auch: Verbindungstest, Bildschirmfreigabe und
 Whiteboard an/aus. Anrufe gibt es nur in Tellr-Unterhaltungen; Mattermost/Talk/Teams telefonieren weiter im Dienst.
 
+**TURN (optional):** Manche Netze (Firmen, Hotels, Gäste-WLAN) lassen nur HTTPS nach außen zu – ohne TURN kommt
+dort kein Ton und kein Bild durch. LiveKit bringt einen TURN-Server mit und gibt den Browsern die Zugangsdaten beim
+Beitritt selbst mit; in Tellr ist dafür nichts einzustellen. Er läuft über TLS auf **Port 443 direkt auf dem Server**
+und braucht eine eigene Subdomain mit Zertifikat:
+
+1. `turn.example.com` als A/AAAA-Eintrag auf die öffentliche IP des Servers legen – bei Cloudflare **„DNS only“**
+   (graue Wolke). Über den Cloudflare-Proxy oder einen `cloudflared`-Tunnel geht TURN nicht, weil beide nur HTTP und
+   WebSockets durchreichen. Ein Tunnel belegt Port 443 auf dem Server aber nicht – dort ist er also für TURN frei.
+2. Zertifikat von Let's Encrypt holen, ohne offenen Port 80 z. B. per DNS-01 mit einem Cloudflare-API-Token
+   (Berechtigung „Zone → DNS → Bearbeiten“):
+   ```bash
+   apt install certbot python3-certbot-dns-cloudflare
+   echo "dns_cloudflare_api_token = <token>" > /root/cloudflare.ini && chmod 600 /root/cloudflare.ini
+   certbot certonly --dns-cloudflare --dns-cloudflare-credentials /root/cloudflare.ini -d turn.example.com \
+     --deploy-hook "docker restart tellr-livekit"
+   ```
+3. In der `.env` `COMPOSE_FILE=docker-compose.yml:docker-compose.turn.yml`, `LIVEKIT_TURN_ENABLED=true` und
+   `LIVEKIT_TURN_DOMAIN=turn.example.com` setzen (Zertifikate liegen anderswo: `LIVEKIT_TURN_CERT_DIR`), dann
+   `docker compose --profile meet up -d`.
+4. In der Firewall **TCP 443 und UDP 3478** öffnen.
+
+Steht der Server hinter einem Router mit Portweiterleitung, muss dieser Verbindungen auf die eigene öffentliche IP
+zurück ins Netz leiten können (Hairpin-NAT) – der TURN-Server reicht die Medien darüber an LiveKit weiter.
+
 **Webhook (empfohlen):** Tellr gleicht laufende Anrufe alle paar Sekunden mit LiveKit ab und wirft dabei Personen
 hinaus, die nicht (mehr) dazugehören (aus der Gruppe entfernt, gesperrt, entfernte Gäste). LiveKit gibt verbundenen
 Teilnehmern aber selbst frische Tokens aus – wer hinausgeworfen wurde, könnte sich damit bis zum nächsten Abgleich
@@ -599,7 +623,7 @@ Alle Variablen mit Erklärung: [`.env.example`](.env.example). Die wichtigsten:
 | `AI_BACKEND` / `AI_BASE_URL` / `AI_MODEL` | KI-Assistent (Vorgabe, auch im Admin-Bereich einstellbar) |
 | `AI_TRIAGE_CONCURRENCY` / `AI_TRIAGE_RETENTION_DAYS` | KI-Triage: gleichzeitige Einordnungen (Standard 1), Aufbewahrung in Tagen (Standard 180) |
 | `TELLR_MODULES` / `TELLR_DISABLED_MODULES` | Module ein-/ausschalten (haben Vorrang vor *Admin → Module*) |
-| `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | Anrufe im Chat über LiveKit (Vorgabe, auch unter *Admin → Anrufe*); `LIVEKIT_PUBLIC_URL` optional; `LIVEKIT_PROXY_MAX_PER_IP` / `LIVEKIT_PROXY_MAX_PER_IP_VALID` = gleichzeitige Signalisierungs-Verbindungen je Client-Adresse ohne bzw. mit gültigem Token (Vorgabe 20 bzw. 500, `0` = unbegrenzt) |
+| `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | Anrufe im Chat über LiveKit (Vorgabe, auch unter *Admin → Anrufe*); `LIVEKIT_PUBLIC_URL` optional; `LIVEKIT_TURN_ENABLED` / `LIVEKIT_TURN_DOMAIN` / `LIVEKIT_TURN_CERT_DIR` = eingebauter TURN-Server (mit `docker-compose.turn.yml`); `LIVEKIT_PROXY_MAX_PER_IP` / `LIVEKIT_PROXY_MAX_PER_IP_VALID` = gleichzeitige Signalisierungs-Verbindungen je Client-Adresse ohne bzw. mit gültigem Token (Vorgabe 20 bzw. 500, `0` = unbegrenzt) |
 | `CHAT_BRIDGES` | `false` schaltet die Anbindung von Mattermost/Nextcloud Talk/Teams im Chat ab |
 | `TRUST_PROXY` | Vertrauenswürdige Reverse Proxys (leer = nur Loopback, `false` = keine, Zahl = Hops, oder Proxy-IPs/CIDR, z. B. Docker-Gateway `172.18.0.1`), siehe oben |
 | `ALLOW_REGISTRATION` | Selbstregistrierung erlauben |

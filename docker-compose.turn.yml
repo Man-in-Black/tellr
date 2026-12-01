@@ -1,0 +1,20 @@
+# Eingebauter TURN-Server von LiveKit (optional) – für Teilnehmende in Netzen, die nur HTTPS (TCP 443) nach außen
+# erlauben (Firmen, Hotels, Gäste-WLAN). Voraussetzungen:
+#   - eigene Subdomain (z. B. turn.example.com) als A/AAAA-Eintrag direkt auf die öffentliche IP dieses Servers –
+#     bei Cloudflare „DNS only“ (graue Wolke), nicht über den Proxy oder einen Tunnel
+#   - Port 443 auf dem Host frei (kein Reverse Proxy darauf; mit cloudflared-Tunnel ist er das in der Regel)
+#   - Zertifikat von Let's Encrypt unter /etc/letsencrypt/live/<domain>/ (z. B. certbot mit DNS-01)
+#   - in der .env: LIVEKIT_TURN_ENABLED=true und LIVEKIT_TURN_DOMAIN=turn.example.com
+#   - Firewall: TCP 443 und UDP 3478 offen
+# Starten:
+#   docker compose -f docker-compose.yml -f docker-compose.turn.yml --profile meet up -d
+# (oder in der .env: COMPOSE_FILE=docker-compose.yml:docker-compose.turn.yml)
+# Nach jeder Zertifikatserneuerung LiveKit neu starten: docker compose restart livekit
+services:
+  livekit:
+    ports:
+      - "443:443"
+      - "3478:3478/udp"
+    volumes:
+      # Ganzes Verzeichnis, weil live/ nur Verweise nach archive/ enthält
+      - ${LIVEKIT_TURN_CERT_DIR:-/etc/letsencrypt}:/etc/letsencrypt:ro

@@ -8,6 +8,7 @@ import type {
   MailcowLink,
   MailcowLinkedMailbox,
   MailcowMailbox,
+  MailcowMailboxTemplate,
   MailcowQuarantineItem,
   MailcowStatus,
   MailcowSyncJob,
@@ -32,7 +33,7 @@ export function useInstances(enabled = true) {
   return useQuery({ queryKey: mk.instances, queryFn: () => api<MailcowInstanceInfo[]>('/mailcow/instances'), enabled });
 }
 
-export function useInstanceData<T>(id: string | undefined, part: 'status' | 'domains' | 'mailboxes' | 'aliases' | 'quarantine' | 'syncjobs') {
+export function useInstanceData<T>(id: string | undefined, part: 'status' | 'domains' | 'mailboxes' | 'templates' | 'aliases' | 'quarantine' | 'syncjobs') {
   return useQuery({
     queryKey: mk.inst(id ?? '', part),
     queryFn: () => api<T>(instPath(id!, `/${part}`)),
@@ -44,6 +45,7 @@ export function useInstanceData<T>(id: string | undefined, part: 'status' | 'dom
 export const useStatus = (id?: string) => useInstanceData<MailcowStatus>(id, 'status');
 export const useDomains = (id?: string) => useInstanceData<MailcowDomain[]>(id, 'domains');
 export const useMailboxes = (id?: string) => useInstanceData<MailcowMailbox[]>(id, 'mailboxes');
+export const useMailboxTemplates = (id?: string) => useInstanceData<MailcowMailboxTemplate[]>(id, 'templates');
 export const useAliases = (id?: string) => useInstanceData<MailcowAlias[]>(id, 'aliases');
 export const useQuarantine = (id?: string) => useInstanceData<MailcowQuarantineItem[]>(id, 'quarantine');
 export const useSyncJobs = (id?: string) => useInstanceData<MailcowSyncJob[]>(id, 'syncjobs');

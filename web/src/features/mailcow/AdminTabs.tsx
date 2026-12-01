@@ -167,6 +167,13 @@ function MailboxEditDialog({ instance, mailbox, onClose }: P & { mailbox: Mailco
   const [quotaMb, setQuotaMb] = useState(Math.round(mailbox.quota / 1048576));
   const [active, setActive] = useState(mailbox.active);
   const [password, setPassword] = useState('');
+  const { data: domains } = useDomains(instance.id);
+  const dom = domains?.find((d) => d.domain === mailbox.domain);
+  // Spielraum: Höchstwert je Postfach, begrenzt durch den freien Domain-Speicher plus das bisherige Kontingent
+  const maxBytes =
+    dom?.maxMailboxQuota !== undefined
+      ? Math.min(dom.maxMailboxQuota, dom.maxQuota !== undefined ? dom.maxQuota - (dom.quotaUsed ?? 0) + mailbox.quota : Infinity)
+      : undefined;
 
   const save = useMutation({
     mutationFn: () =>
@@ -200,7 +207,7 @@ function MailboxEditDialog({ instance, mailbox, onClose }: P & { mailbox: Mailco
         <Field label="Anzeigename">
           <Input value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
-        <Field label="Kontingent (MB)" hint={`Belegt: ${formatBytes(mailbox.quotaUsed)} · 0 = unbegrenzt`}>
+        <Field label="Kontingent (MB)" hint={`Belegt: ${formatBytes(mailbox.quotaUsed)}${maxBytes !== undefined ? ` · max. ${formatBytes(Math.max(0, maxBytes))}` : ''} · 0 = unbegrenzt`}>
           <Input type="number" min={0} value={quotaMb} onChange={(e) => setQuotaMb(Number(e.target.value))} />
         </Field>
         <Field label="Neues Passwort" hint="Leer lassen, um das Passwort nicht zu ändern">

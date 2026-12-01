@@ -8,6 +8,7 @@ import type {
   MailcowContainer,
   MailcowDomain,
   MailcowMailbox,
+  MailcowMailboxTemplate,
   MailcowQuarantineItem,
   MailcowStatus,
   MailcowSyncJob,
@@ -63,7 +64,54 @@ export function mapDomain(r: Raw): MailcowDomain {
     maxAliases: r.max_num_aliases_for_domain !== undefined ? num(r.max_num_aliases_for_domain) : r.aliases_left !== undefined ? num(r.aliases_left) : undefined,
     quotaUsed: r.quota_used_in_domain !== undefined ? num(r.quota_used_in_domain) : r.bytes_total !== undefined ? num(r.bytes_total) : undefined,
     maxQuota: r.max_quota_for_domain !== undefined ? num(r.max_quota_for_domain) : undefined,
+    defMailboxQuota: r.def_quota_for_mbox !== undefined ? num(r.def_quota_for_mbox) : undefined,
+    maxMailboxQuota: r.max_quota_for_mbox !== undefined ? num(r.max_quota_for_mbox) : undefined,
+    maxNewMailboxQuota: r.max_new_mailbox_quota !== undefined ? num(r.max_new_mailbox_quota) : undefined,
   };
+}
+
+/** Kurzname eines Protokolls aus dem Attribut, z. B. imap_access → imap */
+export const MAILBOX_TEMPLATE_PROTOCOLS = ['imap', 'pop3', 'smtp', 'sieve', 'eas', 'dav'] as const;
+
+export function mapMailboxTemplate(r: Raw): MailcowMailboxTemplate {
+  const a = (r.attributes && typeof r.attributes === 'object' ? r.attributes : {}) as Raw;
+  return {
+    id: str(r.id),
+    name: str(r.template),
+    isDefault: str(r.template) === 'Default',
+    quota: num(a.quota),
+    active: a.active === undefined ? true : bool(a.active),
+    tags: Array.isArray(a.tags) ? (a.tags as unknown[]).map(str).filter(Boolean) : [],
+    protocols: MAILBOX_TEMPLATE_PROTOCOLS.filter((p) => bool(a[`${p}_access`])),
+    forcePwUpdate: bool(a.force_pw_update),
+    sogoAccess: bool(a.sogo_access),
+  };
+}
+
+/**
+ * Felder für POST add/mailbox aus den Attributen einer Vorlage – so wie die mailcow-Oberfläche
+ * die Vorlage ins Formular übernimmt (ältere mailcow-Versionen werten `template` beim Anlegen nicht aus).
+ */
+export function mailboxFieldsFromTemplate(r: Raw): Record<string, unknown> {
+  const a = (r.attributes && typeof r.attributes === 'object' ? r.attributes : {}) as Raw;
+  const out: Record<string, unknown> = { template: str(r.id) };
+  if (Array.isArray(a.tags)) out.tags = (a.tags as unknown[]).map(str).filter(Boolean);
+  for (const k of ['tagged_mail_handler', 'quarantine_notification', 'quarantine_category'] as const) {
+    if (str(a[k])) out[k] = str(a[k]);
+  }
+  for (const k of ['force_pw_update', 'force_tfa', 'sogo_access', 'tls_enforce_in', 'tls_enforce_out'] as const) {
+    if (a[k] !== undefined) out[k] = bool(a[k]) ? '1' : '0';
+  }
+  if (MAILBOX_TEMPLATE_PROTOCOLS.some((p) => a[`${p}_access`] !== undefined)) {
+    out.protocol_access = MAILBOX_TEMPLATE_PROTOCOLS.filter((p) => bool(a[`${p}_access`]));
+  }
+  const aclKeys = Object.keys(a).filter((k) => k.startsWith('acl_'));
+  if (aclKeys.length) out.acl = aclKeys.filter((k) => bool(a[k])).map((k) => k.slice(4));
+  if (str(a.rl_value)) {
+    out.rl_value = str(a.rl_value);
+    out.rl_frame = str(a.rl_frame) || 's';
+  }
+  return out;
 }
 
 export function mapAlias(r: Raw): MailcowAlias {

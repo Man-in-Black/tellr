@@ -55,6 +55,28 @@ export interface MailcowDomain {
   maxAliases?: number;
   quotaUsed?: number;
   maxQuota?: number;
+  /** Standard-Kontingent für neue Postfächer der Domain (Bytes) */
+  defMailboxQuota?: number;
+  /** Höchstes Kontingent je Postfach (Bytes) */
+  maxMailboxQuota?: number;
+  /** Höchstes Kontingent, das ein neues Postfach gerade noch bekommen kann (Bytes, berücksichtigt den freien Domain-Speicher) */
+  maxNewMailboxQuota?: number;
+}
+
+/** Postfach-Vorlage aus mailcow (Kontingent, Protokolle, Tags, ACLs …) */
+export interface MailcowMailboxTemplate {
+  id: string;
+  name: string;
+  /** Die mailcow-Vorlage „Default“ */
+  isDefault: boolean;
+  /** Kontingent in Bytes (0 = unbegrenzt) */
+  quota: number;
+  active: boolean;
+  tags: string[];
+  /** Freigeschaltete Protokolle, z. B. imap, smtp, dav */
+  protocols: string[];
+  forcePwUpdate: boolean;
+  sogoAccess: boolean;
 }
 
 export interface MailcowAlias {
@@ -148,6 +170,8 @@ export interface MailcowProvisionRequest {
   password: string;
   quotaMb: number;
   active?: boolean;
+  /** mailcow-Postfachvorlage, deren Einstellungen (Protokolle, Tags, ACLs, TLS, Quarantäne …) übernommen werden */
+  templateId?: string;
   /** Tellr-Benutzer: keiner, vorhandener oder neu anlegen */
   tellrUser: { mode: 'none' } | { mode: 'existing'; userId: string } | { mode: 'new'; email: string; name: string; password: string; isAdmin?: boolean; mustChangePassword?: boolean };
   /** Direkt ein mailcow-Konto (Mail + SOGo-Kalender/Kontakte) für den Benutzer anlegen */

@@ -11,7 +11,7 @@
 import crypto from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { MailcowLink, MailcowLinkedMailbox, MailcowLinkResult, MailcowProvisionResult, UserBrief } from '@tellr/shared';
+import type { MailcowLink, MailcowLinkedMailbox, MailcowLinkResult, MailcowMailboxTemplate, MailcowProvisionResult, UserBrief } from '@tellr/shared';
 import { audit } from '../../core/audit.js';
 import { AppError, BadRequestError, NotFoundError, publicErrorMessage } from '../../core/errors.js';
 import { defineModule, type AccountRecord, type ModuleContext } from '../../core/module.js';
@@ -20,7 +20,8 @@ import { requirePermission } from '../../routes/admin.js';
 import { parse } from '../../routes/util.js';
 import { verifyImapLogin, type ImapConfig, type ImapSecrets } from '../imap/config.js';
 import { buildMailcowSetup, mailcowAccountType } from './account.js';
-import { mapAlias, mapAppPassword, mapDomain, mapMailbox, mapQuarantine, mapStatus, mapSyncJob, mapTempAlias } from './map.js';
+import type { MailcowClient } from './client.js';
+import { mailboxFieldsFromTemplate, mapAlias, mapAppPassword, mapDomain, mapMailbox, mapMailboxTemplate, mapQuarantine, mapStatus, mapSyncJob, mapTempAlias } from './map.js';
 import { hostnameOf, instances, links, migrations } from './store.js';
 import { mailcowConfigSection } from './transfer.js';
 
@@ -236,7 +237,36 @@ const mailboxCreateSchema = z.object({
   password: z.string().min(8),
   quotaMb: z.number().int().min(0).max(10_000_000).default(3072),
   active: z.boolean().default(true),
+  templateId: z.string().max(20).optional(),
 });
+
+/**
+ * Body für POST add/mailbox. Mit Vorlage werden deren Einstellungen (Protokolle, Tags, ACLs,
+ * TLS, Quarantäne, Ratelimit …) übernommen; Kontingent und Aktiv-Status kommen aus dem Formular,
+ * das sie mit den Werten der Vorlage vorbelegt.
+ * keepPassword: Tellr richtet mit dem Passwort direkt ein Konto ein – ein erzwungener
+ * Passwortwechsel würde dieses Konto beim ersten Login ins Leere laufen lassen.
+ */
+async function mailboxAddBody(client: MailcowClient, b: z.infer<typeof mailboxCreateSchema>, keepPassword: boolean): Promise<Record<string, unknown>> {
+  let fromTemplate: Record<string, unknown> = {};
+  if (b.templateId) {
+    const tpl = (await client.getList('mailbox/template/all')).find((t) => String(t.id) === b.templateId);
+    if (!tpl) throw new BadRequestError('Postfachvorlage nicht gefunden');
+    fromTemplate = mailboxFieldsFromTemplate(tpl);
+  }
+  return {
+    force_pw_update: '0',
+    ...fromTemplate,
+    ...(keepPassword ? { force_pw_update: '0' } : {}),
+    local_part: b.localPart,
+    domain: b.domain,
+    name: b.name,
+    password: b.password,
+    password2: b.password,
+    quota: String(b.quotaMb),
+    active: b.active ? '1' : '0',
+  };
+}
 
 export default defineModule({
   id: 'mailcow',
@@ -337,21 +367,20 @@ export default defineModule({
     app.post<InstParams>('/instances/:id/mailboxes', async (req) => {
       requirePermission(req, 'mailcow.manage');
       const b = parse(mailboxCreateSchema, req.body);
-      await instances.client(req.params.id).write('add/mailbox', {
-        local_part: b.localPart,
-        domain: b.domain,
-        name: b.name,
-        password: b.password,
-        password2: b.password,
-        quota: String(b.quotaMb),
-        active: b.active ? '1' : '0',
-        force_pw_update: '0',
-        tls_enforce_in: '0',
-        tls_enforce_out: '0',
-      });
+      const client = instances.client(req.params.id);
+      await client.write('add/mailbox', await mailboxAddBody(client, b, false));
       const mailbox = `${b.localPart}@${b.domain}`.toLowerCase();
-      audit.log('mailcow.mailbox_created', { req, details: { mailbox } });
+      audit.log('mailcow.mailbox_created', { req, details: { mailbox, templateId: b.templateId ?? null } });
       return { ok: true, mailbox };
+    });
+
+    /** Postfachvorlagen der Instanz (mailcow ab 2023; ältere Versionen liefern keine) */
+    app.get<InstParams>('/instances/:id/templates', async (req): Promise<MailcowMailboxTemplate[]> => {
+      requirePermission(req, 'mailcow.manage');
+      return (await instances.client(req.params.id).getList('mailbox/template/all'))
+        .map(mapMailboxTemplate)
+        .filter((t) => t.id)
+        .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.name.localeCompare(b.name));
     });
 
     app.patch<InstParams & { Params: { mailbox: string } }>('/instances/:id/mailboxes/:mailbox', async (req) => {
@@ -512,16 +541,7 @@ export default defineModule({
       const client = instances.client(b.instanceId);
       if (b.tellrUser.mode === 'existing' && !users.get(b.tellrUser.userId)) throw new NotFoundError('Tellr-Benutzer');
 
-      await client.write('add/mailbox', {
-        local_part: b.localPart,
-        domain: b.domain,
-        name: b.name,
-        password: b.password,
-        password2: b.password,
-        quota: String(b.quotaMb),
-        active: b.active ? '1' : '0',
-        force_pw_update: '0',
-      });
+      await client.write('add/mailbox', await mailboxAddBody(client, b, b.tellrUser.mode !== 'none' && b.addAccount));
       const mailbox = `${b.localPart}@${b.domain}`.toLowerCase();
 
       let userId: string | null = null;

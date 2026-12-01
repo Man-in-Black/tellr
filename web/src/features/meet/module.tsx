@@ -8,6 +8,7 @@ import { Video, Zap } from 'lucide-react';
 import type { WebModule } from '@/modules/types';
 import { Skeleton } from '@/components/ui';
 import { CallHost } from './CallHost';
+import { ComposerMeetingButton } from './ComposerMeetingButton';
 import { startAdhocMeeting } from './store';
 import { can } from '@/lib/permissions';
 
@@ -29,7 +30,10 @@ export const meetAdminModule: WebModule = {
   admin: [{ id: 'meet', label: 'Anrufe', icon: Video, order: 63, component: MeetAdmin, permission: 'meet.config' }],
 };
 
-/** Spontanmeeting ohne Termin: Seitenleiste, Befehlspalette, mobil im „Mehr“-Menü – Gäste können keins starten */
+/**
+ * Spontanmeeting ohne Termin: Seitenleiste, Befehlspalette, mobil im „Mehr“-Menü – Gäste können keins starten.
+ * Dazu der Knopf „Tellr“ im Mail-Editor (Meeting mit festem Link für einen Termin einfügen).
+ */
 export const meetAdhocModule: WebModule = {
   id: 'meet-adhoc',
   feature: 'meet',
@@ -44,6 +48,7 @@ export const meetAdhocModule: WebModule = {
       run: () => void startAdhocMeeting({ video: true }),
     },
   ],
+  composerToolbar: [ComposerMeetingButton],
 };
 
 /** Klingeln, Anruf-Fenster und Einladungslinks (/join/<token>) nur bei eingerichteter Anbindung */

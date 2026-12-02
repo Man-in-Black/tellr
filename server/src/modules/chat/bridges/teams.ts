@@ -403,10 +403,14 @@ export class TeamsConsentError extends AppError {
   }
 }
 
-/** Graph-Zugang über ein Microsoft-Konto des Benutzers (liefert immer den aktuellen Kontostand) */
-export function teamsGraph(accounts: AccountService, accountId: string): GraphClient {
+/**
+ * Graph-Zugang über ein Microsoft-Konto des Benutzers (liefert immer den aktuellen Kontostand).
+ * Nur Konten des Verbindungsinhabers – ein fremdes Konto (z. B. per Konfigurationsimport eingetragen) gilt als entfernt,
+ * ohne etwas über das Konto zu verraten.
+ */
+export function teamsGraph(accounts: AccountService, userId: string, accountId: string): GraphClient {
   const acc = accounts.findById(accountId);
-  if (!acc) throw new BadRequestError('Das Microsoft-Konto dieser Teams-Verbindung wurde entfernt');
+  if (!acc || acc.userId !== userId) throw new BadRequestError('Das Microsoft-Konto dieser Teams-Verbindung wurde entfernt');
   if (acc.type !== 'microsoft') throw new BadRequestError('Das gewählte Konto ist kein Microsoft-365-Konto');
   if (!acc.enabled) throw new BadRequestError(`Das Microsoft-Konto „${acc.name}“ ist deaktiviert`);
   return new GraphClient(accounts.contextFor(acc.id));
@@ -415,7 +419,7 @@ export function teamsGraph(accounts: AccountService, accountId: string): GraphCl
 export async function setupTeams(accounts: AccountService, userId: string, accountId: string) {
   const acc = accounts.get(userId, accountId);
   if (acc.type !== 'microsoft') throw new BadRequestError('Bitte ein Microsoft-365-Konto wählen');
-  const graph = teamsGraph(accounts, acc.id);
+  const graph = teamsGraph(accounts, userId, acc.id);
   const me = await graph.json<{ id: string; displayName?: string; mail?: string | null; userPrincipalName?: string }>(
     `/me${qs({ $select: 'id,displayName,mail,userPrincipalName' })}`,
   );

@@ -12,7 +12,9 @@ import { config } from '../config.js';
 import { randomId } from './crypto.js';
 import { AppError } from './errors.js';
 import { createPkce, decodeJwtPayload, OAuthClient } from './oauth.js';
+import { apiTokens } from './tokens.js';
 import { users, type UserRow } from './users.js';
+import { webhooks } from './webhooks.js';
 
 export const SSO_COOKIE = 'tellr_sso';
 
@@ -246,6 +248,11 @@ export async function resolveSsoUser(
         throw new SsoError('failed', 'Der Anbieter meldet die E-Mail-Adresse als nicht bestätigt – automatische Verknüpfung abgelehnt');
       }
       users.linkSso(byMail.id, identity.subject);
+      // Die Verknüpfung übergibt das Konto an die SSO-Identität: Zugangsdaten, die ein Dritter kennen könnte
+      // (z. B. wer das Konto angelegt hat), verlieren ihre Gültigkeit – neues Zufallspasswort beendet alle Sitzungen
+      await users.setPassword(byMail.id, randomId(32));
+      apiTokens.deleteAllForUser(byMail.id);
+      webhooks.deactivateAllForUser(byMail.id);
       row = users.require(byMail.id);
       linked = true;
     } else {

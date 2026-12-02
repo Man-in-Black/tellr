@@ -35,8 +35,13 @@ const PROTOCOLS = ['imap_access', 'smtp_access', 'dav_access', 'eas_access', 'po
 /** Postfach auf einer bekannten mailcow-Instanz, zu dem ein Tellr-Konto gehört */
 function linkTarget(acc: AccountRecord): { instanceId: string; mailbox: string } | undefined {
   if (acc.type === 'mailcow') {
-    const instanceId = acc.config.instanceId || instances.findByHost(String(acc.config.hostname ?? ''))?.id;
-    return instanceId ? { instanceId: String(instanceId), mailbox: acc.email.toLowerCase() } : undefined;
+    const inst = acc.config.instanceId
+      ? instances.list().find((i) => i.id === String(acc.config.instanceId))
+      : instances.findByHost(String(acc.config.hostname ?? ''));
+    // Nur Konten, die sich tatsächlich bei dieser Instanz anmelden – sonst bewiese eine erfolgreiche Anmeldung
+    // (requireVerifiedOwner) nichts über das Postfach auf dieser Instanz
+    if (!inst || String(acc.config.imapHost ?? '').trim().toLowerCase() !== inst.hostname.toLowerCase()) return undefined;
+    return { instanceId: inst.id, mailbox: acc.email.toLowerCase() };
   }
   if (acc.type === 'imap' && acc.config.imapHost) {
     const inst = instances.findByHost(String(acc.config.imapHost));
@@ -156,7 +161,15 @@ async function grantMailAccess(ctx: ModuleContext, userId: string, instanceId: s
 async function revokeAppPassword(ctx: ModuleContext, acc: AccountRecord) {
   if (!isManaged(acc) || !acc.config.instanceId) return;
   try {
-    await instances.client(String(acc.config.instanceId)).write('delete/app-passwd', [String(acc.config.appPasswordId)]);
+    const client = instances.client(String(acc.config.instanceId));
+    const id = String(acc.config.appPasswordId);
+    // Nur ein App-Passwort genau dieses Postfachs löschen, das Tellr angelegt hat (Name „Tellr (…)“, siehe grantMailAccess)
+    const own = (await client.getList(`app-passwd/all/${enc(acc.email.toLowerCase())}`)).map(mapAppPassword).find((p) => p.id === id);
+    if (!own || !/^Tellr \(/.test(own.name)) {
+      ctx.log.warn({ mailbox: acc.email, appPasswordId: id }, 'mailcow: App-Passwort gehört nicht zu diesem Konto – nicht gelöscht');
+      return;
+    }
+    await client.write('delete/app-passwd', [id]);
     audit.log('mailcow.access_revoked', { userId: acc.userId, details: { mailbox: acc.email, appPasswordId: acc.config.appPasswordId } });
   } catch (err) {
     ctx.log.warn({ err, mailbox: acc.email }, 'mailcow: App-Passwort konnte nicht gelöscht werden');
@@ -554,6 +567,10 @@ export default defineModule({
             password: b.tellrUser.password,
             isAdmin: b.tellrUser.isAdmin,
             mustChangePassword: b.tellrUser.mustChangePassword ?? true,
+            // Nur von Super-Admins gesetzte Adressen gelten als bestätigt (automatische SSO-Verknüpfung per E-Mail,
+            // core/sso.ts) – sonst könnte ein mailcow-Verwalter ein Konto mit bekanntem Passwort für einen
+            // künftigen Administrator vorbereiten
+            emailSelfSet: !req.user.isAdmin,
           });
           userId = u.id;
         } catch (err) {

@@ -150,7 +150,7 @@ export class BridgeManager {
       rec.type === 'mattermost'
         ? new MattermostBridge(rec, host)
         : rec.type === 'teams'
-          ? new TeamsBridge(rec, host, () => teamsGraph(this.ctx.accounts, String(rec.config.accountId ?? '')))
+          ? new TeamsBridge(rec, host, () => teamsGraph(this.ctx.accounts, rec.userId, String(rec.config.accountId ?? '')))
           : new TalkBridge(rec, host);
     this.bridges.set(rec.id, bridge);
     try {

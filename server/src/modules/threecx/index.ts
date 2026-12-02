@@ -86,7 +86,7 @@ const configSections: ConfigSection[] = [
       const baseUrl = v.baseUrl.trim() ? normalizeThreeCxUrl(v.baseUrl) : '';
       const prev = adminConfig.get();
       // Gespeicherten Schlüssel nie an eine andere Anlage schicken
-      if (!secret && prev.secretConfigured && prev.baseUrl && !sameOriginUrl(baseUrl, prev.baseUrl)) {
+      if (!secret && prev.secretConfigured && baseUrl && !sameOriginUrl(baseUrl, prev.baseUrl)) {
         throw new BadRequestError('Die Adresse der Anlage weicht ab – sie wird nur zusammen mit dem API-Schlüssel übernommen (Export mit Passphrase)');
       }
       adminConfig.set({ enabled: v.enabled, baseUrl, clientId: v.clientId.trim(), plusPrefix: v.plusPrefix, secret });
@@ -259,15 +259,26 @@ export default defineModule({
         throw err;
       }
       const byEmail = new Map(pbxUsers.map((p) => [p.email, p.number]));
-      const assigned = new Set(extensions.all().map((r) => r.user_id));
+      const existing = extensions.all();
+      const assigned = new Set(existing.map((r) => r.user_id));
+      // Bereits vergebene Nebenstellen nicht automatisch ein zweites Mal zuordnen
+      const taken = new Set(existing.map((r) => r.extension));
       let count = 0;
       let unmatched = 0;
       for (const u of users.list()) {
-        // Gastkonten bekommen nie automatisch eine Nebenstelle (E-Mail-Adresse frei wählbar beim Einladen)
-        if (assigned.has(u.id) || u.isGuest) continue;
+        if (assigned.has(u.id)) continue;
+        // Nur bestätigte Adressen (von der Administration gesetzt oder per SSO bestätigt) aktiver Benutzer –
+        // Gäste und selbst eingetragene Adressen (Registrierung, Profil) sind frei wählbar und dürfen keine fremde
+        // Nebenstelle übernehmen (gleiche Regel wie mailcow ownMailboxOf)
+        const r = users.row(u.id);
+        if (!r || r.disabled || r.is_guest || r.email_self_set) {
+          unmatched++;
+          continue;
+        }
         const number = byEmail.get(u.email.trim().toLowerCase());
-        if (number && /^\d{1,10}$/.test(number)) {
+        if (number && /^\d{1,10}$/.test(number) && !taken.has(number)) {
           extensions.set(u.id, number);
+          taken.add(number);
           count++;
         } else unmatched++;
       }

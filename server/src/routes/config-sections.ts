@@ -80,17 +80,22 @@ const accountsSection: ConfigSection = {
       const match =
         own.find((a) => a.id === row.id) ?? own.find((a) => a.type === row.type && a.email.toLowerCase() === row.email.toLowerCase());
       const settings = remapIds(row.settings, ctx.idMap);
+      // Modul-eigene bzw. zielbestimmende Felder nie ungeprüft aus der Datei übernehmen (z. B. mailcow: appPasswordId,
+      // Server zur gewählten Instanz) – sonst Konten, die so über die normale Einrichtung nie entstehen könnten
+      const def = ctx.app.registry.getAccountType(row.type)!;
+      const config = def.importConfig ? def.importConfig(row.config, { trusted: ctx.byAdmin, prev: match?.config }) : row.config;
+      if (!config) return ctx.warn(`${label}: Server-Einstellungen ungültig – übersprungen`);
 
       if (match) {
         const patch: Parameters<typeof accounts.update>[2] = { name: row.name || match.name, color: row.color, enabled: row.enabled, sort: row.sort, settings };
         if (sec) {
-          Object.assign(patch, { email: row.email, config: row.config, secrets: sec, status: 'ok', statusMessage: null });
+          Object.assign(patch, { email: row.email, config, secrets: sec, status: 'ok', statusMessage: null });
         } else {
-          const keys = new Set([...Object.keys(match.config), ...Object.keys(row.config)]);
-          const targetChanged = [...keys].some((k) => TARGET_KEY.test(k) && cmp(match.config[k]) !== cmp(row.config[k]));
+          const keys = new Set([...Object.keys(match.config), ...Object.keys(config)]);
+          const targetChanged = [...keys].some((k) => TARGET_KEY.test(k) && cmp(match.config[k]) !== cmp(config[k]));
           // Gespeicherte Passwörter/Tokens nie an einen anderen Server schicken
           if (targetChanged) ctx.warn(`${label}: Server-Einstellungen nicht übernommen – dafür werden die Zugangsdaten benötigt`);
-          else patch.config = row.config;
+          else patch.config = config;
         }
         accounts.update(ctx.userId, match.id, patch);
         if (match.id !== row.id) ctx.idMap.set(row.id, match.id);
@@ -106,7 +111,7 @@ const accountsSection: ConfigSection = {
       accounts.create(
         ctx.userId,
         row.type,
-        { email: row.email, name: row.name, config: row.config, secrets: sec ?? {}, settings, color: row.color },
+        { email: row.email, name: row.name, config, secrets: sec ?? {}, settings, color: row.color },
         {
           id,
           sort: row.sort,

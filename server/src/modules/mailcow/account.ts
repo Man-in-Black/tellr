@@ -124,6 +124,42 @@ export async function buildMailcowSetup(values: Record<string, unknown>, opts: {
   };
 }
 
+/**
+ * Import (Konfigurationsdatei): Server wie bei buildMailcowSetup aus der gewählten Instanz bzw. dem Hostnamen ableiten,
+ * nie aus der Datei. appPasswordId gehört dem Modul (nur grantMailAccess setzt es, beim Löschen des Kontos löscht
+ * Tellr dieses App-Passwort mit dem Admin-Schlüssel) – aus der Datei nur beim Gesamtimport der Administration,
+ * sonst bleibt der Wert des bestehenden Kontos (gleiche Instanz) erhalten.
+ */
+function importMailcowConfig(cfg: Record<string, unknown>, opts: { trusted: boolean; prev?: Record<string, unknown> }): Record<string, unknown> | null {
+  const { appPasswordId, ...rest } = cfg;
+  const byId = str(rest.instanceId) ? instances.list().find((i) => i.id === str(rest.instanceId)) : undefined;
+  const inst = byId ?? instances.findByHost(cleanHost(str(rest.hostname)));
+  const host = inst ? inst.hostname.toLowerCase() : cleanHost(str(rest.hostname));
+  if (!host) return null;
+  const instanceId = inst?.id ?? '';
+  const email = str(rest.email).toLowerCase();
+  const out: Record<string, unknown> = {
+    ...rest,
+    instanceId,
+    hostname: host,
+    imapHost: host,
+    imapPort: 993,
+    imapSecurity: 'ssl',
+    smtpHost: host,
+    smtpPort: 587,
+    smtpSecurity: 'starttls',
+    serverUrl: sogoDavUrl(host),
+  };
+  // Wie bei der Einrichtung: Anmeldename = Postfach (sonst beweist eine Anmeldung nichts über dieses Postfach)
+  if (email) {
+    out.imapUser = email;
+    out.username = email;
+  }
+  const managed = opts.trusted ? appPasswordId : opts.prev && str(opts.prev.instanceId) === instanceId ? opts.prev.appPasswordId : undefined;
+  if (managed !== undefined && managed !== null && managed !== '') out.appPasswordId = managed;
+  return out;
+}
+
 function capabilities(acc: AccountRecord): Capability[] {
   const caps: Capability[] = ['mail'];
   if (acc.config.enableDav !== false) caps.push('calendar', 'tasks', 'contacts');
@@ -157,6 +193,7 @@ export const mailcowAccountType: AccountTypeDefinition = {
     return fields();
   },
   setup: (values) => buildMailcowSetup(values, { verify: true }),
+  importConfig: importMailcowConfig,
   getCapabilities: capabilities,
   createProviders: providers,
 };

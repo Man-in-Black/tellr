@@ -304,6 +304,12 @@ export default defineModule({
         }
         // Verweise auf neu nummerierte Konten (Teams-Brücke) nachziehen
         for (const [from, to] of ctx.idMap) cfg = cfg.split(from).join(to);
+        // Teams-Brücke nur über ein eigenes Microsoft-Konto des Importierenden (wie bei POST /api/chat/connections)
+        if (row.type === 'teams') {
+          const parsed = JSON.parse(cfg) as { accountId?: unknown } | null;
+          const acc = ctx.app.accounts.findById(String(parsed?.accountId ?? ''));
+          if (!acc || acc.userId !== ctx.userId || acc.type !== 'microsoft') return 'Teams-Verbindung übersprungen: Microsoft-Konto hier nicht vorhanden';
+        }
         row.config_json = cfg;
       },
       afterImport: (userId) => syncUserBridges(userId),

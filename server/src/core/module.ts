@@ -95,6 +95,12 @@ export interface AccountTypeDefinition {
   oauth?: OAuthHandler;
   /** Formular-Einrichtung: Werte prüfen, Verbindung testen, Config/Secrets trennen */
   setup?(values: Record<string, unknown>): Promise<AccountSetupResult>;
+  /**
+   * Konfiguration aus einer Konfigurationsdatei (Import) übernehmen: ohne Anmeldung so neu ableiten wie setup() und
+   * modul-eigene Felder nie ungeprüft aus der vom Benutzer veränderbaren Datei übernehmen. null = ungültig (überspringen).
+   * trusted: Gesamtimport durch die Administration; prev: Konfiguration des Kontos, das aktualisiert wird.
+   */
+  importConfig?(config: Record<string, unknown>, opts: { trusted: boolean; prev?: Record<string, unknown> }): Record<string, unknown> | null;
   /** Tatsächliche Fähigkeiten eines Kontos (falls abhängig von der Konfiguration) */
   getCapabilities?(account: AccountRecord): Capability[];
   createProviders(ctx: AccountContext): ProviderSet;

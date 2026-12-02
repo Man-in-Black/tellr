@@ -58,9 +58,16 @@ export const adminConfig = {
     return { enabled: s.enabled, baseUrl: s.baseUrl, clientId: s.clientId, secretConfigured: !!s.secretEnc, plusPrefix: s.plusPrefix ?? '' };
   },
 
-  /** secret: undefined = unverändert lassen */
+  /**
+   * secret: undefined = unverändert lassen – aber nur für dieselbe Anlage: Der gespeicherte Schlüssel wird nie an eine
+   * andere (oder eine zuvor geleerte) Adresse gebunden, sonst ginge er beim nächsten Token-Abruf an einen fremden Server.
+   * (Ablehnen statt Verwerfen: ohne gespeicherten Schlüssel griffe sonst THREECX_API_KEY aus der Umgebung.)
+   */
   set(cfg: { enabled: boolean; baseUrl: string; clientId: string; plusPrefix: string; secret?: string }) {
     const prev = stored();
+    if (!cfg.secret && prev.secretEnc && cfg.baseUrl && !sameOrigin(cfg.baseUrl, prev.baseUrl)) {
+      throw new AppError(400, 'secret_required', 'Die Adresse der Anlage wurde geändert – bitte den API-Schlüssel erneut eingeben');
+    }
     kv.set('threecx', 'admin', {
       enabled: cfg.enabled,
       baseUrl: cfg.baseUrl,

@@ -5,19 +5,29 @@
 import { useEffect, useMemo, useState } from 'react';
 import DOMPurify from 'dompurify';
 import { toast } from 'sonner';
-import { ArrowDownToLine, ArrowUpRight, Forward, ImageOff, Paperclip, Reply, X } from 'lucide-react';
-import type { ArchiverEmailDetail, UploadInfo } from '@tellr/shared';
+import { ArrowDownToLine, Download, Forward, ImageOff, Paperclip, Reply, X } from 'lucide-react';
+import type { ArchiverAttachment, ArchiverEmailDetail, UploadInfo } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { useSettings } from '@/lib/queries';
 import { escapeHtml, formatSize, parseAddressList, textToHtml } from '@/lib/utils';
 import { EMOJI_FONT_FACES, EMOJI_FONT_STACK, wrapEmoji } from '@/lib/emoji-font';
 import { openCompose } from '@/features/mail/compose-api';
 import { MailFrame } from '@/features/mail/components/MailFrame';
+import { AttachmentPreview, previewKind, type PreviewFile } from '@/features/mail/components/AttachmentPreview';
 import { stripRemoteContent } from '@/features/mail/sanitize';
 import { pathId } from '@/features/mail/api';
 import { stripRemoteResources } from '@/components/editor/remote-content';
 import { Avatar, Badge, Button, EmptyState, IconButton, Skeleton } from '@/components/ui';
 import { attachmentUrl, emlUrl, formatArchiveDate, useArchiverEmail } from './api';
+
+/** Anhang für den Vorschau-Dialog (Bilder, PDF, Audio/Video, Text) */
+const previewFile = (emailId: number, a: ArchiverAttachment): PreviewFile => ({
+  filename: a.fileName,
+  contentType: a.contentType,
+  size: a.size,
+  url: attachmentUrl(emailId, a.id),
+  inlineUrl: attachmentUrl(emailId, a.id, true),
+});
 
 /* ───────────────────────────── Antworten / Weiterleiten ───────────────────────────── */
 
@@ -102,8 +112,10 @@ export function ArchiveMessage({ id, onClose }: { id: number; onClose?: () => vo
   const { settings } = useSettings();
   const [allowRemote, setAllowRemote] = useState(false);
   const [busy, setBusy] = useState<'forward' | null>(null);
+  const [preview, setPreview] = useState<PreviewFile | null>(null);
 
   useEffect(() => setAllowRemote(!settings.blockRemoteContent), [id, settings.blockRemoteContent]);
+  useEffect(() => setPreview(null), [id]);
 
   const prepared = useMemo(() => {
     if (!msg) return null;
@@ -200,25 +212,49 @@ export function ArchiveMessage({ id, onClose }: { id: number; onClose?: () => vo
 
         {msg.attachments.length > 0 && (
           <div className="flex flex-wrap gap-2">
-            {msg.attachments.map((a) => (
-              <a
-                key={a.id}
-                href={attachmentUrl(msg.id, a.id)}
-                className="group inline-flex max-w-xs items-center gap-2.5 rounded-xl border border-border bg-surface px-3 py-2 text-sm shadow-soft transition-colors hover:border-border-strong"
-                download
-              >
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary-soft text-primary">
-                  <Paperclip className="h-4 w-4" />
-                </span>
-                <span className="min-w-0">
-                  <span className="block truncate font-medium">{a.fileName}</span>
-                  <span className="block text-xs text-muted">{formatSize(a.size)}</span>
-                </span>
-                <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-subtle transition-colors group-hover:text-fg" />
-              </a>
-            ))}
+            {msg.attachments.map((a) => {
+              const file = previewFile(msg.id, a);
+              const canPreview = previewKind(file) !== null;
+              const label = (
+                <>
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary-soft text-primary">
+                    <Paperclip className="h-4 w-4" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block truncate font-medium">{a.fileName}</span>
+                    <span className="block text-xs text-muted">{formatSize(a.size)}</span>
+                  </span>
+                </>
+              );
+              return (
+                <div
+                  key={a.id}
+                  className="group inline-flex max-w-xs items-center gap-1 rounded-xl border border-border bg-surface py-1 pl-3 pr-1 text-sm shadow-soft transition-colors hover:border-border-strong"
+                >
+                  {canPreview ? (
+                    <button type="button" className="flex min-w-0 items-center gap-2.5 py-1 text-left" title="Vorschau" onClick={() => setPreview(file)}>
+                      {label}
+                    </button>
+                  ) : (
+                    <a href={file.url} download={a.fileName} className="flex min-w-0 items-center gap-2.5 py-1" title="Herunterladen">
+                      {label}
+                    </a>
+                  )}
+                  <a
+                    href={file.url}
+                    download={a.fileName}
+                    title="Herunterladen"
+                    aria-label={`${a.fileName} herunterladen`}
+                    className="ml-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-fg"
+                  >
+                    <Download className="h-4 w-4" />
+                  </a>
+                </div>
+              );
+            })}
           </div>
         )}
+        <AttachmentPreview file={preview} onClose={() => setPreview(null)} />
 
         {prepared && <HtmlFrame html={prepared.doc} />}
       </div>

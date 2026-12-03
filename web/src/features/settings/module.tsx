@@ -9,6 +9,7 @@ import { OutOfOfficeSection } from './sections/OutOfOfficeSection';
 import { ScheduledSection } from './sections/ScheduledSection';
 import { InfoSection } from './sections/InfoSection';
 import { TransferSection } from './sections/TransferSection';
+import { DesktopLinkService } from './link-mode';
 
 /**
  * Einstellungen. Weitere Module steuern eigene Abschnitte über `settings` bei
@@ -19,6 +20,7 @@ const mod: WebModule = {
   id: 'settings',
   nav: [{ path: 'settings', label: 'Einstellungen', icon: Settings, order: 100 }],
   routes: [{ path: 'settings/*', element: <SettingsPage /> }],
+  services: [DesktopLinkService],
   settings: [
     { id: 'accounts', label: 'Konten', icon: Plug, order: 10, component: AccountsSection },
     { id: 'general', label: 'Allgemein', icon: SlidersHorizontal, order: 20, component: GeneralSection },

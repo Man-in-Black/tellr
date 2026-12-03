@@ -1,5 +1,5 @@
 /** Typen für Benutzerverwaltung, Profile, 2FA, API-Tokens, Webhooks und Admin-Bereich. */
-import type { ModuleInfo, ServerEvent, User } from './app';
+import type { LinkOpenMode, ModuleInfo, ServerEvent, User } from './app';
 
 /* ───────────────────────────── Login ───────────────────────────── */
 
@@ -203,6 +203,10 @@ export interface SystemPolicies {
    * Leer = private, Loopback- und Link-Local-Adressen sind für Benutzer gesperrt (Schutz vor SSRF).
    */
   internalTargets: string[];
+  /** Wie die Desktop-App fremde Links öffnet, solange der Benutzer nichts anderes wählt */
+  linkOpenMode: LinkOpenMode;
+  /** linkOpenMode gilt verbindlich – Benutzer können ihn nicht ändern */
+  linkOpenModeEnforced: boolean;
 }
 
 export interface AuditEntry {

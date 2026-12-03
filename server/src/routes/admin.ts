@@ -35,6 +35,8 @@ export const policiesSchema = z.object({
   usersCanCreateApiTokens: z.boolean().optional(),
   usersCanInviteGuests: z.boolean().optional(),
   internalTargets: z.array(z.string().trim().min(1).max(255)).max(200).optional(),
+  linkOpenMode: z.enum(['ask', 'browser', 'sandbox']).optional(),
+  linkOpenModeEnforced: z.boolean().optional(),
 });
 
 /**

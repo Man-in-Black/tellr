@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { KeyRound, Network, Plug, ShieldCheck, SlidersHorizontal, UserPlus } from 'lucide-react';
-import type { AccountTypeInfo, SystemPolicies } from '@tellr/shared';
+import { ExternalLink, KeyRound, Network, Plug, ShieldCheck, SlidersHorizontal, UserPlus } from 'lucide-react';
+import type { AccountTypeInfo, LinkOpenMode, SystemPolicies } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { qk } from '@/lib/queries';
 import { cn } from '@/lib/utils';
-import { Badge, Button, Card, Checkbox, Input, PageHeader, Skeleton, Switch, Textarea } from '@/components/ui';
+import { Badge, Button, Card, Checkbox, Input, PageHeader, Select, Skeleton, Switch, Textarea } from '@/components/ui';
 import { HelpBox, SettingRow } from '@/features/settings/ui';
+import { LINK_MODE_LABELS } from '@/features/settings/link-mode';
 
 const policiesKey = ['admin', 'policies'] as const;
 
@@ -139,6 +140,28 @@ export function PoliciesSection() {
             <KeyRound className="h-3 w-3" /> Bereits verbundene Konten bleiben erhalten; die Einschränkung gilt für neue Verbindungen.
           </p>
         </div>
+      </Card>
+
+      <Card
+        icon={<ExternalLink />}
+        title="Links"
+        description="Wie die Tellr-App für den Desktop Links auf fremde Webseiten öffnet (E-Mails, Chats, Termine …). Im Browser entscheidet der Browser selbst."
+      >
+        <SettingRow
+          label="Standard"
+          hint="Sandbox: abgeschottetes Fenster der App mit eigener, flüchtiger Sitzung – ohne Cookies, Anmeldungen, Downloads und Berechtigungen. Von dort lässt sich jeder Link im Browser öffnen."
+        >
+          <Select value={draft.linkOpenMode ?? 'browser'} onChange={(e) => set('linkOpenMode', e.target.value as LinkOpenMode)}>
+            {(Object.keys(LINK_MODE_LABELS) as LinkOpenMode[]).map((m) => (
+              <option key={m} value={m}>
+                {LINK_MODE_LABELS[m]}
+              </option>
+            ))}
+          </Select>
+        </SettingRow>
+        <SettingRow label="Benutzer dürfen den Standard ändern" hint="Aus = die Vorgabe gilt für alle; die eigene Einstellung und „Auswahl merken“ entfallen.">
+          <Switch checked={!draft.linkOpenModeEnforced} onChange={(v) => set('linkOpenModeEnforced', !v)} />
+        </SettingRow>
       </Card>
 
       <Card

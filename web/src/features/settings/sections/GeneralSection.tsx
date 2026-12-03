@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { Plus, X } from 'lucide-react';
-import type { UserSettings } from '@tellr/shared';
+import type { LinkOpenMode, UserSettings } from '@tellr/shared';
 import { errorMessage } from '@/lib/api';
 import { desktop } from '@/lib/desktop';
-import { useSettings, useUpdateSettings } from '@/lib/queries';
+import { useAppInfo, useSettings, useUpdateSettings } from '@/lib/queries';
 import { Button, Input, Select, Switch, Tabs } from '@/components/ui';
 import { canRegisterMailtoHandler, registerMailtoHandler } from '@/features/mail/mailto';
 import { Card, SavedIndicator, SectionHeader, SettingRow } from '../ui';
+import { LINK_MODE_LABELS, linkPolicy } from '../link-mode';
 
 const MARK_READ_HINTS: Record<UserSettings['markReadMode'], string> = {
   delay: 'Wenn eine Nachricht im Lesebereich angezeigt wird',
@@ -112,6 +113,46 @@ function MailtoRow() {
       <Button className="w-full justify-center" disabled={!supported} onClick={register}>
         Tellr verwenden
       </Button>
+    </SettingRow>
+  );
+}
+
+const LINK_MODE_HINTS: Record<LinkOpenMode, string> = {
+  ask: 'Bei jedem Klick auf einen fremden Link fragt die Tellr-App, ob er im Browser oder in der Sandbox geöffnet wird.',
+  browser: 'Fremde Links öffnen im Standardbrowser des Systems.',
+  sandbox:
+    'Fremde Links öffnen in einem abgeschotteten Fenster der Tellr-App: eigene Sitzung ohne Cookies, Anmeldungen, Downloads und Berechtigungen, die beim Schließen gelöscht wird. Von dort lässt sich der Link jederzeit im Browser öffnen.',
+};
+
+/** Fremde Links in der Desktop-App: Browser, Sandbox oder nachfragen */
+function LinkModeRow({ value, onChange }: { value: UserSettings['linkOpenMode']; onChange: (v: UserSettings['linkOpenMode']) => void }) {
+  const { data: app } = useAppInfo();
+  const policy = linkPolicy(app);
+  const current = value === 'default' || !value ? 'default' : value;
+  const effective: LinkOpenMode = policy.enforced || current === 'default' ? policy.mode : current;
+  const appHint = !desktop
+    ? ' Gilt in der Tellr-App für den Desktop; im Browser öffnet der Browser selbst die Links.'
+    : !desktop.setLinkMode
+      ? ' Diese Version der Tellr-App kennt die Einstellung noch nicht – bitte auf Tellr Desktop 1.1.0 oder neuer aktualisieren.'
+      : '';
+  return (
+    <SettingRow
+      label="Links öffnen"
+      hint={`${policy.enforced ? 'Vom Administrator festgelegt. ' : ''}${LINK_MODE_HINTS[effective]}${appHint}`}
+    >
+      <Select
+        value={policy.enforced ? 'default' : current}
+        disabled={policy.enforced}
+        onChange={(e) => onChange(e.target.value as UserSettings['linkOpenMode'])}
+      >
+        <option value="default">{policy.enforced ? LINK_MODE_LABELS[policy.mode] : `Vorgabe (${LINK_MODE_LABELS[policy.mode]})`}</option>
+        {!policy.enforced &&
+          (Object.keys(LINK_MODE_LABELS) as LinkOpenMode[]).map((m) => (
+            <option key={m} value={m}>
+              {LINK_MODE_LABELS[m]}
+            </option>
+          ))}
+      </Select>
     </SettingRow>
   );
 }
@@ -232,6 +273,10 @@ export function GeneralSection() {
           />
         </SettingRow>
         <MailtoRow />
+      </Card>
+
+      <Card title="Links" description="Wie die Tellr-App Links auf fremde Webseiten öffnet – etwa aus E-Mails, Chats und Terminen.">
+        <LinkModeRow value={settings.linkOpenMode} onChange={(v) => set({ linkOpenMode: v })} />
       </Card>
 
       <Card title="Datenschutz" description="Externe Bilder werden häufig zum Nachverfolgen des Öffnens (Tracking-Pixel) verwendet.">

@@ -50,7 +50,15 @@ export interface AppInfo {
   features: Record<string, boolean>;
   vapidPublicKey?: string | null;
   publicUrl: string;
-  policies: { require2fa: boolean; usersCanCreateApiTokens: boolean; usersCanInviteGuests: boolean };
+  policies: {
+    require2fa: boolean;
+    usersCanCreateApiTokens: boolean;
+    usersCanInviteGuests: boolean;
+    /** Vorgabe des Administrators für fremde Links in der Desktop-App */
+    linkOpenMode: LinkOpenMode;
+    /** Vorgabe ist verbindlich (Benutzereinstellung wird ignoriert) */
+    linkOpenModeEnforced: boolean;
+  };
   /** Interaktive API-Dokumentation (OpenAPI/Swagger) */
   apiDocsUrl: string;
   /** Anmeldung über einen OIDC-Anbieter (Authentik, Keycloak, …) – null = aus */
@@ -90,6 +98,15 @@ export interface FavoriteFolder {
   folderId: string;
 }
 
+/**
+ * Wie die Desktop-App fremde Links (http/https) öffnet:
+ * - ask: jedes Mal fragen
+ * - browser: im Standardbrowser des Systems
+ * - sandbox: in einem abgeschotteten Fenster der App (eigene, flüchtige Sitzung ohne Cookies, Downloads und Berechtigungen)
+ */
+export type LinkOpenMode = 'ask' | 'browser' | 'sandbox';
+export const LINK_OPEN_MODES: readonly LinkOpenMode[] = ['ask', 'browser', 'sandbox'];
+
 export interface UserSettings {
   theme: 'system' | 'light' | 'dark';
   language: 'de' | 'en';
@@ -119,6 +136,8 @@ export interface UserSettings {
   /** Verfassen-Fenster: im Hauptfenster (verschiebbar) oder als eigenes Browserfenster */
   composeWindow: 'inline' | 'popup';
   threading: boolean;
+  /** Fremde Links in der Desktop-App öffnen (default = Vorgabe des Administrators) */
+  linkOpenMode: 'default' | LinkOpenMode;
   /** Favoriten-Ordner in der Mail-Seitenleiste (Reihenfolge = Anzeige) */
   favoriteFolders: FavoriteFolder[];
   notifications: {
@@ -153,6 +172,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   composeFormat: 'html',
   composeWindow: 'inline',
   threading: false,
+  linkOpenMode: 'default',
   favoriteFolders: [],
   notifications: { desktop: true, sound: false, calendarReminders: true },
   ai: { defaultLanguage: 'Deutsch', model: null, chatRetentionDays: 90 },

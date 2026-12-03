@@ -15,6 +15,8 @@ export const policies = {
       usersCanCreateApiTokens: true,
       usersCanInviteGuests: true,
       internalTargets: config.internalTargets,
+      linkOpenMode: 'browser',
+      linkOpenModeEnforced: false,
       ...stored,
     };
   },

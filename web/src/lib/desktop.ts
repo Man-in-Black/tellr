@@ -4,6 +4,8 @@
  * in der App stellt deren preload.js die Schnittstelle bereit. Änderungen hier nur
  * abwärtskompatibel, denn ältere App-Versionen laden immer die aktuelle Oberfläche.
  */
+import type { LinkOpenMode } from '@tellr/shared';
+
 export interface TellrDesktop {
   version: string;
   platform: string;
@@ -17,6 +19,10 @@ export interface TellrDesktop {
   notify?(n: DesktopNotification): void;
   /** Pfad in Tellr öffnen, nachdem eine Benachrichtigung angeklickt wurde (ab App 1.1.0) */
   onNavigate?(cb: (url: string) => void): void;
+  /** Wie fremde Links geöffnet werden; enforced = Vorgabe des Administrators, „Auswahl merken“ entfällt (ab App 1.1.0) */
+  setLinkMode?(mode: LinkOpenMode, opts: { enforced: boolean }): void;
+  /** Im Nachfragedialog der App wurde „Auswahl merken“ angehakt (ab App 1.1.0) */
+  onLinkModeChosen?(cb: (mode: string) => void): void;
 }
 
 export interface DesktopNotification {

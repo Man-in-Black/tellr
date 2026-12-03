@@ -113,6 +113,8 @@ export async function authRoutes(app: FastifyInstance, ctx: ModuleContext) {
         require2fa: p.require2fa,
         usersCanCreateApiTokens: p.usersCanCreateApiTokens && !user?.isGuest,
         usersCanInviteGuests: !!user && !user.isGuest && (p.usersCanInviteGuests || user.isAdmin),
+        linkOpenMode: p.linkOpenMode,
+        linkOpenModeEnforced: p.linkOpenModeEnforced,
       },
       apiDocsUrl: '/api/docs',
       sso: ssoInfo(),

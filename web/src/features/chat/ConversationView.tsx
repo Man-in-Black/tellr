@@ -34,7 +34,7 @@ import {
   withSenders,
   type MessagesData,
 } from './api';
-import { ChatTaskDialog, createChatTask, type ChatTaskPreset, type ChatTaskSource } from './chat-tasks';
+import { ChatTaskDialog, ConversationTasksBar, createChatTask, tasksOf, useChatTaskIndex, type ChatTaskPreset, type ChatTaskSource } from './chat-tasks';
 import { Composer, type ComposerHandle } from './Composer';
 import { ConversationAvatar, PRESENCE_LABEL, presenceOf } from './components';
 import { ConversationInfo } from './ConversationInfo';
@@ -86,6 +86,7 @@ export function ConversationView({
   const [taskDialog, setTaskDialog] = useState<{ source: ChatTaskSource } | null>(null);
   const navigate = useNavigate();
   const guest = useIsGuest();
+  const taskIndex = useChatTaskIndex();
 
   const scroller = useRef<HTMLDivElement>(null);
   const composer = useRef<ComposerHandle>(null);
@@ -537,6 +538,8 @@ export function ConversationView({
         )}
       </header>
 
+      <ConversationTasksBar tasks={tasksOf(taskIndex.byConversation, c.id)} onJump={onJump} />
+
       {c.call && !inThisCall && (
         <CallBanner
           call={c.call}
@@ -627,6 +630,7 @@ export function ConversationView({
                           onJoinCall={tellrCall && meet ? onJoinCall : undefined}
                           onFlag={onFlag}
                           onTask={guest ? undefined : onTask}
+                          tasks={tasksOf(taskIndex.byMessage, m.id)}
                         />
                       </Fragment>
                     );

@@ -58,7 +58,14 @@ const migrations = [
     id: 'localtasks-002-chat-ref',
     sql: `ALTER TABLE local_tasks ADD COLUMN chat_ref_json TEXT;`,
   },
+  {
+    // Eigene Liste „Chat“ für Aufgaben aus dem Chat (kind = 'chat', Name frei änderbar)
+    id: 'localtasks-003-list-kind',
+    sql: `ALTER TABLE local_task_lists ADD COLUMN kind TEXT;`,
+  },
 ];
+
+const CHAT_LIST_NAME = 'Chat';
 
 interface ListRow {
   id: string;
@@ -171,6 +178,26 @@ class LocalTasks implements TasksProvider {
     return rows.map(toTask);
   }
 
+  /** Liste für Aufgaben aus dem Chat – wird beim ersten Gebrauch angelegt (auch nach dem Löschen wieder) */
+  chatList(): TaskList {
+    this.ensureDefault();
+    const row = this.db.prepare(`SELECT id FROM local_task_lists WHERE user_id = ? AND kind = 'chat' ORDER BY created_at LIMIT 1`).get(this.userId) as
+      | { id: string }
+      | undefined;
+    if (row) return toList(this.requireList(row.id));
+    const list = this.createList(CHAT_LIST_NAME);
+    this.db.prepare(`UPDATE local_task_lists SET kind = 'chat' WHERE id = ? AND user_id = ?`).run(list.id, this.userId);
+    return list;
+  }
+
+  /** Offene Aufgaben, die an einer Chat-Unterhaltung bzw. -Nachricht hängen (Anzeige im Chat) */
+  chatTasks(): Task[] {
+    const rows = this.db
+      .prepare('SELECT * FROM local_tasks WHERE user_id = ? AND completed = 0 AND chat_ref_json IS NOT NULL ORDER BY COALESCE(due, \'9999\'), created_at')
+      .all(this.userId) as TaskRow[];
+    return rows.map(toTask).filter((t) => !!t.chatRef?.conversationId);
+  }
+
   async createTask(listId: string, input: TaskInput): Promise<Task> {
     this.requireList(listId);
     const id = randomUUID();
@@ -264,6 +291,10 @@ export default defineModule({
 
   routes(app, ctx) {
     const store = (userId: string) => new LocalTasks(ctx.db, userId);
+
+    /** Offene Aufgaben aus dem Chat (Rückruf, Antworten …) für die Anzeige in Unterhaltungen */
+    app.get('/chat-tasks', async (req) => store(req.user.id).chatTasks());
+    app.post('/chat-list', async (req) => store(req.user.id).chatList());
 
     app.post('/lists', async (req) => store(req.user.id).createList(parse(listName, req.body).name));
 

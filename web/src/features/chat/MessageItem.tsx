@@ -3,14 +3,14 @@ import { format } from 'date-fns';
 import { de } from 'date-fns/locale';
 import { toast } from 'sonner';
 import { Check, CheckCheck, Copy, Download, File as FileIcon, Flag, ListPlus, MoreHorizontal, Pencil, Phone, PhoneOff, Reply, SmilePlus, Trash2 } from 'lucide-react';
-import { CHAT_QUICK_REACTIONS, type ChatAttachment, type ChatCapabilities, type ChatCard, type ChatMessage, type ChatUser } from '@tellr/shared';
+import { CHAT_QUICK_REACTIONS, type ChatAttachment, type ChatCapabilities, type ChatCard, type ChatMessage, type ChatUser, type Task } from '@tellr/shared';
 import { Modal, useContextMenu, type MenuItem } from '@/components/ui';
 import { ZoomableImage } from '@/components/ZoomableImage';
 import { GuestBadge } from '@/components/GuestBadge';
 import { useSettings } from '@/lib/queries';
 import { cn, formatSize, openExternal, safeHttpUrl, safeImageSrc } from '@/lib/utils';
 import { FULL_CAPS, fileUrl, userName } from './api';
-import { CHAT_TASK_PRESETS, type ChatTaskPreset } from './chat-tasks';
+import { CHAT_TASK_PRESETS, MessageTasks, type ChatTaskPreset } from './chat-tasks';
 import { EmojiGrid, Popover, UserAvatar } from './components';
 import { bodyOf, isEmojiOnly, parseSystem, previewOf, renderBody, systemText, timeOf } from './format';
 
@@ -42,6 +42,8 @@ export interface MessageItemProps {
   onFlag?(m: ChatMessage): void;
   /** Aufgabe aus der Nachricht: Vorlage (ein Klick) oder null = Dialog */
   onTask?(m: ChatMessage, preset: ChatTaskPreset | null): void;
+  /** Offene Aufgaben, die an dieser Nachricht hängen */
+  tasks?: Task[];
 }
 
 const isImage = (a: ChatAttachment) => a.contentType.startsWith('image/') && !a.contentType.includes('svg');
@@ -397,6 +399,8 @@ function MessageItemImpl(p: MessageItemProps) {
             </div>
           )}
         </div>
+
+        {!!p.tasks?.length && <MessageTasks tasks={p.tasks} align={mine ? 'right' : 'left'} />}
 
         {m.reactions.length > 0 && (
           <div className={cn('mt-1 flex flex-wrap gap-1', mine && 'justify-end')}>

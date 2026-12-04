@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDownUp, Bell, BellOff, CheckCheck, ChevronDown, Copy, Flag, ListPlus, Lock, LogOut, Mail, MailOpen, MessageSquare, X, MessageSquarePlus, MessagesSquare, Phone, Search, Star, Users, UserRound, Zap } from 'lucide-react';
-import type { ChatCategory, ChatConversation, ChatConversationPrefs, ChatRevokedConversation, ChatUser } from '@tellr/shared';
+import { ArrowDownUp, Bell, BellOff, CheckCheck, ChevronDown, Copy, Flag, ListPlus, ListTodo, Lock, LogOut, Mail, MailOpen, MessageSquare, X, MessageSquarePlus, MessagesSquare, Phone, Search, Star, Users, UserRound, Zap } from 'lucide-react';
+import type { ChatCategory, ChatConversation, ChatConversationPrefs, ChatRevokedConversation, ChatUser, Task } from '@tellr/shared';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { Button, Dropdown, EmptyState, IconButton, Input, Spinner, copyText, useConfirm, useContextMenu, type MenuItem } from '@/components/ui';
 import { canCompose, openCompose } from '@/features/mail/compose-api';
@@ -37,7 +37,8 @@ import {
   useUserMap,
   unreadOf,
 } from './api';
-import { ChatTaskDialog, chatTaskMenuItems, createChatTask, type ChatTaskPreset, type ChatTaskSource } from './chat-tasks';
+import { ChatTaskDialog, ChatTaskLine, chatTaskMenuItems, createChatTask, tasksOf, useChatTaskIndex, type ChatTaskPreset, type ChatTaskSource } from './chat-tasks';
+import { dueInfo } from '@/features/tasks/api';
 import { ConversationAvatar } from './components';
 import { ConversationView } from './ConversationView';
 import { bodyOf, previewOf, systemText } from './format';
@@ -341,6 +342,21 @@ export function ConversationList({
 
   const convMap = useMemo(() => new Map((list ?? []).map((c) => [c.id, c])), [list]);
 
+  /** Offene Aufgaben aus dem Chat: Abschnitt „Aufgaben“ über den Favoriten (folgt dem Dienst-Filter) */
+  const taskIndex = useChatTaskIndex();
+  const chatTasks = useMemo(
+    () =>
+      taskIndex.all.filter((t) => {
+        if (source === 'all') return true;
+        const c = convMap.get(t.chatRef!.conversationId);
+        if (!c) return false;
+        if (source === 'important') return isImportant(c);
+        return source === 'tellr' ? !c.source : c.source?.connectionId === source;
+      }),
+    [taskIndex.all, convMap, source],
+  );
+  const tasksCollapsed = collapsed['chat-tasks'] ?? false;
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-4">
@@ -435,6 +451,34 @@ export function ConversationList({
           </EmptyState>
         ) : (
           <>
+            {chatTasks.length > 0 && !q.trim() && (
+              <div className="mb-1.5">
+                <button
+                  type="button"
+                  onClick={() => setCollapsed('chat-tasks', !tasksCollapsed)}
+                  className="group flex w-full items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-semibold uppercase tracking-wide text-muted hover:text-fg"
+                >
+                  <ChevronDown className={cn('h-3.5 w-3.5 shrink-0 transition-transform', tasksCollapsed && '-rotate-90')} />
+                  <ListTodo className="h-3.5 w-3.5 shrink-0 text-primary" />
+                  <span className="min-w-0 truncate">Aufgaben</span>
+                  <span className="ml-auto pl-2 font-normal tabular-nums text-subtle">{chatTasks.length}</span>
+                </button>
+                {!tasksCollapsed &&
+                  chatTasks.map((t) => {
+                    const ref = t.chatRef!;
+                    const c = convMap.get(ref.conversationId);
+                    return (
+                      <ChatTaskLine
+                        key={t.id}
+                        t={t}
+                        className={cn('rounded-xl px-2.5 py-1.5 hover:bg-hover', ref.conversationId === activeId && 'bg-primary-soft')}
+                        onOpen={() => onOpen(ref.conversationId, ref.seq)}
+                        sub={c ? conversationTitle(c, me, users) : (ref.title ?? 'Chat')}
+                      />
+                    );
+                  })}
+              </div>
+            )}
             {sections.map((sec) => {
               const isCollapsed = sec.title ? (collapsed[sec.key] ?? !!sec.defaultCollapsed) : false;
               // Eingeklappt: wie in Mattermost bleiben ungelesene und die geöffnete Unterhaltung sichtbar
@@ -461,6 +505,7 @@ export function ConversationList({
                       me={me}
                       users={users}
                       active={c.id === activeId}
+                      tasks={tasksOf(taskIndex.byConversation, c.id)}
                       onClick={() => onOpen(c.id)}
                       onContextMenu={(e) => ctx.open(e, () => conversationMenu(c))}
                     />
@@ -630,6 +675,7 @@ function ConversationRow({
   me,
   users,
   active,
+  tasks,
   onClick,
   onContextMenu,
 }: {
@@ -637,6 +683,8 @@ function ConversationRow({
   me?: string;
   users: Map<string, ChatUser>;
   active: boolean;
+  /** Offene Aufgaben aus dieser Unterhaltung */
+  tasks: Task[];
   onClick: () => void;
   onContextMenu: (e: ReactMouseEvent) => void;
 }) {
@@ -682,6 +730,7 @@ function ConversationRow({
             {typing.length ? (c.kind === 'group' ? `${users.get(typing[0]!)?.name.split(' ')[0] ?? 'Jemand'} schreibt …` : 'schreibt …') : preview || ' '}
           </span>
           {c.call && <Phone className="h-3.5 w-3.5 shrink-0 text-success" aria-label="Anruf läuft" />}
+          {tasks.length > 0 && <TaskHint tasks={tasks} />}
           {isImportant(c) && (
             <Flag
               className={cn('h-3.5 w-3.5 shrink-0 text-danger', c.important && 'fill-current')}
@@ -707,5 +756,18 @@ function ConversationRow({
         </span>
       </span>
     </button>
+  );
+}
+
+/** Hinweis „hier ist etwas zu tun“: Symbol mit Zahl, Farbe nach der dringendsten Fälligkeit */
+function TaskHint({ tasks }: { tasks: Task[] }) {
+  const tones = tasks.map((t) => dueInfo(t)?.tone);
+  const tone = tones.includes('overdue') ? 'text-danger' : tones.includes('today') ? 'text-primary' : 'text-muted';
+  const label = tasks.length === 1 ? `Aufgabe: ${tasks[0]!.title}` : `${tasks.length} offene Aufgaben`;
+  return (
+    <span className={cn('inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium tabular-nums', tone)} title={label} aria-label={label}>
+      <ListTodo className="h-3.5 w-3.5" />
+      {tasks.length > 1 && tasks.length}
+    </span>
   );
 }

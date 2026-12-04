@@ -85,6 +85,29 @@ export interface ChatMessage {
   cards?: ChatCard[];
   /** Beitrag eines Bots oder Webhooks (auch wenn er über das eigene Konto eingeliefert wurde) */
   bot?: boolean;
+  /** Von mir als wichtig markiert (nur in Tellr gespeichert; fehlt bei Echtzeit-Ereignissen = unverändert) */
+  flagged?: boolean;
+}
+
+/** Als wichtig markierte Nachricht mit Kopie der Eckdaten (Liste „Wichtig“, auch wenn der Verlauf nicht geladen ist) */
+export interface ChatFlaggedMessage {
+  messageId: string;
+  conversationId: string;
+  seq: number;
+  senderName: string | null;
+  /** Textauszug zum Zeitpunkt des Markierens */
+  excerpt: string;
+  messageAt: string;
+  flaggedAt: string;
+}
+
+/** Eckdaten, die der Client beim Markieren mitschickt (verbundene Dienste lassen sich nicht einzeln abfragen) */
+export interface ChatFlagInput {
+  flagged: boolean;
+  seq?: number;
+  senderName?: string | null;
+  excerpt?: string;
+  messageAt?: string;
 }
 
 /** Formatierte Meldung (Mattermost "message attachment" / Slack-Format) */
@@ -243,6 +266,20 @@ export interface ChatConversation {
   participants?: ChatUser[];
   /** Laufender Anruf (verbundene Dienste mit Anrufen bzw. Tellr-Anruf) */
   call?: ChatCall | null;
+  /** Von mir als ungelesen markiert (nur in Tellr) – zählt als ungelesen, bis ich sie wieder öffne */
+  markedUnread?: boolean;
+  /** Von mir als wichtig markiert (nur in Tellr) */
+  important?: boolean;
+  /** Anzahl meiner als wichtig markierten Nachrichten darin */
+  flaggedCount?: number;
+}
+
+/** Persönliche Markierungen einer Unterhaltung (PUT /chat/conversations/:id/prefs) */
+export interface ChatConversationPrefs {
+  muted?: boolean;
+  pinned?: boolean;
+  markedUnread?: boolean;
+  important?: boolean;
 }
 
 /** Gruppe, aus der der Benutzer entfernt wurde – nur noch als Hinweis „Zugriff entzogen“ in der Liste */

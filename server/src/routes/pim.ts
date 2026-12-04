@@ -116,6 +116,16 @@ const taskInput = z.object({
     })
     .nullable()
     .optional(),
+  chatRef: z
+    .object({
+      conversationId: z.string().min(1).max(2000),
+      messageId: z.string().min(1).max(2000).optional(),
+      seq: z.number().int().nonnegative().optional(),
+      title: z.string().max(500).optional(),
+      from: z.string().max(500).optional(),
+    })
+    .nullable()
+    .optional(),
 });
 
 const DAY_MS = 86_400_000;

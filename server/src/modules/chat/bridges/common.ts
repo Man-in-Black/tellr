@@ -26,6 +26,7 @@ import {
 } from '@tellr/shared';
 import { decryptJson, encryptJson } from '../../../core/crypto.js';
 import { getDb } from '../../../core/db.js';
+import { chatMarks } from '../marks.js';
 import { BadRequestError, NotFoundError } from '../../../core/errors.js';
 
 /** Höchstgröße heruntergeladener Chat-Dateien (Talk, Mattermost); JSON-Antworten bleiben beim Standard von safeFetch (5 MB) */
@@ -169,6 +170,7 @@ export const connectionStore = {
   delete(id: string) {
     getDb().prepare('DELETE FROM chat_connections WHERE id = ?').run(id);
     getDb().prepare(`DELETE FROM chat_ext_prefs WHERE conversation_id LIKE ? ESCAPE '\\'`).run(`x~${id.replace(/[\\%_]/g, (c) => `\\${c}`)}~%`);
+  chatMarks.forgetConnection(id);
   },
 };
 

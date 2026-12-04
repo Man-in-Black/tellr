@@ -231,6 +231,18 @@ export interface TaskMailRef {
   from?: string;
 }
 
+/** Verweis einer Aufgabe auf die Chat-Unterhaltung bzw. -Nachricht, aus der sie entstanden ist */
+export interface TaskChatRef {
+  conversationId: string;
+  messageId?: string;
+  /** Zum Springen an die Nachricht */
+  seq?: number;
+  /** Name der Unterhaltung (Person oder Gruppe) */
+  title?: string;
+  /** Absender der Nachricht */
+  from?: string;
+}
+
 export interface Task {
   id: string;
   accountId: string;
@@ -248,6 +260,8 @@ export interface Task {
   etag?: string;
   /** Nur bei Tellr-eigenen Aufgaben: Ursprungs-Mail */
   mailRef?: TaskMailRef | null;
+  /** Nur bei Tellr-eigenen Aufgaben: Ursprungs-Chat */
+  chatRef?: TaskChatRef | null;
 }
 
 export interface TaskInput {
@@ -258,6 +272,8 @@ export interface TaskInput {
   importance?: 'low' | 'normal' | 'high';
   /** Wird nur von Tellr-eigenen Aufgaben gespeichert, andere Anbieter ignorieren es */
   mailRef?: TaskMailRef | null;
+  /** Wird nur von Tellr-eigenen Aufgaben gespeichert, andere Anbieter ignorieren es */
+  chatRef?: TaskChatRef | null;
 }
 
 /* ───────────────────────────── Speicher ───────────────────────────── */

@@ -17,6 +17,7 @@ import { userGroups } from '../../core/groups.js';
 import { policies } from '../../core/policies.js';
 import { toUser, type UserRow } from '../../core/users.js';
 import { tellrCalls } from './calls.js';
+import { chatMarks } from './marks.js';
 
 const ISO_NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
 
@@ -387,21 +388,27 @@ export const chatStore = {
       return call ? this.callFor(call, userId) : null;
     };
 
-    return visible.map((r) => ({
-      id: r.id,
-      kind: r.kind,
-      name: r.name,
-      description: r.description,
-      createdAt: r.created_at,
-      lastMessageAt: r.last_message_at,
-      members: members.get(r.id) ?? [],
-      lastMessage: last.get(r.id) ?? null,
-      unread: r.unread,
-      muted: !!r.muted,
-      pinned: !!r.pinned,
-      myRole: r.role,
-      call: callView(r.id),
-    }));
+    const marks = chatMarks.all(userId);
+    return visible.map((r) =>
+      chatMarks.apply(
+        {
+          id: r.id,
+          kind: r.kind,
+          name: r.name,
+          description: r.description,
+          createdAt: r.created_at,
+          lastMessageAt: r.last_message_at,
+          members: members.get(r.id) ?? [],
+          lastMessage: last.get(r.id) ?? null,
+          unread: r.unread,
+          muted: !!r.muted,
+          pinned: !!r.pinned,
+          myRole: r.role,
+          call: callView(r.id),
+        },
+        marks,
+      ),
+    );
   },
 
   /**
@@ -562,6 +569,7 @@ export const chatStore = {
     let message: ChatMessage | null = null;
     db().transaction(() => {
       db().prepare('DELETE FROM chat_members WHERE conversation_id = ? AND user_id = ?').run(conversationId, targetId);
+      chatMarks.forgetConversation(conversationId, targetId);
       if (!leaving) {
         db()
           .prepare(`INSERT OR REPLACE INTO chat_revoked (conversation_id, user_id, name, revoked_at) VALUES (?, ?, ?, ${ISO_NOW})`)
@@ -620,6 +628,7 @@ export const chatStore = {
   deleteConversation(conversationId: string) {
     removeFiles('conversation_id = ?', conversationId);
     db().prepare('DELETE FROM chat_conversations WHERE id = ?').run(conversationId);
+    chatMarks.forgetConversation(conversationId);
   },
 
   /** Gruppen ohne Mitglieder (z. B. nach dem Löschen von Benutzern) entfernen */

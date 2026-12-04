@@ -8,6 +8,7 @@ import { randomId } from '../../../core/crypto.js';
 import { AppError, BadRequestError, NotFoundError } from '../../../core/errors.js';
 import type { ModuleContext } from '../../../core/module.js';
 import { users } from '../../../core/users.js';
+import { chatMarks } from '../marks.js';
 import { connectionOf, connectionStore, extPrefs, type BridgeHost, type ChatBridge, type ConnectionRecord } from './common.js';
 import { MattermostBridge, setupMattermost } from './mattermost.js';
 import { TalkBridge, setupTalk } from './talk.js';
@@ -215,12 +216,12 @@ export class BridgeManager {
   }
 
   /** Persönliche Einstellungen (stumm/angeheftet, Lesestand in Tellr) übernehmen */
-  withPrefs(userId: string, c: ChatConversation, prefs = extPrefs.all(userId)): ChatConversation {
+  withPrefs(userId: string, c: ChatConversation, prefs = extPrefs.all(userId), marks = chatMarks.all(userId)): ChatConversation {
     const p = prefs.get(c.id);
-    if (!p) return c;
+    if (!p) return chatMarks.apply(c, marks);
     // Nur in Tellr als gelesen markiert: ungelesen erst wieder bei einer neueren Nachricht
     const readLocally = !!p.readUntil && c.unread > 0 && (Date.parse(c.lastMessageAt) || 0) <= (Date.parse(p.readUntil) || 0);
-    return { ...c, muted: p.muted, pinned: this.hasFavorites(c.id) ? c.pinned : p.pinned, unread: readLocally ? 0 : c.unread };
+    return chatMarks.apply({ ...c, muted: p.muted, pinned: this.hasFavorites(c.id) ? c.pinned : p.pinned, unread: readLocally ? 0 : c.unread }, marks);
   }
 
   /** Abschnitte der Seitenleiste aller Verbindungen, die welche haben (Mattermost) */
@@ -244,6 +245,7 @@ export class BridgeManager {
     const mine = [...this.bridges.values()].filter((b) => b.conn.userId === userId);
     if (!mine.length) return [];
     const prefs = extPrefs.all(userId);
+    const marks = chatMarks.all(userId);
     const lists = await Promise.all(
       mine.map((b) =>
         withTimeout(b.listConversations(), LIST_TIMEOUT, b.conn.label).catch((err) => {
@@ -252,7 +254,7 @@ export class BridgeManager {
         }),
       ),
     );
-    return lists.flat().map((c) => this.withPrefs(userId, c, prefs));
+    return lists.flat().map((c) => this.withPrefs(userId, c, prefs, marks));
   }
 
   async search(userId: string, q: string): Promise<ChatMessage[]> {

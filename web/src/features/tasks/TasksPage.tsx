@@ -3,13 +3,14 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { addDays, format, nextMonday } from 'date-fns';
-import { AlertTriangle, CalendarClock, CalendarX, CheckSquare, Circle, CircleCheck, Copy, ListTodo, Mail, Menu, MoreHorizontal, Pencil, Plus, Star, Trash2, X } from 'lucide-react';
+import { AlertTriangle, CalendarClock, CalendarX, CheckSquare, Circle, CircleCheck, Copy, ListTodo, Mail, Menu, MessageSquare, MoreHorizontal, Pencil, Plus, Star, Trash2, X } from 'lucide-react';
 import type { AccountInfo, Task, TaskInput, TaskList } from '@tellr/shared';
 import { Button, Checkbox, ColorDot, Dropdown, EmptyState, Field, IconButton, Input, Modal, Select, SidebarSheet, Spinner, Switch, Textarea, copyText, useConfirm, useContextMenu, type MenuItem } from '@/components/ui';
 import { errorMessage } from '@/lib/api';
 import { useAccountMap } from '@/lib/queries';
 import { cn } from '@/lib/utils';
 import { messageUrl } from '@/features/mail/links';
+import { chatPath } from '@/features/chat/api';
 import { useIsMobile } from '@/lib/useIsMobile';
 import {
   createLocalList,
@@ -236,6 +237,7 @@ export default function TasksPage() {
       ...(t.due ? [{ label: 'Fälligkeit entfernen', icon: <CalendarX />, onClick: () => void setDue(t, null) }] : []),
       { divider: true, label: '' },
       ...(r ? [{ label: 'Zugehörige E-Mail öffnen', icon: <Mail />, onClick: () => navigate(messageUrl({ accountId: r.accountId, folderId: r.folderId, id: r.messageId })) }] : []),
+      ...(t.chatRef ? [{ label: 'Zugehörigen Chat öffnen', icon: <MessageSquare />, onClick: () => navigate(chatPath(t.chatRef!.conversationId, t.chatRef!.seq)) }] : []),
       { label: 'Titel kopieren', icon: <Copy />, onClick: () => void copyText(t.title, 'Titel kopiert') },
       { divider: true, label: '' },
       { label: 'Löschen', icon: <Trash2 />, danger: true, onClick: () => void removeTask(t) },
@@ -520,6 +522,12 @@ function TaskRow({
               <span className="truncate">{t.mailRef.from ?? t.mailRef.subject ?? 'E-Mail'}</span>
             </span>
           )}
+          {t.chatRef && (
+            <span className="inline-flex min-w-0 max-w-xs items-center gap-1" title={`Aus Chat: ${t.chatRef.title ?? ''}`}>
+              <MessageSquare className="h-3 w-3 shrink-0" />
+              <span className="truncate">{t.chatRef.from ?? t.chatRef.title ?? 'Chat'}</span>
+            </span>
+          )}
           {t.notes && <span className="min-w-0 max-w-md truncate">{t.notes.replace(/\s+/g, ' ')}</span>}
         </div>
       </div>
@@ -635,6 +643,20 @@ function TaskDrawer({ task, onClose, onChanged }: { task: Task; onClose: () => v
             <span className="min-w-0">
               <span className="block truncate font-medium">{task.mailRef.subject || 'E-Mail'}</span>
               {task.mailRef.from && <span className="block truncate text-xs text-muted">von {task.mailRef.from}</span>}
+            </span>
+          </button>
+        )}
+        {task.chatRef && (
+          <button
+            type="button"
+            className="flex w-full items-start gap-2 rounded-md border border-border bg-surface-2 px-3 py-2 text-left text-sm hover:border-primary/40"
+            onClick={() => navigate(chatPath(task.chatRef!.conversationId, task.chatRef!.seq))}
+            title="Chat öffnen"
+          >
+            <MessageSquare className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+            <span className="min-w-0">
+              <span className="block truncate font-medium">{task.chatRef.title || 'Chat'}</span>
+              {task.chatRef.from && task.chatRef.from !== task.chatRef.title && <span className="block truncate text-xs text-muted">von {task.chatRef.from}</span>}
             </span>
           </button>
         )}

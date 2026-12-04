@@ -44,6 +44,7 @@ import { bridgeMigrations, extPrefs, isExternalId, parseExtId, previewText as ex
 import { gifFile } from './bridges/gif.js';
 import { BridgeManager, requireBridgeUser, syncUserBridges } from './bridges/manager.js';
 import { callHooks } from './calls.js';
+import { MAX_FLAG_EXCERPT, chatMarks, markMigrations } from './marks.js';
 import { MAX_ATTACHMENTS, MAX_BODY, PAGE_SIZE, chatInvites, chatStore, migrations } from './store.js';
 
 /**
@@ -282,7 +283,7 @@ export default defineModule({
   name: 'Team-Chat',
   description: 'Direktnachrichten und Gruppen zwischen Tellr-Benutzern mit Echtzeit, Dateien und Reaktionen',
   features: bridgesEnabled() ? ['chat', 'chatBridges'] : ['chat'],
-  migrations: [...migrations, ...bridgeMigrations],
+  migrations: [...migrations, ...bridgeMigrations, ...markMigrations],
   configSections: [
     userTableSection({
       id: 'chat.connections',
@@ -420,11 +421,16 @@ export default defineModule({
       return chatStore.get(req.params.id, req.user.id);
     });
 
-    /** Persönliche Einstellungen: stummschalten, anheften */
+    /** Persönliche Einstellungen: stummschalten, anheften, als ungelesen/wichtig markieren (letztere nur in Tellr) */
     app.put<IdParams>('/conversations/:id/prefs', async (req) => {
-      const body = parse(z.object({ muted: z.boolean().optional(), pinned: z.boolean().optional() }), req.body);
+      const { markedUnread, important, ...body } = parse(
+        z.object({ muted: z.boolean().optional(), pinned: z.boolean().optional(), markedUnread: z.boolean().optional(), important: z.boolean().optional() }),
+        req.body,
+      );
+      const marks = { markedUnread, important };
       if (isExternalId(req.params.id)) {
         const { bridge, remote } = extConv(req.user.id, req.params.id);
+        chatMarks.set(req.user.id, req.params.id, marks);
         // Mattermost: angeheftet = Favorit beim Dienst; stummschalten bleibt in Tellr
         if (body.pinned !== undefined && bridge.setFavorite) {
           await bridge.setFavorite(remote, body.pinned);
@@ -435,6 +441,7 @@ export default defineModule({
         return bridges(req.user.id).withPrefs(req.user.id, await bridge.getConversation(remote));
       }
       chatStore.setPrefs(req.params.id, req.user.id, body);
+      chatMarks.set(req.user.id, req.params.id, marks);
       publishTo([req.user.id], { type: 'chat.conversation', conversationId: req.params.id });
       return chatStore.get(req.params.id, req.user.id);
     });
@@ -486,7 +493,8 @@ export default defineModule({
           beforeId = m.msg;
         }
         const limit = Math.min(Math.max(Number(req.query.limit) || PAGE_SIZE, 1), 200);
-        return bridge.messages(remote, { beforeId, limit });
+        const page = await bridge.messages(remote, { beforeId, limit });
+        return { ...page, items: chatMarks.applyToMessages(req.user.id, req.params.id, page.items) };
       }
       chatStore.requireMember(req.params.id, req.user.id);
       const before = req.query.before ? Number(req.query.before) : undefined;
@@ -495,7 +503,7 @@ export default defineModule({
         before: Number.isFinite(before) ? before : undefined,
         limit: Number.isFinite(limit) ? limit : undefined,
       });
-      return { ...page, items: chatStore.messagesFor(page.items, req.user.id) };
+      return { ...page, items: chatMarks.applyToMessages(req.user.id, req.params.id, chatStore.messagesFor(page.items, req.user.id)) };
     });
 
     app.post<IdParams>('/conversations/:id/messages', { config: userLimit(120) }, async (req) => {
@@ -529,6 +537,7 @@ export default defineModule({
       const body = parse(z.object({ seq: z.number().int().positive().optional() }), req.body ?? {});
       if (isExternalId(req.params.id)) {
         const { bridge, remote } = extConv(req.user.id, req.params.id);
+        if (chatMarks.clearUnread(req.user.id, req.params.id)) publishTo([req.user.id], { type: 'chat.conversation', conversationId: req.params.id });
         try {
           await bridge.markRead(remote);
         } catch (err) {
@@ -541,6 +550,7 @@ export default defineModule({
         return { ok: true, seq: body.seq ?? null };
       }
       const seq = chatStore.markRead(req.params.id, req.user.id, body.seq);
+      if (chatMarks.clearUnread(req.user.id, req.params.id)) publishTo([req.user.id], { type: 'chat.conversation', conversationId: req.params.id });
       if (seq !== null) publishToMembers(req.params.id, { type: 'chat.read', conversationId: req.params.id, userId: req.user.id, seq });
       return { ok: true, seq };
     });
@@ -596,6 +606,50 @@ export default defineModule({
       const message = chatStore.toggleReaction(req.params.id, req.user.id, body.emoji);
       publishToMembers(message.conversationId, { type: 'chat.message.updated', conversationId: message.conversationId, message });
       return message;
+    });
+
+    /** Nachricht für mich als wichtig markieren (nur in Tellr; Eckdaten schickt der Client mit) */
+    app.put<IdParams>('/messages/:id/flag', async (req) => {
+      const body = parse(
+        z.object({
+          flagged: z.boolean(),
+          seq: z.number().int().nonnegative().optional(),
+          senderName: z.string().max(200).nullish(),
+          excerpt: z.string().max(MAX_BODY).optional(),
+          messageAt: z.string().max(40).optional(),
+        }),
+        req.body,
+      );
+      let conversationId: string;
+      let seq = body.seq ?? 0;
+      let messageAt = body.messageAt && !Number.isNaN(Date.parse(body.messageAt)) ? body.messageAt : new Date().toISOString();
+      if (isExternalId(req.params.id)) {
+        // Prüft, dass die Verbindung dem Benutzer gehört
+        conversationId = extMsg(req.user.id, req.params.id).conversationId;
+      } else {
+        const m = chatStore.message(req.params.id);
+        chatStore.requireMember(m.conversationId, req.user.id);
+        conversationId = m.conversationId;
+        seq = m.seq;
+        messageAt = m.createdAt;
+      }
+      if (body.flagged) {
+        chatMarks.flag(req.user.id, {
+          messageId: req.params.id,
+          conversationId,
+          seq,
+          senderName: body.senderName?.trim() || null,
+          excerpt: (body.excerpt ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_FLAG_EXCERPT),
+          messageAt,
+        });
+      } else chatMarks.unflag(req.user.id, req.params.id);
+      publishTo([req.user.id], { type: 'chat.conversation', conversationId });
+      return { ok: true, flagged: body.flagged };
+    });
+
+    /** Meine als wichtig markierten Nachrichten (neueste zuerst) – nur aus Unterhaltungen, auf die ich noch Zugriff habe */
+    app.get('/flagged', async (req) => {
+      return chatMarks.flagged(req.user.id).filter((f) => (isExternalId(f.conversationId) ? !req.user.isGuest : !!chatStore.member(f.conversationId, req.user.id)));
     });
 
     /** Volltextsuche in allen eigenen Unterhaltungen */

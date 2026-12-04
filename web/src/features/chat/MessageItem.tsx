@@ -2,7 +2,7 @@ import { memo, useState, type ReactNode } from 'react';
 import { format } from 'date-fns';
 import { de } from 'date-fns/locale';
 import { toast } from 'sonner';
-import { Check, CheckCheck, Copy, Download, File as FileIcon, MoreHorizontal, Pencil, Phone, PhoneOff, Reply, SmilePlus, Trash2 } from 'lucide-react';
+import { Check, CheckCheck, Copy, Download, File as FileIcon, Flag, ListPlus, MoreHorizontal, Pencil, Phone, PhoneOff, Reply, SmilePlus, Trash2 } from 'lucide-react';
 import { CHAT_QUICK_REACTIONS, type ChatAttachment, type ChatCapabilities, type ChatCard, type ChatMessage, type ChatUser } from '@tellr/shared';
 import { Modal, useContextMenu, type MenuItem } from '@/components/ui';
 import { ZoomableImage } from '@/components/ZoomableImage';
@@ -10,6 +10,7 @@ import { GuestBadge } from '@/components/GuestBadge';
 import { useSettings } from '@/lib/queries';
 import { cn, formatSize, openExternal, safeHttpUrl, safeImageSrc } from '@/lib/utils';
 import { FULL_CAPS, fileUrl, userName } from './api';
+import { CHAT_TASK_PRESETS, type ChatTaskPreset } from './chat-tasks';
 import { EmojiGrid, Popover, UserAvatar } from './components';
 import { bodyOf, isEmojiOnly, parseSystem, previewOf, renderBody, systemText, timeOf } from './format';
 
@@ -37,6 +38,10 @@ export interface MessageItemProps {
   callJoinUrl?: string | null;
   /** Laufender Tellr-Anruf: "Beitreten" öffnet den Anruf in Tellr */
   onJoinCall?: () => void;
+  /** Für mich als wichtig markieren / Markierung entfernen */
+  onFlag?(m: ChatMessage): void;
+  /** Aufgabe aus der Nachricht: Vorlage (ein Klick) oder null = Dialog */
+  onTask?(m: ChatMessage, preset: ChatTaskPreset | null): void;
 }
 
 const isImage = (a: ChatAttachment) => a.contentType.startsWith('image/') && !a.contentType.includes('svg');
@@ -45,6 +50,7 @@ function MessageItemImpl(p: MessageItemProps) {
   const { message: m, me, users } = p;
   const [pickerOpen, setPickerOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [taskOpen, setTaskOpen] = useState(false);
   const [lightbox, setLightbox] = useState<ChatAttachment | null>(null);
   const ctx = useContextMenu();
 
@@ -126,6 +132,14 @@ function MessageItemImpl(p: MessageItemProps) {
     ...(caps.reply ? [{ label: 'Antworten', icon: <Reply />, onClick: () => p.onReply(m) }] : []),
     ...(bodyOf(m) ? [{ label: 'Text kopieren', icon: <Copy />, onClick: () => void copy() }] : []),
     ...(mine && caps.edit ? [{ label: 'Bearbeiten', icon: <Pencil />, onClick: () => p.onEdit(m) }] : []),
+    ...(p.onFlag ? [{ label: m.flagged ? 'Markierung „wichtig“ entfernen' : 'Als wichtig markieren', icon: <Flag />, onClick: () => p.onFlag!(m) }] : []),
+    ...(p.onTask
+      ? [
+          { divider: true as const },
+          ...CHAT_TASK_PRESETS.slice(0, 3).map((t) => ({ label: `Aufgabe: ${t.label} (${t.hint})`, icon: t.icon, onClick: () => p.onTask!(m, t.id) })),
+          { label: 'Aufgabe anlegen …', icon: <ListPlus />, onClick: () => p.onTask!(m, null) },
+        ]
+      : []),
     ...(canDelete ? [{ divider: true as const }, { label: 'Löschen', icon: <Trash2 />, danger: true, onClick: () => p.onDelete(m) }] : []),
   ];
 
@@ -134,6 +148,7 @@ function MessageItemImpl(p: MessageItemProps) {
 
   const time = (
     <span className={cn('ml-2 inline-flex translate-y-1 select-none items-center gap-1 whitespace-nowrap text-[10.5px] leading-none', mine && !emojiOnly ? 'text-primary-fg/75' : 'text-subtle', 'float-right')}>
+      {m.flagged && !m.deleted && <Flag className={cn('h-3 w-3 fill-current', mine && !emojiOnly ? 'text-primary-fg' : 'text-danger')} aria-label="Als wichtig markiert" />}
       {m.editedAt && !m.deleted && <span>bearbeitet</span>}
       {timeOf(m.createdAt)}
     </span>
@@ -174,6 +189,7 @@ function MessageItemImpl(p: MessageItemProps) {
                     p.first && (mine ? 'rounded-tr-md' : 'rounded-tl-md'),
                   ),
               m.deleted && 'italic opacity-70',
+              m.flagged && !m.deleted && !emojiOnly && (mine ? 'ring-2 ring-danger/60' : 'border-danger/50 ring-1 ring-danger/30'),
               p.highlighted && 'ring-2 ring-warning ring-offset-2 ring-offset-bg',
             )}
           >
@@ -253,7 +269,7 @@ function MessageItemImpl(p: MessageItemProps) {
               className={cn(
                 'absolute -top-6 z-10 hidden w-max items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5 shadow-pop group-focus-within:flex group-hover:flex',
                 mine ? 'right-2' : 'left-2',
-                (pickerOpen || menuOpen) && 'flex',
+                (pickerOpen || menuOpen || taskOpen) && 'flex',
               )}
             >
               {caps.react && CHAT_QUICK_REACTIONS.slice(0, 3).map((e) => (
@@ -285,6 +301,62 @@ function MessageItemImpl(p: MessageItemProps) {
                 <button type="button" onClick={() => p.onReply(m)} className="flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-fg" title="Antworten">
                   <Reply className="h-4 w-4" />
                 </button>
+              )}
+              {p.onFlag && (
+                <button
+                  type="button"
+                  onClick={() => p.onFlag!(m)}
+                  className={cn('flex h-7 w-7 items-center justify-center rounded-md hover:bg-hover', m.flagged ? 'text-danger' : 'text-muted hover:text-fg')}
+                  title={m.flagged ? 'Markierung „wichtig“ entfernen' : 'Als wichtig markieren'}
+                >
+                  <Flag className={cn('h-4 w-4', m.flagged && 'fill-current')} />
+                </button>
+              )}
+              {p.onTask && (
+                <Popover
+                  open={taskOpen}
+                  onOpenChange={setTaskOpen}
+                  side="bottom"
+                  align={mine ? 'right' : 'left'}
+                  trigger={
+                    <button type="button" onClick={() => setTaskOpen((o) => !o)} className="flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-fg" title="Aufgabe anlegen">
+                      <ListPlus className="h-4 w-4" />
+                    </button>
+                  }
+                >
+                  <div className="-m-1 min-w-52">
+                    <div className="px-2.5 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted">Aufgabe anlegen</div>
+                    {CHAT_TASK_PRESETS.map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => {
+                          setTaskOpen(false);
+                          p.onTask!(m, t.id);
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm text-fg transition-colors hover:bg-hover"
+                      >
+                        <span className="text-muted [&_svg]:h-4 [&_svg]:w-4">{t.icon}</span>
+                        <span className="min-w-0 flex-1 truncate">{t.label}</span>
+                        <span className="text-xs text-subtle">{t.hint}</span>
+                      </button>
+                    ))}
+                    <div className="mx-1 my-1 border-t border-border" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTaskOpen(false);
+                        p.onTask!(m, null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm text-fg transition-colors hover:bg-hover"
+                    >
+                      <span className="text-muted [&_svg]:h-4 [&_svg]:w-4">
+                        <ListPlus />
+                      </span>
+                      <span className="min-w-0 flex-1 truncate">Weitere Optionen …</span>
+                    </button>
+                  </div>
+                </Popover>
               )}
               {/* Menü per Portal, damit es nicht vom Nachrichtenbereich/Eingabefeld abgeschnitten wird */}
               <Popover

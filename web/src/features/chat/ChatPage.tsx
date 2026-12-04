@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDownUp, Bell, BellOff, CheckCheck, ChevronDown, Copy, Lock, LogOut, Mail, MessageSquare, X, MessageSquarePlus, MessagesSquare, Phone, Search, Star, Users, UserRound, Zap } from 'lucide-react';
-import type { ChatCategory, ChatConversation, ChatRevokedConversation, ChatUser } from '@tellr/shared';
+import { ArrowDownUp, Bell, BellOff, CheckCheck, ChevronDown, Copy, Flag, ListPlus, Lock, LogOut, Mail, MailOpen, MessageSquare, X, MessageSquarePlus, MessagesSquare, Phone, Search, Star, Users, UserRound, Zap } from 'lucide-react';
+import type { ChatCategory, ChatConversation, ChatConversationPrefs, ChatRevokedConversation, ChatUser } from '@tellr/shared';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { Button, Dropdown, EmptyState, IconButton, Input, Spinner, copyText, useConfirm, useContextMenu, type MenuItem } from '@/components/ui';
 import { canCompose, openCompose } from '@/features/mail/compose-api';
@@ -20,6 +20,7 @@ import {
   chatPath,
   conversationGuest,
   conversationTitle,
+  isImportant,
   otherMember,
   patchConversations,
   replaceConversation,
@@ -29,11 +30,14 @@ import {
   useChatSettings,
   useConnections,
   useConversations,
+  useFlaggedMessages,
   useMe,
   useRevokedConversations,
   useTyping,
   useUserMap,
+  unreadOf,
 } from './api';
+import { ChatTaskDialog, chatTaskMenuItems, createChatTask, type ChatTaskPreset, type ChatTaskSource } from './chat-tasks';
 import { ConversationAvatar } from './components';
 import { ConversationView } from './ConversationView';
 import { bodyOf, previewOf, systemText } from './format';
@@ -158,7 +162,7 @@ export function ConversationList({
   // Gäste legen keine Gruppen an (der Server lehnt es ab)
   const isGuest = !!useAppInfo().data?.user?.isGuest;
   const { data: connections } = useConnections();
-  /** 'all' | 'tellr' | Verbindungs-ID */
+  /** 'all' | 'tellr' | 'important' | Verbindungs-ID */
   const [source, setSource] = useState('all');
   const [q, setQ] = useState('');
   const [debounced, setDebounced] = useState('');
@@ -196,13 +200,37 @@ export function ConversationList({
       toast.error(errorMessage(err));
     }
   };
-  const setPrefs = (c: ChatConversation, prefs: { muted?: boolean; pinned?: boolean }) =>
+  const setPrefs = (c: ChatConversation, prefs: ChatConversationPrefs) =>
     void guard(async () => replaceConversation(qc, await chatApi.prefs(c.id, prefs)));
   const markRead = (c: ChatConversation) =>
     void guard(async () => {
       await chatApi.read(c.id);
-      patchConversations(qc, (l) => l.map((x) => (x.id === c.id ? { ...x, unread: 0 } : x)));
+      patchConversations(qc, (l) => l.map((x) => (x.id === c.id ? { ...x, unread: 0, markedUnread: false } : x)));
     });
+  const markUnread = (c: ChatConversation) => {
+    patchConversations(qc, (l) => l.map((x) => (x.id === c.id ? { ...x, markedUnread: true } : x)));
+    void guard(async () => replaceConversation(qc, await chatApi.prefs(c.id, { markedUnread: true })));
+  };
+
+  /* Aufgaben aus der Unterhaltung (Bezug: letzte Nachricht des Gegenübers) */
+  const [taskDialog, setTaskDialog] = useState<ChatTaskSource | null>(null);
+  const taskSource = (c: ChatConversation): ChatTaskSource => {
+    const title = conversationTitle(c, me, users);
+    const last = c.lastMessage && c.lastMessage.kind === 'text' && !c.lastMessage.deleted ? c.lastMessage : null;
+    const fromOther = last && last.senderId !== me ? last : null;
+    return {
+      conversationId: c.id,
+      conversationTitle: title,
+      messageId: fromOther?.id,
+      seq: fromOther?.seq,
+      from: fromOther ? (users.get(fromOther.senderId ?? '')?.name ?? fromOther.senderName ?? title) : title,
+      excerpt: fromOther ? previewOf(bodyOf(fromOther), fromOther.attachments.length) : undefined,
+    };
+  };
+  const onTask = (c: ChatConversation, preset: ChatTaskPreset | null) => {
+    if (preset) void createChatTask(qc, taskSource(c), preset, () => navigate('/tasks'));
+    else setTaskDialog(taskSource(c));
+  };
   const leave = (c: ChatConversation) =>
     void guard(async () => {
       if (!me || !(await confirm(`Gruppe „${c.name ?? 'Gruppe'}“ verlassen? Du erhältst danach keine Nachrichten mehr.`, { danger: true }))) return;
@@ -217,10 +245,14 @@ export function ConversationList({
     const email = other?.email;
     return [
       { label: 'Öffnen', icon: <MessageSquare />, onClick: () => onOpen(c.id) },
-      ...(c.unread > 0 ? [{ label: 'Als gelesen markieren', icon: <CheckCheck />, onClick: () => markRead(c) }] : []),
+      unreadOf(c) > 0
+        ? { label: 'Als gelesen markieren', icon: <CheckCheck />, onClick: () => markRead(c) }
+        : { label: 'Als ungelesen markieren', icon: <MailOpen />, onClick: () => markUnread(c) },
       { divider: true, label: '' },
+      { label: c.important ? 'Markierung „wichtig“ entfernen' : 'Als wichtig markieren', icon: <Flag />, onClick: () => setPrefs(c, { important: !c.important }) },
       { label: c.pinned ? 'Aus Favoriten entfernen' : 'Zu Favoriten hinzufügen', icon: <Star />, onClick: () => setPrefs(c, { pinned: !c.pinned }) },
       { label: c.muted ? 'Benachrichtigungen einschalten' : 'Stummschalten', icon: c.muted ? <Bell /> : <BellOff />, onClick: () => setPrefs(c, { muted: !c.muted }) },
+      ...(isGuest ? [] : [{ divider: true, label: '' }, ...chatTaskMenuItems((preset) => onTask(c, preset), <ListPlus />)]),
       { divider: true, label: '' },
       ...(email && canCompose() ? [{ label: 'E-Mail schreiben', icon: <Mail />, onClick: () => openCompose({ to: [{ name: other?.name, address: email }] }) }] : []),
       ...(email ? [{ label: 'E-Mail-Adresse kopieren', icon: <Copy />, onClick: () => void copyText(email, 'Adresse kopiert') }] : []),
@@ -240,7 +272,7 @@ export function ConversationList({
   const filtered = useMemo(() => {
     const term = q.trim().toLocaleLowerCase('de');
     return (list ?? [])
-      .filter((c) => source === 'all' || (source === 'tellr' ? !c.source : c.source?.connectionId === source))
+      .filter((c) => source === 'all' || (source === 'important' ? isImportant(c) : source === 'tellr' ? !c.source : c.source?.connectionId === source))
       .filter((c) => {
         if (!term) return true;
         const names = c.members.map((m) => users.get(m.userId)?.name ?? '').join(' ');
@@ -261,12 +293,17 @@ export function ConversationList({
     const counts = new Map<string, number>();
     const add = (key: string, n: number) => counts.set(key, (counts.get(key) ?? 0) + n);
     for (const c of list ?? []) {
-      if (c.muted || c.unread <= 0) continue;
-      add('all', c.unread);
-      add(c.source ? c.source.connectionId : 'tellr', c.unread);
+      const n = unreadOf(c);
+      if (c.muted || n <= 0) continue;
+      add('all', n);
+      add(c.source ? c.source.connectionId : 'tellr', n);
     }
     return counts;
   }, [list]);
+
+  /** Filter „Wichtig“: markierte Unterhaltungen plus Liste der markierten Nachrichten */
+  const importantCount = useMemo(() => (list ?? []).filter(isImportant).length, [list]);
+  const flagged = useFlaggedMessages(source === 'important');
 
   const sections = useMemo((): Section[] => {
     const sortBy = (items: ChatConversation[], mode: ChatCategory['sorting']) => {
@@ -275,8 +312,8 @@ export function ConversationList({
       if (mode === 'alpha') return copy.sort((a, b) => conversationTitle(a, me, users).localeCompare(conversationTitle(b, me, users), 'de'));
       return copy.sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt));
     };
-    // Suche: eine flache Liste
-    if (q.trim()) return [{ key: 'search', title: null, items: sortBy(filtered, sortMode) }];
+    // Suche und „Wichtig“: eine flache Liste
+    if (q.trim() || source === 'important') return [{ key: source === 'important' ? 'important' : 'search', title: null, items: sortBy(filtered, sortMode) }];
     // Mattermost: Abschnitte, Reihenfolge und Sortierung wie im echten Client
     if (categories.length) {
       const byId = new Map(filtered.map((c) => [c.id, c]));
@@ -345,9 +382,13 @@ export function ConversationList({
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
           <Input className="pl-8" placeholder="Unterhaltungen & Nachrichten suchen" value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
-        {!!connections?.length && (
+        {(!!connections?.length || importantCount > 0 || source === 'important') && (
           <div className="mt-2 flex flex-wrap gap-1.5">
-            {[{ id: 'all', label: 'Alle' }, { id: 'tellr', label: 'Tellr' }, ...connections.map((c) => ({ id: c.id, label: c.label }))].map((f) => {
+            {[
+              { id: 'all', label: 'Alle' },
+              ...(connections?.length ? [{ id: 'tellr', label: 'Tellr' }, ...connections.map((c) => ({ id: c.id, label: c.label }))] : []),
+              ...(importantCount > 0 || source === 'important' ? [{ id: 'important', label: 'Wichtig' }] : []),
+            ].map((f) => {
               const unread = unreadBySource.get(f.id) ?? 0;
               return (
                 <button
@@ -360,7 +401,9 @@ export function ConversationList({
                     source === f.id ? 'border-primary/40 bg-primary-soft text-primary' : 'border-border text-muted hover:bg-hover',
                   )}
                 >
+                  {f.id === 'important' && <Flag className="h-3 w-3 shrink-0 fill-current text-danger" />}
                   <span className="truncate">{f.label}</span>
+                  {f.id === 'important' && importantCount > 0 && <span className="shrink-0 tabular-nums text-subtle">{importantCount}</span>}
                   {unread > 0 && (
                     <span className="shrink-0 rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-4 tabular-nums text-primary-fg">
                       {unread > 99 ? '99+' : unread}
@@ -380,6 +423,10 @@ export function ConversationList({
           </div>
         ) : error ? (
           <div className="p-4 text-sm text-danger">{errorMessage(error)}</div>
+        ) : source === 'important' && !filtered.length && !flagged.data?.length ? (
+          <EmptyState icon={<Flag />} title="Nichts als wichtig markiert">
+            Unterhaltungen per Rechtsklick, einzelne Nachrichten über das Fähnchen markieren.
+          </EmptyState>
         ) : !list?.length && !revoked.length ? (
           <EmptyState icon={<MessagesSquare />} title="Noch keine Unterhaltungen">
             <Button variant="primary" size="sm" className="mt-2" icon={<MessageSquarePlus className="h-4 w-4" />} onClick={() => onNew('direct')}>
@@ -391,8 +438,8 @@ export function ConversationList({
             {sections.map((sec) => {
               const isCollapsed = sec.title ? (collapsed[sec.key] ?? !!sec.defaultCollapsed) : false;
               // Eingeklappt: wie in Mattermost bleiben ungelesene und die geöffnete Unterhaltung sichtbar
-              const visible = isCollapsed ? sec.items.filter((c) => (c.unread > 0 && !c.muted) || c.id === activeId) : sec.items;
-              const unread = sec.items.reduce((n, c) => n + (c.muted ? 0 : c.unread), 0);
+              const visible = isCollapsed ? sec.items.filter((c) => (unreadOf(c) > 0 && !c.muted) || c.id === activeId) : sec.items;
+              const unread = sec.items.reduce((n, c) => n + (c.muted ? 0 : unreadOf(c)), 0);
               return (
                 <div key={sec.key} className={cn(sec.title && 'mt-1.5 first:mt-0')}>
                   {sec.title && (
@@ -430,6 +477,35 @@ export function ConversationList({
               </div>
             )}
             {q.trim() && !filtered.length && !revoked.length && <div className="px-3 py-4 text-center text-sm text-muted">Keine passende Unterhaltung</div>}
+            {source === 'important' && !!flagged.data?.length && (
+              <div className="mt-3">
+                <div className="flex items-center gap-2 px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
+                  Wichtige Nachrichten {flagged.isFetching && <Spinner className="h-3 w-3" />}
+                </div>
+                {flagged.data.map((f) => {
+                  const c = convMap.get(f.conversationId);
+                  return (
+                    <button
+                      key={f.messageId}
+                      type="button"
+                      onClick={() => onOpen(f.conversationId, f.seq || undefined)}
+                      className="block w-full rounded-lg px-2.5 py-2 text-left hover:bg-hover"
+                    >
+                      <span className="flex items-baseline gap-2 text-xs text-muted">
+                        <Flag className="h-3 w-3 shrink-0 self-center fill-current text-danger" />
+                        <span className="min-w-0 flex-1 truncate font-medium text-fg">
+                          {f.senderName ?? 'Unbekannt'}
+                          {c && <span className="font-normal text-muted"> · {conversationTitle(c, me, users)}</span>}
+                          {c?.source && <span className="font-normal text-subtle"> · {sourceShort(c.source.type)}</span>}
+                        </span>
+                        {formatListDate(f.messageAt)}
+                      </span>
+                      <span className="line-clamp-2 text-sm">{f.excerpt || 'Nachricht'}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </>
         )}
 
@@ -468,6 +544,7 @@ export function ConversationList({
       </div>
       {ctx.menu}
       {confirmDialog}
+      {taskDialog && <ChatTaskDialog source={taskDialog} onClose={() => setTaskDialog(null)} onShow={() => navigate('/tasks')} />}
     </div>
   );
 }
@@ -576,7 +653,8 @@ function ConversationRow({
       preview = prefix + text;
     }
   }
-  const unread = c.unread > 0;
+  const unreadCount = unreadOf(c);
+  const unread = unreadCount > 0;
   return (
     <button
       type="button"
@@ -604,18 +682,28 @@ function ConversationRow({
             {typing.length ? (c.kind === 'group' ? `${users.get(typing[0]!)?.name.split(' ')[0] ?? 'Jemand'} schreibt …` : 'schreibt …') : preview || ' '}
           </span>
           {c.call && <Phone className="h-3.5 w-3.5 shrink-0 text-success" aria-label="Anruf läuft" />}
+          {isImportant(c) && (
+            <Flag
+              className={cn('h-3.5 w-3.5 shrink-0 text-danger', c.important && 'fill-current')}
+              aria-label={c.important ? 'Wichtig' : `${c.flaggedCount} wichtige Nachricht${c.flaggedCount === 1 ? '' : 'en'}`}
+            />
+          )}
           {c.pinned && <Star className="h-3.5 w-3.5 shrink-0 fill-current text-warning" aria-label="Favorit" />}
           {c.muted && <BellOff className="h-3.5 w-3.5 shrink-0 text-subtle" />}
-          {unread && (
-            <span
-              className={cn(
-                'inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums',
-                c.muted ? 'bg-border-strong text-fg' : 'bg-primary text-primary-fg',
-              )}
-            >
-              {c.unread > 99 ? '99+' : c.unread}
-            </span>
-          )}
+          {unread &&
+            (c.unread === 0 ? (
+              // Nur als ungelesen markiert: Punkt statt Zahl
+              <span className={cn('h-2.5 w-2.5 shrink-0 rounded-full', c.muted ? 'bg-border-strong' : 'bg-primary')} aria-label="Als ungelesen markiert" />
+            ) : (
+              <span
+                className={cn(
+                  'inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums',
+                  c.muted ? 'bg-border-strong text-fg' : 'bg-primary text-primary-fg',
+                )}
+              >
+                {unreadCount > 99 ? '99+' : unreadCount}
+              </span>
+            ))}
         </span>
       </span>
     </button>

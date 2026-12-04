@@ -7,7 +7,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { Task, TaskInput, TaskList, TaskMailRef } from '@tellr/shared';
+import type { Task, TaskChatRef, TaskInput, TaskList, TaskMailRef } from '@tellr/shared';
 import type { DB } from '../../core/db.js';
 import { BadRequestError, NotFoundError } from '../../core/errors.js';
 import { defineModule } from '../../core/module.js';
@@ -53,6 +53,11 @@ const migrations = [
       CREATE INDEX local_tasks_list ON local_tasks(user_id, list_id, completed);
     `,
   },
+  {
+    // Aufgaben aus dem Chat (Rückruf, Antworten …) merken sich Unterhaltung und Nachricht
+    id: 'localtasks-002-chat-ref',
+    sql: `ALTER TABLE local_tasks ADD COLUMN chat_ref_json TEXT;`,
+  },
 ];
 
 interface ListRow {
@@ -72,6 +77,7 @@ interface TaskRow {
   completed_at: string | null;
   importance: string;
   mail_ref_json: string | null;
+  chat_ref_json: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -80,15 +86,18 @@ function toList(r: ListRow): TaskList {
   return { id: r.id, accountId: LOCAL_TASKS_SOURCE_ID, name: r.name, color: r.color ?? undefined, isDefault: !!r.is_default };
 }
 
-function toTask(r: TaskRow): Task {
-  let mailRef: TaskMailRef | null = null;
-  if (r.mail_ref_json) {
-    try {
-      mailRef = JSON.parse(r.mail_ref_json) as TaskMailRef;
-    } catch {
-      mailRef = null;
-    }
+function parseJson<T>(json: string | null): T | null {
+  if (!json) return null;
+  try {
+    return JSON.parse(json) as T;
+  } catch {
+    return null;
   }
+}
+
+function toTask(r: TaskRow): Task {
+  const mailRef = parseJson<TaskMailRef>(r.mail_ref_json);
+  const chatRef = parseJson<TaskChatRef>(r.chat_ref_json);
   return {
     id: r.id,
     accountId: LOCAL_TASKS_SOURCE_ID,
@@ -102,6 +111,7 @@ function toTask(r: TaskRow): Task {
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     mailRef,
+    chatRef,
   };
 }
 
@@ -167,8 +177,8 @@ class LocalTasks implements TasksProvider {
     const completed = !!input.completed;
     this.db
       .prepare(
-        `INSERT INTO local_tasks (id, user_id, list_id, title, notes, due, completed, completed_at, importance, mail_ref_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO local_tasks (id, user_id, list_id, title, notes, due, completed, completed_at, importance, mail_ref_json, chat_ref_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -181,6 +191,7 @@ class LocalTasks implements TasksProvider {
         completed ? new Date().toISOString() : null,
         input.importance ?? 'normal',
         input.mailRef ? JSON.stringify(input.mailRef) : null,
+        input.chatRef ? JSON.stringify(input.chatRef) : null,
       );
     return toTask(this.getTask(listId, id));
   }
@@ -198,6 +209,7 @@ class LocalTasks implements TasksProvider {
     if (input.due !== undefined) set('due', input.due);
     if (input.importance !== undefined) set('importance', input.importance);
     if (input.mailRef !== undefined) set('mail_ref_json', input.mailRef ? JSON.stringify(input.mailRef) : null);
+    if (input.chatRef !== undefined) set('chat_ref_json', input.chatRef ? JSON.stringify(input.chatRef) : null);
     if (input.completed !== undefined && input.completed !== !!cur.completed) {
       set('completed', input.completed ? 1 : 0);
       set('completed_at', input.completed ? new Date().toISOString() : null);

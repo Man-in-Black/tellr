@@ -1,8 +1,9 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ArrowDown, ArrowLeft, Bell, BellOff, ExternalLink, Info, Phone, Star, Upload, Video } from 'lucide-react';
-import type { ChatCall, ChatConversation, ChatMessage, ChatUser } from '@tellr/shared';
+import { ArrowDown, ArrowLeft, Bell, BellOff, ExternalLink, Flag, Info, Phone, Star, Upload, Video } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import type { ChatCall, ChatConversation, ChatConversationPrefs, ChatMessage, ChatUser } from '@tellr/shared';
 import { useFeature } from '@/lib/queries';
 import { GuestBadge } from '@/components/GuestBadge';
 import { joinCall, useActiveCall } from '@/features/meet/store';
@@ -19,10 +20,13 @@ import {
   conversationTitle,
   isMessage,
   otherMember,
+  patchConversations,
   replaceConversation,
+  setMessageFlag,
   sourceShort,
   userName,
   upsertMessage,
+  useIsGuest,
   useMe,
   useMessages,
   useTyping,
@@ -30,10 +34,11 @@ import {
   withSenders,
   type MessagesData,
 } from './api';
+import { ChatTaskDialog, createChatTask, type ChatTaskPreset, type ChatTaskSource } from './chat-tasks';
 import { Composer, type ComposerHandle } from './Composer';
 import { ConversationAvatar, PRESENCE_LABEL, presenceOf } from './components';
 import { ConversationInfo } from './ConversationInfo';
-import { dayLabel, sameDay, timeOf } from './format';
+import { bodyOf, dayLabel, previewOf, sameDay, timeOf } from './format';
 import { MessageItem } from './MessageItem';
 
 const GROUP_GAP_MS = 5 * 60_000;
@@ -65,6 +70,9 @@ export function ConversationView({ conversation: c, onBack, jumpSeq, onJumpDone 
   const [dragging, setDragging] = useState(false);
   const [showJump, setShowJump] = useState(false);
   const [newBelow, setNewBelow] = useState(0);
+  const [taskDialog, setTaskDialog] = useState<{ source: ChatTaskSource } | null>(null);
+  const navigate = useNavigate();
+  const guest = useIsGuest();
 
   const scroller = useRef<HTMLDivElement>(null);
   const composer = useRef<ComposerHandle>(null);
@@ -182,6 +190,16 @@ export function ConversationView({ conversation: c, onBack, jumpSeq, onJumpDone 
     });
   }, [newestSeq, myMember?.lastReadSeq, me, qc, c.id]);
 
+  // Als ungelesen markiert, aber nichts wirklich ungelesen: Öffnen hebt die Markierung auf
+  // (mit echten ungelesenen Nachrichten erledigt das markRead, sobald man unten angekommen ist)
+  const markedAtOpen = useRef(!!c.markedUnread && c.unread === 0);
+  useEffect(() => {
+    if (!markedAtOpen.current) return;
+    markedAtOpen.current = false;
+    patchConversations(qc, (l) => l.map((x) => (x.id === c.id ? { ...x, markedUnread: false } : x)));
+    chatApi.read(c.id).catch(() => void qc.invalidateQueries({ queryKey: chatKeys.conversations }));
+  }, [c.id, qc]);
+
   // Verlauf nicht ladbar (z. B. Teams-Chat einer fremden Organisation): Öffnen gilt trotzdem als gelesen
   const failedRead = useRef<string | null>(null);
   useEffect(() => {
@@ -289,6 +307,53 @@ export function ConversationView({ conversation: c, onBack, jumpSeq, onJumpDone 
     [qc],
   );
   const onJump = useCallback((id: string) => void jump((m) => m.id === id), [jump]);
+
+  /* Markierung „wichtig“ und Aufgaben aus Nachrichten */
+  const usersRef = useRef(baseUsers);
+  usersRef.current = users;
+  const titleRef = useRef('');
+  const onFlag = useCallback(
+    (m: ChatMessage) => {
+      const flagged = !m.flagged;
+      setMessageFlag(qc, c.id, m.id, flagged);
+      chatApi
+        .flag(m.id, {
+          flagged,
+          seq: m.seq,
+          senderName: usersRef.current.get(m.senderId ?? '')?.name ?? m.senderName ?? null,
+          excerpt: previewOf(bodyOf(m), m.attachments.length),
+          messageAt: m.createdAt,
+        })
+        .then(() => qc.invalidateQueries({ queryKey: chatKeys.flagged }))
+        .catch((err) => {
+          setMessageFlag(qc, c.id, m.id, !flagged);
+          toast.error(errorMessage(err));
+        });
+    },
+    [qc, c.id],
+  );
+  const taskSource = useCallback(
+    (m: ChatMessage): ChatTaskSource => {
+      const sender = m.senderId === me ? null : (usersRef.current.get(m.senderId ?? '')?.name ?? m.senderName ?? null);
+      return {
+        conversationId: c.id,
+        conversationTitle: titleRef.current,
+        messageId: m.id,
+        seq: m.seq,
+        // Eigene Nachricht: Rückruf/Antwort gilt dem Gegenüber bzw. der Gruppe
+        from: sender ?? titleRef.current,
+        excerpt: previewOf(bodyOf(m), m.attachments.length),
+      };
+    },
+    [c.id, me],
+  );
+  const onTask = useCallback(
+    (m: ChatMessage, preset: ChatTaskPreset | null) => {
+      if (preset) void createChatTask(qc, taskSource(m), preset, () => navigate('/tasks'));
+      else setTaskDialog({ source: taskSource(m) });
+    },
+    [qc, taskSource, navigate],
+  );
   const onMediaLoad = useCallback(() => {
     if (atBottom.current) scrollToBottom();
   }, [scrollToBottom]);
@@ -299,7 +364,7 @@ export function ConversationView({ conversation: c, onBack, jumpSeq, onJumpDone 
     if (mine) onEdit(mine);
   };
 
-  const setPrefs = async (prefs: { muted?: boolean; pinned?: boolean }) => {
+  const setPrefs = async (prefs: ChatConversationPrefs) => {
     try {
       replaceConversation(qc, await chatApi.prefs(c.id, prefs));
     } catch (err) {
@@ -309,6 +374,7 @@ export function ConversationView({ conversation: c, onBack, jumpSeq, onJumpDone 
 
   /* ───────────── Anzeige ───────────── */
   const title = conversationTitle(c, me, users);
+  titleRef.current = title;
   const guestPeer = conversationGuest(c, me, users);
   const other = c.kind === 'direct' ? users.get(otherMember(c, me) ?? '') : undefined;
   const typingIds = useTyping(c.id).filter((id) => id !== me);
@@ -427,6 +493,13 @@ export function ConversationView({ conversation: c, onBack, jumpSeq, onJumpDone 
         >
           <Star className={cn('h-[18px] w-[18px]', c.pinned && 'fill-current')} />
         </IconButton>
+        <IconButton
+          label={c.important ? 'Markierung „wichtig“ entfernen' : 'Als wichtig markieren'}
+          onClick={() => void setPrefs({ important: !c.important })}
+          className={cn(c.important && 'text-danger hover:text-danger')}
+        >
+          <Flag className={cn('h-[18px] w-[18px]', c.important && 'fill-current')} />
+        </IconButton>
         <IconButton label={c.muted ? 'Benachrichtigungen einschalten' : 'Stummschalten'} onClick={() => void setPrefs({ muted: !c.muted })} className={cn(c.muted && 'text-warning')}>
           {c.muted ? <BellOff className="h-[18px] w-[18px]" /> : <Bell className="h-[18px] w-[18px]" />}
         </IconButton>
@@ -528,6 +601,8 @@ export function ConversationView({ conversation: c, onBack, jumpSeq, onJumpDone 
                           onMediaLoad={onMediaLoad}
                           callJoinUrl={c.call && !tellrCall ? callUrl : null}
                           onJoinCall={tellrCall && meet ? onJoinCall : undefined}
+                          onFlag={onFlag}
+                          onTask={guest ? undefined : onTask}
                         />
                       </Fragment>
                     );
@@ -575,6 +650,7 @@ export function ConversationView({ conversation: c, onBack, jumpSeq, onJumpDone 
       )}
 
       {infoOpen && <ConversationInfo conversation={c} onClose={() => setInfoOpen(false)} />}
+      {taskDialog && <ChatTaskDialog source={taskDialog.source} onClose={() => setTaskDialog(null)} onShow={() => navigate('/tasks')} />}
       {dialog}
     </div>
   );

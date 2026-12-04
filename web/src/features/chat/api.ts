@@ -11,6 +11,9 @@ import {
   type ChatConnection,
   type ChatConnectionInput,
   type ChatConversation,
+  type ChatConversationPrefs,
+  type ChatFlaggedMessage,
+  type ChatFlagInput,
   type ChatInvite,
   type ChatInviteCreated,
   type ChatMessage,
@@ -33,7 +36,14 @@ export const chatKeys = {
   categories: ['chat', 'categories'] as const,
   participants: (id: string) => ['chat', 'participants', id] as const,
   remoteUsers: (connectionId: string, q: string) => ['chat', 'remote-users', connectionId, q] as const,
+  flagged: ['chat', 'flagged'] as const,
 };
+
+/** Ungelesen für die Anzeige: echte Zahl, mindestens 1 bei „als ungelesen markiert“ */
+export const unreadOf = (c: Pick<ChatConversation, 'unread' | 'markedUnread'>): number => Math.max(c.unread, c.markedUnread ? 1 : 0);
+
+/** Unterhaltung erscheint unter „Wichtig“ (selbst markiert oder enthält markierte Nachrichten) */
+export const isImportant = (c: Pick<ChatConversation, 'important' | 'flaggedCount'>): boolean => !!c.important || (c.flaggedCount ?? 0) > 0;
 
 /** Seitenanker: älteste geladene Nachricht (seq für den Tellr-Chat, id für verbundene Dienste) */
 export type PageCursor = { seq: number; id: string } | undefined;
@@ -131,7 +141,7 @@ export function useRevokedConversations() {
 /** Ungelesene Nachrichten aller nicht stummgeschalteten Unterhaltungen (Badge in der Navigation) */
 export function useUnreadTotal(): number {
   const { data } = useConversations();
-  return useMemo(() => (data ?? []).reduce((n, c) => n + (c.muted ? 0 : c.unread), 0), [data]);
+  return useMemo(() => (data ?? []).reduce((n, c) => n + (c.muted ? 0 : unreadOf(c)), 0), [data]);
 }
 
 export function useMessages(conversationId: string) {
@@ -157,6 +167,11 @@ export function useMessages(conversationId: string) {
     },
     staleTime: 5 * 60_000,
   });
+}
+
+/** Meine als wichtig markierten Nachrichten (alle Unterhaltungen) */
+export function useFlaggedMessages(enabled = true) {
+  return useQuery({ queryKey: chatKeys.flagged, queryFn: () => api<ChatFlaggedMessage[]>('/chat/flagged'), staleTime: 60_000, enabled });
 }
 
 export function useChatSearch(q: string) {
@@ -187,7 +202,7 @@ export const chatApi = {
   createGroup: (name: string, memberIds: string[], description?: string, connectionId?: string | null) =>
     api<ChatConversation>('/chat/conversations', { body: { kind: 'group', name, memberIds, description, connectionId } }),
   update: (id: string, patch: { name?: string; description?: string | null }) => api<ChatConversation>(`/chat/conversations/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch }),
-  prefs: (id: string, prefs: { muted?: boolean; pinned?: boolean }) => api<ChatConversation>(`/chat/conversations/${encodeURIComponent(id)}/prefs`, { method: 'PUT', body: prefs }),
+  prefs: (id: string, prefs: ChatConversationPrefs) => api<ChatConversation>(`/chat/conversations/${encodeURIComponent(id)}/prefs`, { method: 'PUT', body: prefs }),
   addMembers: (id: string, userIds: string[]) => api<ChatConversation>(`/chat/conversations/${encodeURIComponent(id)}/members`, { body: { userIds } }),
   setRole: (id: string, userId: string, role: 'owner' | 'member') =>
     api<ChatConversation>(`/chat/conversations/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}`, { method: 'PATCH', body: { role } }),
@@ -198,6 +213,7 @@ export const chatApi = {
   edit: (messageId: string, body: string) => api<ChatMessage>(`/chat/messages/${encodeURIComponent(messageId)}`, { method: 'PATCH', body: { body } }),
   remove: (messageId: string) => api<ChatMessage>(`/chat/messages/${encodeURIComponent(messageId)}`, { method: 'DELETE' }),
   react: (messageId: string, emoji: string) => api<ChatMessage>(`/chat/messages/${encodeURIComponent(messageId)}/reactions`, { body: { emoji } }),
+  flag: (messageId: string, input: ChatFlagInput) => api<{ ok: boolean; flagged: boolean }>(`/chat/messages/${encodeURIComponent(messageId)}/flag`, { method: 'PUT', body: input }),
   read: (id: string, seq?: number) => api<{ ok: boolean; seq: number | null }>(`/chat/conversations/${encodeURIComponent(id)}/read`, { body: seq ? { seq } : {} }),
   typing: (id: string) => api(`/chat/conversations/${encodeURIComponent(id)}/typing`, { method: 'POST', body: {} }),
   /* Gäste einladen */
@@ -226,7 +242,8 @@ export function upsertMessage(qc: QueryClient, m: ChatMessage | null | undefined
       if (idx === -1) return p;
       found = true;
       const items = list.slice();
-      items[idx] = m;
+      // Echtzeit-Ereignisse kennen meine Markierung nicht → bisherigen Stand behalten
+      items[idx] = m.flagged === undefined && list[idx]?.flagged !== undefined ? { ...m, flagged: list[idx]!.flagged } : m;
       return { ...p, items };
     });
     if (found) return { ...data, pages };
@@ -234,6 +251,18 @@ export function upsertMessage(qc: QueryClient, m: ChatMessage | null | undefined
     const items = [...(newest?.items ?? []), m].sort((a, b) => a.seq - b.seq);
     return { ...data, pages: [{ ...newest, items }, ...pages.slice(1)] };
   });
+}
+
+/** Markierung „wichtig“ einer Nachricht im Cache setzen */
+export function setMessageFlag(qc: QueryClient, conversationId: string, messageId: string, flagged: boolean) {
+  qc.setQueryData<MessagesData>(chatKeys.messages(conversationId), (data) =>
+    data?.pages
+      ? { ...data, pages: data.pages.map((p) => (p?.items?.some((x) => x?.id === messageId) ? { ...p, items: p.items.map((x) => (x?.id === messageId ? { ...x, flagged } : x)) } : p)) }
+      : data,
+  );
+  patchConversations(qc, (l) =>
+    l.map((c) => (c.id === conversationId ? { ...c, flaggedCount: Math.max(0, (c.flaggedCount ?? 0) + (flagged ? 1 : -1)) } : c)),
+  );
 }
 
 export function patchConversations(qc: QueryClient, fn: (list: ChatConversation[]) => ChatConversation[]) {
@@ -270,8 +299,8 @@ export function applyRead(qc: QueryClient, conversationId: string, userId: strin
     l.map((c) => {
       if (c.id !== conversationId) return c;
       const members = c.members.map((m) => (m.userId === userId && m.lastReadSeq < seq ? { ...m, lastReadSeq: seq } : m));
-      const unread = userId === me && (!c.lastMessage || seq >= c.lastMessage.seq) ? 0 : c.unread;
-      return { ...c, members, unread };
+      const readAll = userId === me && (!c.lastMessage || seq >= c.lastMessage.seq);
+      return { ...c, members, unread: readAll ? 0 : c.unread, markedUnread: readAll ? false : c.markedUnread };
     }),
   );
 }

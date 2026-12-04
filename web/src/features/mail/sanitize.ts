@@ -113,7 +113,31 @@ export interface MailDocOptions {
   cidMap?: Map<string, string>;
   /** Hintergrund weiß erzwingen (Lesbarkeit im Dunkelmodus) */
   extraCss?: string;
+  /** Dunkel darstellen (Lesebereich im Dunkelmodus) – siehe DARK_MAIL_CSS */
+  dark?: boolean;
 }
+
+/** Fläche des dunkel dargestellten Nachrichteninhalts (= --k-surface im Dunkelmodus) */
+export const MAIL_DARK_BG = '#14171e';
+
+/**
+ * Dunkle Darstellung beliebiger Mail-HTML: Inhalt invertieren und den Farbton zurückdrehen –
+ * so bleiben Farben erkennbar (Blau bleibt Blau), Hell wird Dunkel und umgekehrt. Bilder,
+ * Videos, Hintergrundbilder und Emoji werden zurück-invertiert, damit sie echt aussehen.
+ * #e5e8ef ergibt nach dem Filter ≈ MAIL_DARK_BG. Eigene Hintergründe der Mail (bgcolor,
+ * Stile) haben Vorrang – deshalb :where() ohne Spezifität und :not([bgcolor]).
+ */
+const DARK_MAIL_CSS = `
+    html.tellr-dark { background: ${MAIL_DARK_BG}; }
+    :where(html.tellr-dark body:not([bgcolor])) { background-color: #e5e8ef; }
+    html.tellr-dark body { filter: invert(1) hue-rotate(180deg); }
+    html.tellr-dark body :is(img, video, picture, canvas, svg, iframe, .tellr-emoji, [background], [style*="url(" i]) {
+      filter: invert(1) hue-rotate(180deg);
+    }
+    html.tellr-dark body :is([background], [style*="url(" i]) :is(img, video, picture, canvas, svg, iframe, .tellr-emoji, [background], [style*="url(" i]) {
+      filter: none;
+    }
+`;
 
 function normalizeCid(v: string): string {
   try {
@@ -174,9 +198,11 @@ export function buildMailSrcDoc(html: string, opts: MailDocOptions): string {
     a { color: #0969da; }
     ${EMOJI_FONT_FACES}
     .tellr-emoji { font-family: ${EMOJI_FONT_STACK} !important; }
+    ${opts.dark ? DARK_MAIL_CSS : ''}
     ${opts.extraCss ?? ''}
   `;
   head.prepend(style);
+  if (opts.dark) doc.documentElement.classList.add('tellr-dark');
   return `<!doctype html>${doc.documentElement.outerHTML}`;
 }
 

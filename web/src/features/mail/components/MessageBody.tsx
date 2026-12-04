@@ -2,9 +2,11 @@ import { useMemo, useState } from 'react';
 import { ImageOff } from 'lucide-react';
 import type { MessageDetail, UserSettings } from '@tellr/shared';
 import { useSettings, useUpdateSettings } from '@/lib/queries';
+import { useIsDarkTheme } from '@/lib/theme';
+import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui';
 import { attachmentUrl, type MessageRef } from '../api';
-import { buildMailSrcDoc, hasRemoteContent, linkifyText } from '../sanitize';
+import { MAIL_DARK_BG, buildMailSrcDoc, hasRemoteContent, linkifyText } from '../sanitize';
 import { MailFrame } from './MailFrame';
 
 export function isTrustedSender(address: string | undefined, trusted: string[]): boolean {
@@ -44,15 +46,26 @@ export function mayLoadRemote(
 }
 
 /** Baut das srcdoc für eine Nachricht (wird auch für den Druck genutzt) */
-export function messageSrcDoc(message: MessageDetail, ref: MessageRef, allowRemote: boolean): string {
+export function messageSrcDoc(message: MessageDetail, ref: MessageRef, allowRemote: boolean, dark = false): string {
   const cidMap = new Map<string, string>();
   for (const a of message.attachments) if (a.contentId) cidMap.set(a.contentId.toLowerCase(), attachmentUrl(ref, a.id, true));
   const html = message.html ?? `<div style="white-space:pre-wrap;font-family:inherit">${linkifyText(message.text ?? '')}</div>`;
-  return buildMailSrcDoc(html, { allowRemote, cidMap });
+  return buildMailSrcDoc(html, { allowRemote, cidMap, dark });
+}
+
+/**
+ * Nachrichteninhalt dunkel darstellen? Einstellung „Nachrichteninhalt“ (Vorgabe: wie Tellr),
+ * `override` = für diese Nachricht von Hand umgeschaltet.
+ */
+export function useMailContentDark(override?: 'light' | 'dark' | null): boolean {
+  const { settings } = useSettings();
+  const appDark = useIsDarkTheme();
+  const mode = override ?? settings.mailContentTheme ?? 'auto';
+  return mode === 'auto' ? appDark : mode === 'dark';
 }
 
 /** Nachrichteninhalt mit Schutz vor externen Inhalten (Tracking-Pixel) */
-export function MessageBody({ message, msgRef }: { message: MessageDetail; msgRef: MessageRef }) {
+export function MessageBody({ message, msgRef, dark = false }: { message: MessageDetail; msgRef: MessageRef; dark?: boolean }) {
   const { settings } = useSettings();
   const update = useUpdateSettings();
   const [loadOnce, setLoadOnce] = useState(false);
@@ -61,7 +74,7 @@ export function MessageBody({ message, msgRef }: { message: MessageDetail; msgRe
   const remote = !!message.html && hasRemoteContent(message.html);
   const allowRemote = mayLoadRemote(message, settings, loadOnce);
 
-  const srcDoc = useMemo(() => messageSrcDoc(message, msgRef, allowRemote), [message, msgRef, allowRemote]);
+  const srcDoc = useMemo(() => messageSrcDoc(message, msgRef, allowRemote, dark), [message, msgRef, allowRemote, dark]);
 
   return (
     <div>
@@ -92,8 +105,8 @@ export function MessageBody({ message, msgRef }: { message: MessageDetail; msgRe
           )}
         </div>
       )}
-      <div className="overflow-hidden rounded-lg border border-border bg-white">
-        <MailFrame srcDoc={srcDoc} minHeight={80} />
+      <div className={cn('overflow-hidden rounded-lg border border-border', !dark && 'bg-white')} style={dark ? { background: MAIL_DARK_BG } : undefined}>
+        <MailFrame srcDoc={srcDoc} minHeight={80} dark={dark} />
       </div>
     </div>
   );

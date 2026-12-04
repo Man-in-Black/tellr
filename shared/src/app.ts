@@ -123,6 +123,12 @@ export interface UserSettings {
   undoSendSeconds: number;
   readingPane: 'right' | 'bottom' | 'off';
   /**
+   * Hintergrund des Nachrichteninhalts im Lesebereich:
+   * - auto: folgt dem Hell-/Dunkelmodus von Tellr
+   * - light / dark: immer hell bzw. dunkel (je Nachricht trotzdem von Hand umschaltbar)
+   */
+  mailContentTheme: 'auto' | 'light' | 'dark';
+  /**
    * Wann gilt eine Nachricht als gelesen?
    * - delay: beim Anzeigen, nach `markReadDelaySec` Sekunden
    * - leave: erst beim Wechsel zu einer anderen Nachricht bzw. beim Schließen
@@ -166,6 +172,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   trustedSenders: [],
   undoSendSeconds: 10,
   readingPane: 'right',
+  mailContentTheme: 'auto',
   markReadMode: 'delay',
   markReadDelaySec: 1,
   density: 'comfortable',

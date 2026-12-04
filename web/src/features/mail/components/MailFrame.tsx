@@ -3,6 +3,7 @@ import { cn } from '@/lib/utils';
 import { canCompose, openCompose } from '../compose-api';
 import { mailtoFromClick } from '../mailto';
 import { forwardFrameTouches } from '@/lib/gestures';
+import { MAIL_DARK_BG } from '../sanitize';
 
 /**
  * Isolierte Darstellung von Mail-HTML: sandboxed iframe OHNE Skripte
@@ -15,12 +16,15 @@ export function MailFrame({
   minHeight = 60,
   maxHeight,
   title = 'Nachrichteninhalt',
+  dark = false,
 }: {
   srcDoc: string;
   className?: string;
   minHeight?: number;
   maxHeight?: number;
   title?: string;
+  /** srcDoc ist dunkel gebaut (buildMailSrcDoc mit dark) – Rahmenfläche passend, kein weißes Aufblitzen */
+  dark?: boolean;
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(minHeight);
@@ -110,8 +114,10 @@ export function MailFrame({
       onLoad={(e) => setLoadedDoc(e.currentTarget.contentDocument)}
       sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
       referrerPolicy="no-referrer"
-      className={cn('block w-full border-0 bg-white', className)}
-      style={{ height, overflow: maxHeight ? 'auto' : 'hidden' }}
+      className={cn('block w-full border-0', !dark && 'bg-white', className)}
+      // color-scheme fest hell: Mails mit eigenem @media (prefers-color-scheme: dark) erscheinen
+      // sonst je nach Tellr-Modus schon dunkel – und würden von der Dunkeldarstellung zurückgedreht
+      style={{ height, overflow: maxHeight ? 'auto' : 'hidden', colorScheme: 'light', ...(dark ? { background: MAIL_DARK_BG } : {}) }}
     />
   );
 }

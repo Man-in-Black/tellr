@@ -2,7 +2,8 @@
  * Leseansicht einer Unterhaltung: alle Nachrichten des Threads chronologisch
  * untereinander – aus der Liste und ordnerübergreifend nachgeladen (eigene
  * Antworten aus „Gesendet“, Archiviertes, Gelöschtes). Ungelesene und die
- * neueste Nachricht sind aufgeklappt, ältere und gelöschte zugeklappt.
+ * neueste Nachricht sind aufgeklappt, ältere und gelöschte zugeklappt. Die Ansicht
+ * springt direkt zur neuesten (bzw. in der Liste angeklickten) Nachricht.
  *
  * Aktionen der Kopfleiste betreffen nur die Nachrichten des aktuellen Ordners.
  */
@@ -101,15 +102,35 @@ export function ConversationView({
       return next;
     });
 
-  // Beim Öffnen – und noch einmal, wenn der Thread nachgeladen ist (ältere Karten
-  // kommen oben dazu) – zur angeklickten bzw. ersten aufgeklappten Nachricht scrollen
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const threadLoaded = thread.isFetched;
-  useEffect(() => {
-    scrollRef.current?.scrollIntoView({ block: 'start' });
-  }, [threadLoaded, focusKey]);
+  // Direkt zur aktuellen (neuesten) bzw. in der Liste angeklickten Nachricht springen.
+  // Darüber wächst die Seite noch eine Weile: der Thread lädt ältere Karten nach,
+  // aufgeklappte ungelesene Nachrichten laden ihren Inhalt und ihre Bilder. Solange
+  // der Nutzer nicht selbst scrollt, klickt oder tippt, bleibt das Ziel deshalb oben stehen.
   const chronoKeys = chronological.map((m) => refKey(toRef(m)));
-  const scrollKey = focusKey && chronoKeys.includes(focusKey) ? focusKey : chronoKeys.find((k) => expanded.has(k));
+  const scrollKey = focusKey && chronoKeys.includes(focusKey) ? focusKey : latestKey;
+  const scrollBoxRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const isThread = messages.length > 1;
+  useEffect(() => {
+    const box = scrollBoxRef.current;
+    if (!isThread || !box) return;
+    const pin = () => {
+      const target = scrollRef.current;
+      if (!target) return;
+      // scroll-mt-2 (8 px) Luft nach oben; nur den Lesebereich scrollen, nie die Seite
+      box.scrollTop += target.getBoundingClientRect().top - box.getBoundingClientRect().top - 8;
+    };
+    pin();
+    const ro = new ResizeObserver(pin);
+    Array.from(box.children).forEach((c) => ro.observe(c));
+    const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+    const release = () => {
+      ro.disconnect();
+      events.forEach((e) => box.removeEventListener(e, release));
+    };
+    events.forEach((e) => box.addEventListener(e, release, { passive: true }));
+    return release;
+  }, [scrollKey, isThread]);
 
   const refs = conversationRefs(conv);
   const isJunk = folderRole === 'junk';
@@ -208,7 +229,7 @@ export function ConversationView({
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+      <div ref={scrollBoxRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         <div className="mb-3 px-1">
           <h1 className="text-xl font-semibold leading-snug">{stripSubjectPrefix(subject) || '(ohne Betreff)'}</h1>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">

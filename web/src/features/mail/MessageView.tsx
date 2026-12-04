@@ -23,6 +23,7 @@ import {
   Mail,
   MailOpen,
   MapPin,
+  Moon,
   MoreHorizontal,
   PenLine,
   Printer,
@@ -31,6 +32,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShieldX,
+  Sun,
   Trash2,
   User,
 } from 'lucide-react';
@@ -44,7 +46,7 @@ import { openCompose } from './compose-api';
 import { fetchMessage, mailKeys, moveMessages, rawUrl, refKey, respondToInvite, syncListSmime, toRef, wasRemoved, type MessageRef } from './api';
 import { useMailActions } from './actions';
 import { AttachmentList } from './components/Attachments';
-import { MessageBody, isEncryptedMessage, mayLoadRemote, messageSrcDoc } from './components/MessageBody';
+import { MessageBody, isEncryptedMessage, mayLoadRemote, messageSrcDoc, useMailContentDark } from './components/MessageBody';
 import { hasRemoteContent } from './sanitize';
 import { safeDecodeURIComponent } from './mailto';
 import { MoveDialog } from './components/MoveDialog';
@@ -85,6 +87,9 @@ export function MessageView({
   const messageBanners = useExtensions('messageBanners');
   const [showDetails, setShowDetails] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
+  // Nachrichteninhalt hell/dunkel: folgt der Einstellung, je Nachricht von Hand umschaltbar
+  const [contentTheme, setContentTheme] = useState<'light' | 'dark' | null>(null);
+  const contentDark = useMailContentDark(contentTheme);
   // Mobil: Antworten & Co. als große Leiste am unteren Rand (eingebettet übernimmt das die Unterhaltung)
   const mobile = useIsMobile();
   const replyBar = mobile && !embedded;
@@ -261,6 +266,13 @@ export function MessageView({
           </Fragment>
         ))}
         </div>
+        <IconButton
+          label={contentDark ? 'Inhalt hell anzeigen' : 'Inhalt dunkel anzeigen'}
+          size="icon-sm"
+          onClick={() => setContentTheme(contentDark ? 'light' : 'dark')}
+        >
+          {contentDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+        </IconButton>
         {onOpenWindow && (
           <IconButton label="In neuem Fenster öffnen" size="icon-sm" onClick={onOpenWindow}>
             <ExternalLink className="h-4 w-4" />
@@ -388,7 +400,7 @@ export function MessageView({
         </div>
 
         <div className="mt-4">
-          <MessageBody message={msg} msgRef={ref} />
+          <MessageBody message={msg} msgRef={ref} dark={contentDark} />
         </div>
 
         <AttachmentList attachments={msg.attachments} msgRef={ref} />

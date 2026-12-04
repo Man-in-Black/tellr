@@ -221,6 +221,20 @@ export function GeneralSection() {
             <option value="off">Aus (Vollbild)</option>
           </Select>
         </SettingRow>
+        <SettingRow
+          label="Nachrichteninhalt"
+          hint="Hintergrund der gelesenen Mails. Über das Sonne-/Mond-Symbol einer Nachricht lässt er sich jederzeit für diese Nachricht umschalten."
+        >
+          <Tabs
+            value={settings.mailContentTheme ?? 'auto'}
+            onChange={(v) => set({ mailContentTheme: v })}
+            tabs={[
+              { value: 'auto', label: 'Wie Tellr' },
+              { value: 'light', label: 'Hell' },
+              { value: 'dark', label: 'Dunkel' },
+            ]}
+          />
+        </SettingRow>
         <SettingRow label="Als gelesen markieren" hint={MARK_READ_HINTS[readMode]}>
           <div className="space-y-2">
             <Select

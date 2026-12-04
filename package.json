@@ -8,7 +8,7 @@
       "url": "https://github.com/Man-in-Black"
     }
   ],
-  "version": "1.5.4",
+  "version": "1.5.5",
   "description": "Tellr – modularer, selbst gehosteter Webmail-, Kalender-, Kontakte- und Aufgaben-Client",
   "workspaces": ["shared", "server", "web"],
   "scripts": {

@@ -130,6 +130,7 @@ export function cleanDisplayName(raw: string): string {
 export const MEET_TOPIC_WHITEBOARD = 'tellr.whiteboard';
 export const MEET_TOPIC_CHAT = 'tellr.chat';
 export const MEET_TOPIC_FRAMING = 'tellr.framing';
+export const MEET_TOPIC_HAND = 'tellr.hand';
 
 /** Einstellungen der LiveKit-Anbindung im Admin-Bereich */
 export interface MeetAdminConfig {

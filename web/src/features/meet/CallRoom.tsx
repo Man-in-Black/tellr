@@ -1,16 +1,22 @@
 /**
  * Anruf-Fenster (LiveKit): Videokacheln bzw. Bildschirmfreigabe im Fokus, Whiteboard,
- * Steuerleiste (Mikrofon, Kamera, Geräte, Bildschirm, Whiteboard, Auflegen).
+ * Steuerleiste (Mikrofon, Kamera, Geräte, Bildschirm, Whiteboard, Hand heben, Chat, Auflegen).
+ * Ansichten: automatisch, Galerie, Sprecher, Fokus (ohne Leiste); einzelne Kacheln lassen sich anheften.
+ * Chat: in Unterhaltungen der Chat der Unterhaltung, sonst (Meetings, mit Gästen) der Chat im Anruf –
+ * neue Nachrichten melden sich mit Hinweis und Zähler am Chat-Knopf, solange der Chat nicht offen ist.
  * Lässt sich verkleinern – der Anruf läuft dann in einer kleinen Karte weiter (anfangs unten rechts,
  * per Ziehen verschiebbar), während man Tellr normal benutzt.
  */
 import {
+  createContext,
   lazy,
   Suspense,
+  useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentProps,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -38,25 +44,57 @@ import {
   useConnectionState,
   useEnsureTrackRef,
   useIsEncrypted,
+  useLayoutContext,
   useLocalParticipant,
   useParticipants,
+  usePinnedTracks,
   useRoomContext,
   useTracks,
+  type TrackReferenceOrPlaceholder,
 } from '@livekit/components-react';
 import { ConnectionState, DisconnectReason, MediaDeviceFailure, Room, RoomEvent, Track, VideoPresets } from 'livekit-client';
 import '@livekit/components-styles';
+import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Maximize2, MessageSquare, Mic, MicOff, Minimize2, MonitorUp, MonitorX, PenLine, PhoneOff, UserPlus, Users, Video, VideoOff } from 'lucide-react';
+import type { ChatConversation } from '@tellr/shared';
+import {
+  Check,
+  Focus,
+  Hand,
+  LayoutGrid,
+  Maximize2,
+  MessageSquare,
+  Mic,
+  MicOff,
+  Minimize2,
+  MonitorUp,
+  MonitorX,
+  PenLine,
+  PhoneOff,
+  Sparkles,
+  UserPlus,
+  UserRound,
+  Users,
+  Video,
+  VideoOff,
+} from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useServerEvent } from '@/lib/events';
+import { playBeep, showSystemNotification } from '@/features/notifications/push';
+import { activeChat, chatKeys, isExternal, isMessage, useChatSettings, useMe, useUserMap } from '@/features/chat/api';
+import { bodyOf, previewOf } from '@/features/chat/format';
+import { ConversationView } from '@/features/chat/ConversationView';
 import { callState, endCallForAll, leaveCall, type ActiveCall } from './store';
 import { BackgroundMenu } from './BackgroundMenu';
 import { effectsActive, ensureEffect } from './effects';
 import { WhiteboardSync } from './whiteboard-sync';
 import { ChatSync } from './chat-sync';
+import { HandSync, type RaisedHand } from './hand-sync';
+import { useZoomPan, ZoomableContext, ZoomLayer } from './zoom';
 import { FramingContext, FramingSync, useFraming } from './framing';
 import { CallChatPanel } from './CallChat';
 import { lobbyWaiting, PeoplePanel, useMeetCallState } from './People';
-import { GUEST_PREFIX, ParticipantLabel } from './names';
+import { GUEST_PREFIX, ParticipantLabel, plainName } from './names';
 
 const Whiteboard = lazy(() => import('./Whiteboard'));
 
@@ -197,6 +235,51 @@ function startMiniDrag(e: ReactPointerEvent<HTMLElement>, onDone: (pos: MiniPos)
   window.addEventListener('pointercancel', end);
 }
 
+/* ───────────── Ansicht (bleibt über Anrufe hinweg erhalten) ───────────── */
+
+/**
+ * auto: Bildschirmfreigabe groß, sonst Galerie · gallery: alle gleich groß (auch Freigaben) ·
+ * speaker: wer spricht, groß, die anderen in der Leiste · focus: wie speaker bzw. Freigabe, aber ohne Leiste
+ */
+type ViewMode = 'auto' | 'gallery' | 'speaker' | 'focus';
+interface ViewPrefs {
+  mode: ViewMode;
+  /** Eigenes Kamerabild ausblenden (nur solange andere dabei sind) */
+  hideSelf: boolean;
+}
+const VIEW_KEY = 'tellr.meet.view';
+const VIEW_MODES: { id: ViewMode; label: string; hint: string; icon: ReactNode }[] = [
+  { id: 'auto', label: 'Automatisch', hint: 'Bildschirmfreigabe groß, sonst alle gleich groß', icon: <Sparkles className="h-4 w-4" /> },
+  { id: 'gallery', label: 'Galerie', hint: 'Alle Kacheln gleich groß, auch Freigaben', icon: <LayoutGrid className="h-4 w-4" /> },
+  { id: 'speaker', label: 'Sprecher', hint: 'Wer spricht, groß – die anderen in der Leiste', icon: <UserRound className="h-4 w-4" /> },
+  { id: 'focus', label: 'Fokus', hint: 'Nur Freigabe bzw. wer spricht, ohne Leiste', icon: <Focus className="h-4 w-4" /> },
+];
+
+function loadView(): ViewPrefs {
+  try {
+    const v = JSON.parse(localStorage.getItem(VIEW_KEY) ?? 'null') as Partial<ViewPrefs> | null;
+    if (v && VIEW_MODES.some((m) => m.id === v.mode)) return { mode: v.mode!, hideSelf: v.hideSelf === true };
+  } catch {
+    /* ungültig oder nicht verfügbar */
+  }
+  return { mode: 'auto', hideSelf: false };
+}
+
+function saveView(v: ViewPrefs) {
+  try {
+    localStorage.setItem(VIEW_KEY, JSON.stringify(v));
+  } catch {
+    /* egal */
+  }
+}
+
+/** Dieselbe Kachel (Person und Quelle)? */
+const sameTile = (a: TrackReferenceOrPlaceholder, b: TrackReferenceOrPlaceholder) =>
+  a.participant.identity === b.participant.identity && a.source === b.source;
+
+/** Erhobene Hände für die Kacheln (Reihenfolge = Platz in der Meldeliste) */
+const HandsContext = createContext<RaisedHand[]>([]);
+
 export default function CallRoom({ call, title }: { call: ActiveCall; title: string }) {
   // Eigener Room je Beitritt: Optionen für Videoqualität und sparsame Übertragung
   const room = useMemo(
@@ -278,10 +361,12 @@ export default function CallRoom({ call, title }: { call: ActiveCall; title: str
       }}
       className={cn(
         // „!“: das LiveKit-Stylesheet setzt .lk-room-container auf position: relative, 100 % Breite/Höhe
-        'tellr-call fixed! z-[70] flex flex-col overflow-hidden text-white shadow-2xl',
+        'tellr-call fixed! flex flex-col overflow-hidden text-white shadow-2xl',
+        // Klein schwebt die Karte über allem; im Vollbild unter Dialogen (z-50), die aus dem Anruf heraus aufgehen
+        // (Chat: Details, Aufgabe, Vorschau …), aber über Mail-Fenster und Seitenleiste (z-40)
         call.minimized
-          ? 'h-[210px]! w-[min(360px,calc(100vw-2rem))]! touch-none rounded-2xl ring-1 ring-white/10'
-          : 'inset-0',
+          ? 'z-[70] h-[210px]! w-[min(360px,calc(100vw-2rem))]! touch-none rounded-2xl ring-1 ring-white/10'
+          : 'inset-0 z-[45]',
       )}
       style={{ background: '#0f1115', ...(mini && { right: mini.right, bottom: mini.bottom }) }}
     >
@@ -309,11 +394,21 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
   const state = useConnectionState();
   const participants = useParticipants();
   const { localParticipant } = useLocalParticipant();
+  const qc = useQueryClient();
+  const layout = useLayoutContext();
+  const pinnedTracks = usePinnedTracks(layout);
   const allowScreen = call.allowScreenShare;
   const allowWhiteboard = call.allowWhiteboard;
   const meetState = useMeetCallState(call);
   const [wbActivity, setWbActivity] = useState(false);
+  const [view, setViewState] = useState(loadView);
   const elapsed = useElapsed(call.joinedAt);
+
+  const setView = (patch: Partial<ViewPrefs>) => {
+    const next = { ...view, ...patch };
+    setViewState(next);
+    saveView(next);
+  };
 
   const tracks = useTracks(
     [
@@ -325,6 +420,19 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
   const screens = tracks.filter((t) => isTrackReference(t) && t.source === Track.Source.ScreenShare);
   const cameras = tracks.filter((t) => t.source === Track.Source.Camera);
 
+  // Wer zuletzt gesprochen hat (für die Sprecher-Ansicht; bleibt stehen, bis jemand anderes spricht)
+  const [speaker, setSpeaker] = useState<string | null>(null);
+  useEffect(() => {
+    const onSpeakers = (speakers: { identity: string; isLocal: boolean }[]) => {
+      const s = speakers.find((p) => !p.isLocal);
+      if (s) setSpeaker(s.identity);
+    };
+    room.on(RoomEvent.ActiveSpeakersChanged, onSpeakers);
+    return () => {
+      room.off(RoomEvent.ActiveSpeakersChanged, onSpeakers);
+    };
+  }, [room]);
+
   // Whiteboard-Abgleich läuft, solange man im Anruf ist (auch bei geschlossenem Whiteboard)
   const sync = useMemo(() => new WhiteboardSync(room), [room]);
   useEffect(() => () => sync.dispose(), [sync]);
@@ -332,30 +440,64 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
     if (state === ConnectionState.Connected) sync.requestState();
   }, [state, sync]);
 
+  // Hand heben (Datenkanal, siehe hand-sync.ts)
+  const hands = useMemo(() => new HandSync(room), [room]);
+  useEffect(() => () => hands.dispose(), [hands]);
+  useEffect(() => {
+    if (state === ConnectionState.Connected) hands.requestState();
+  }, [state, hands]);
+  const raised = useSyncExternalStore(hands.subscribe, hands.raised);
+  const myHand = raised.some((h) => h.identity === localParticipant.identity);
+  const nameOf = (identity: string) => plainName(room.getParticipantByIdentity(identity)?.name, 'Jemand');
+  useEffect(
+    () =>
+      hands.onRaised((identity) => {
+        const name = nameOf(identity);
+        toast(`✋ ${name} hebt die Hand`, { id: `meet-hand-${identity}` });
+        if (!document.hasFocus()) void showSystemNotification(`✋ ${name} hebt die Hand`, { body: title, tag: 'meet-hand' }, location.pathname);
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [hands, title],
+  );
+  // Hand gesenkt bzw. Person gegangen: Hinweis schließen
+  useEffect(() => {
+    const up = new Set(raised.map((h) => h.identity));
+    for (const p of participants) if (!up.has(p.identity)) toast.dismiss(`meet-hand-${p.identity}`);
+  }, [raised, participants]);
+
   // Chat im Anruf: in Meetings ohne Team-Unterhaltung, für Gäste und sobald Gäste dabei sind
-  // (sonst schreibt man im Team-Chat der Unterhaltung)
+  // (sonst schreibt man im Chat der Unterhaltung, der dann im Anruf daneben aufgeht)
   const chat = useMemo(() => new ChatSync(room), [room]);
   useEffect(() => () => chat.dispose(), [chat]);
   useEffect(() => {
     if (state === ConnectionState.Connected) chat.requestHistory();
   }, [state, chat]);
-  const chatAvailable = !call.conversationId || call.guest || participants.some((p) => p.identity.startsWith(GUEST_PREFIX));
+  const inCallChat = !call.conversationId || call.guest || participants.some((p) => p.identity.startsWith(GUEST_PREFIX));
+  // Chat der Unterhaltung: nur für Mitglieder (Dazugeholte kennen die Unterhaltung nicht)
+  const teamConversation =
+    !inCallChat && call.conversationId && !isExternal(call.conversationId)
+      ? qc.getQueryData<ChatConversation[]>(chatKeys.conversations)?.find((c) => c.id === call.conversationId)
+      : undefined;
+  const chatAvailable = inCallChat || !!teamConversation;
+  const chatOpen = call.chat && chatAvailable && !(call.people && call.canInvite);
+
   const [unread, setUnread] = useState(0);
   useEffect(() => {
-    if (call.chat) setUnread(0);
-  }, [call.chat]);
+    if (call.chat && !call.minimized) setUnread(0);
+  }, [call.chat, call.minimized]);
+  const openChat = () => callState.patch({ chat: true, people: false, minimized: false });
   useEffect(
     () =>
       chat.onIncoming((m) => {
         const c = callState.get();
-        if (c?.chat && !c.minimized) return;
-        setUnread((n) => n + 1);
-        toast(m.name, {
-          id: 'meet-chat',
-          description: m.text.length > 140 ? `${m.text.slice(0, 140)} …` : m.text,
-          action: { label: 'Antworten', onClick: () => callState.patch({ chat: true, people: false, minimized: false }) },
-        });
+        if (c?.chat && !c.minimized && document.hasFocus()) return;
+        if (!c?.chat || c.minimized) setUnread((n) => n + 1);
+        const text = m.text.length > 140 ? `${m.text.slice(0, 140)} …` : m.text;
+        const name = plainName(m.name, 'Unbekannt');
+        toast(name, { id: 'meet-chat', description: text, action: { label: 'Antworten', onClick: openChat } });
+        if (!document.hasFocus()) void showSystemNotification(name, { body: text, tag: 'meet-chat' }, location.pathname, openChat);
       }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [chat],
   );
   useEffect(
@@ -399,13 +541,20 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
   const connecting = state === ConnectionState.Connecting || state === ConnectionState.Reconnecting;
   const waiting = state === ConnectionState.Connected && others === 0;
 
+  const teamChatWatch = teamConversation && (
+    <TeamChatWatch conversationId={teamConversation.id} onUnread={() => setUnread((n) => n + 1)} onOpen={openChat} />
+  );
+
   /* ───────────── Klein (verschiebbar, anfangs unten rechts) ───────────── */
   if (call.minimized) {
     const remote = screens[0] ?? cameras.find((t) => t.participant.identity !== localParticipant.identity) ?? cameras[0];
     return (
       <div className="relative flex h-full flex-col" onPointerDown={(e) => startMiniDrag(e, onMiniMove)}>
+        {teamChatWatch}
         <div className="relative min-h-0 flex-1">
-          {remote ? <Tile trackRef={remote} className="h-full w-full" /> : <div className="h-full w-full" />}
+          <HandsContext.Provider value={raised}>
+            {remote ? <Tile trackRef={remote} className="h-full w-full" /> : <div className="h-full w-full" />}
+          </HandsContext.Provider>
           <button
             type="button"
             onClick={() => callState.patch({ minimized: false })}
@@ -413,6 +562,7 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
             title="Anruf vergrößern – zum Verschieben ziehen"
             aria-label="Anruf vergrößern"
           />
+          {raised.length > 0 && <HandsChip raised={raised} nameOf={nameOf} className="absolute right-2 top-2 z-20" />}
         </div>
         <div className="flex items-center gap-1.5 bg-black/60 px-2 py-1.5">
           <span className="min-w-0 flex-1 cursor-grab truncate text-xs" title="Zum Verschieben ziehen">
@@ -420,6 +570,11 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
             <span className="text-white/60"> · {waiting ? 'Klingelt …' : elapsed}</span>
           </span>
           {canCapture() && <MicToggle small />}
+          {chatAvailable && unread > 0 && (
+            <RoundButton small label={`Chat – ${unread} neu`} badge={unread} onClick={openChat}>
+              <MessageSquare className="h-4 w-4" />
+            </RoundButton>
+          )}
           <RoundButton small label="Vergrößern" onClick={() => callState.patch({ minimized: false })}>
             <Maximize2 className="h-4 w-4" />
           </RoundButton>
@@ -432,9 +587,16 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
   }
 
   /* ───────────── Vollbild ───────────── */
-  const strip = [...screens.slice(call.whiteboard ? 0 : 1), ...cameras];
+  // Eigenes Bild ausblenden geht nur, solange noch jemand anderes zu sehen ist
+  const visibleCameras = view.hideSelf && others > 0 ? cameras.filter((t) => !t.participant.isLocal) : cameras;
+  const all = [...screens, ...visibleCameras];
+  const pinned = pinnedTracks[0] ? [...screens, ...cameras].find((t) => sameTile(t, pinnedTracks[0]!)) : undefined;
+  const speakerTile =
+    cameras.find((t) => !t.participant.isLocal && t.participant.identity === speaker) ?? cameras.find((t) => !t.participant.isLocal) ?? cameras[0];
+
   let stage: ReactNode;
   if (call.whiteboard) {
+    const strip = [...screens, ...visibleCameras];
     stage = (
       // Kacheln erst ab xl daneben: Excalidraws Werkzeugleiste braucht in der Desktop-Ansicht rund 1000 px
       <div className="flex h-full min-h-0 flex-col gap-2 xl:flex-row">
@@ -443,21 +605,8 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
             <Whiteboard sync={sync} conversationId={call.guest ? null : call.conversationId} myName={localParticipant.name || 'Jemand'} />
           </Suspense>
         </div>
-        <div className="h-28 shrink-0 xl:h-auto xl:w-56">
-          <CarouselLayout tracks={strip} className="lk-carousel h-full">
-            <Tile />
-          </CarouselLayout>
-        </div>
-      </div>
-    );
-  } else if (screens.length) {
-    stage = (
-      <div className="flex h-full min-h-0 flex-col gap-2 md:flex-row">
-        <div className="min-h-0 min-w-0 flex-1">
-          <Tile trackRef={screens[0]} className="h-full w-full" />
-        </div>
-        {strip.length > 0 && (
-          <div className="h-28 shrink-0 md:h-auto md:w-56">
+        {view.mode !== 'focus' && strip.length > 0 && (
+          <div className="h-28 shrink-0 xl:h-auto xl:w-56">
             <CarouselLayout tracks={strip} className="lk-carousel h-full">
               <Tile />
             </CarouselLayout>
@@ -466,15 +615,43 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
       </div>
     );
   } else {
-    stage = (
-      <GridLayout tracks={cameras} className="h-full">
-        <Tile />
-      </GridLayout>
+    // Groß: angeheftete Kachel, sonst je nach Ansicht Freigabe bzw. wer spricht; Galerie ohne großes Bild
+    const main =
+      pinned ??
+      (view.mode === 'auto'
+        ? screens[0]
+        : view.mode === 'speaker'
+          ? speakerTile
+          : view.mode === 'focus'
+            ? (screens[0] ?? speakerTile)
+            : undefined);
+    stage = main ? (
+      <div className="flex h-full min-h-0 flex-col gap-2 md:flex-row">
+        <div className="min-h-0 min-w-0 flex-1">
+          <ZoomableContext.Provider value>
+            <Tile trackRef={main} className="h-full w-full" />
+          </ZoomableContext.Provider>
+        </div>
+        {view.mode !== 'focus' && all.some((t) => !sameTile(t, main)) && (
+          <div className="h-28 shrink-0 md:h-auto md:w-56">
+            <CarouselLayout tracks={all.filter((t) => !sameTile(t, main))} className="lk-carousel h-full">
+              <Tile />
+            </CarouselLayout>
+          </div>
+        )}
+      </div>
+    ) : (
+      <ZoomableContext.Provider value>
+        <GridLayout tracks={all} className="h-full">
+          <Tile />
+        </GridLayout>
+      </ZoomableContext.Provider>
     );
   }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {teamChatWatch}
       {/* Kopf */}
       <header className="flex h-12 shrink-0 items-center gap-3 px-3 sm:px-4">
         <span className="min-w-0 flex-1">
@@ -483,10 +660,19 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
             {connecting ? 'Verbinde …' : waiting ? (call.conversationId ? 'Klingelt … warte auf die anderen' : 'Warte auf die anderen …') : elapsed}
           </span>
         </span>
+        {raised.length > 0 && <HandsChip raised={raised} nameOf={nameOf} />}
         <span className="flex items-center gap-1 text-xs text-white/70" title="Im Anruf">
           <Users className="h-4 w-4" />
           {participants.length}
         </span>
+        <ViewMenu
+          view={view}
+          pinned={!!pinned}
+          onChange={(patch) => {
+            if (patch.mode) layout.pin.dispatch?.({ msg: 'clear_pin' });
+            setView(patch);
+          }}
+        />
         {!call.guest && (
           <RoundButton label="Verkleinern – Tellr weiter benutzen" onClick={() => callState.patch({ minimized: true })}>
             <Minimize2 className="h-4 w-4" />
@@ -494,17 +680,26 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
         )}
       </header>
 
-      {/* Bühne, daneben (bzw. auf kleinen Bildschirmen darüber) der Einladen-Bereich */}
+      {/* Bühne, daneben (bzw. auf kleinen Bildschirmen darüber) Einladen-Bereich bzw. Chat */}
       <div className="relative flex min-h-0 flex-1 gap-2 px-2 sm:px-3">
-        <div className="min-h-0 min-w-0 flex-1">{stage}</div>
+        <div className="min-h-0 min-w-0 flex-1">
+          <HandsContext.Provider value={raised}>{stage}</HandsContext.Provider>
+        </div>
         {call.people && call.canInvite && (
           <div className="absolute inset-0 z-20 px-2 sm:px-3 md:static md:w-80 md:shrink-0 md:px-0">
             <PeoplePanel call={call} state={meetState} />
           </div>
         )}
-        {call.chat && chatAvailable && !(call.people && call.canInvite) && (
-          <div className="absolute inset-0 z-20 px-2 sm:px-3 md:static md:w-80 md:shrink-0 md:px-0">
-            <CallChatPanel chat={chat} />
+        {chatOpen && (
+          <div className={cn('absolute inset-0 z-20 px-2 sm:px-3 md:static md:shrink-0 md:px-0', teamConversation ? 'md:w-96' : 'md:w-80')}>
+            {teamConversation ? (
+              // Chat der Unterhaltung in Tellrs eigenen Farben (hell/dunkel), nicht im dunklen Anruf-Stil
+              <div className="h-full overflow-hidden rounded-xl font-sans text-[14px] text-fg ring-1 ring-white/10">
+                <ConversationView conversation={teamConversation} onClose={() => callState.patch({ chat: false })} />
+              </div>
+            ) : (
+              <CallChatPanel chat={chat} />
+            )}
           </div>
         )}
       </div>
@@ -555,12 +750,20 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
             <PenLine className="h-5 w-5" />
           </RoundButton>
         )}
+        <RoundButton
+          label={myHand ? 'Hand senken' : 'Hand heben'}
+          active={myHand}
+          className={cn(myHand && '!bg-warning !text-black')}
+          onClick={() => hands.setOwn(!myHand)}
+        >
+          <Hand className="h-5 w-5" />
+        </RoundButton>
         {chatAvailable && (
           <RoundButton
-            label={call.chat ? 'Chat schließen' : 'Chat'}
-            active={call.chat}
-            dot={!call.chat && unread > 0}
-            onClick={() => callState.patch({ chat: !call.chat, people: false })}
+            label={chatOpen ? 'Chat schließen' : unread > 0 ? `Chat – ${unread} neu` : 'Chat'}
+            active={chatOpen}
+            badge={chatOpen ? 0 : unread}
+            onClick={() => callState.patch({ chat: !chatOpen, people: false })}
           >
             <MessageSquare className="h-5 w-5" />
           </RoundButton>
@@ -582,6 +785,135 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
   );
 }
 
+/**
+ * Neue Nachrichten im Chat der Unterhaltung, solange man im Anruf ist: Hinweis und Zähler am Chat-Knopf.
+ * Das Anruf-Fenster verdeckt die Unterhaltung (auch wenn sie dahinter offen ist) – deshalb meldet sich der
+ * allgemeine Chat-Dienst dafür nicht (activeChat.call), solange Tellr sichtbar ist; im Hintergrund schickt er
+ * wie gewohnt die Systembenachrichtigung. Nur für angemeldete Mitglieder (nicht auf der Gastseite).
+ */
+function TeamChatWatch({ conversationId, onUnread, onOpen }: { conversationId: string; onUnread: () => void; onOpen: () => void }) {
+  const me = useMe();
+  const users = useUserMap();
+  const { settings } = useChatSettings();
+
+  useEffect(() => {
+    activeChat.call = conversationId;
+    return () => {
+      if (activeChat.call === conversationId) activeChat.call = null;
+    };
+  }, [conversationId]);
+
+  useServerEvent('chat.message', (e) => {
+    const m = e.message;
+    if (e.conversationId !== conversationId || !isMessage(m) || m.kind !== 'text' || m.call || !m.senderId || m.senderId === me) return;
+    const c = callState.get();
+    // Liest man gerade mit: Chat im Anruf offen bzw. (verkleinert) die Unterhaltung selbst
+    const looking = c && (c.minimized ? activeChat.id === conversationId : c.chat) && !document.hidden && document.hasFocus();
+    if (looking) return;
+    if (!c?.chat || c.minimized) onUnread();
+    if (document.hidden || !settings.notify) return;
+    const from = users.get(m.senderId);
+    const sender = from ? (from.guest ? `Gast: ${from.name}` : from.name) : (m.senderName ?? 'Neue Nachricht');
+    const body = previewOf(bodyOf(m), m.attachments.length) || 'Neue Nachricht';
+    toast(sender, { id: 'meet-chat', description: body, action: { label: 'Antworten', onClick: onOpen } });
+    if (!document.hasFocus()) void showSystemNotification(sender, { body, tag: `chat-${conversationId}` }, location.pathname, onOpen);
+    if (settings.sound) playBeep();
+  });
+
+  return null;
+}
+
+/** Erhobene Hände im Kopf: Anzahl, Namen in Meldereihenfolge im Tooltip */
+function HandsChip({ raised, nameOf, className }: { raised: RaisedHand[]; nameOf: (identity: string) => string; className?: string }) {
+  const names = raised.map((h, i) => `${i + 1}. ${nameOf(h.identity)}`).join('\n');
+  return (
+    <span
+      className={cn('flex items-center gap-1 rounded-full bg-warning px-2 py-0.5 text-xs font-semibold text-black', className)}
+      title={`Hand gehoben:\n${names}`}
+      aria-label={`${raised.length} Hand gehoben`}
+    >
+      <Hand className="h-3.5 w-3.5" />
+      {raised.length}
+    </span>
+  );
+}
+
+/** Auswahl der Ansicht (oben rechts) */
+function ViewMenu({ view, pinned, onChange }: { view: ViewPrefs; pinned: boolean; onChange: (patch: Partial<ViewPrefs>) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useDismiss(open, box, () => setOpen(false));
+  const current = VIEW_MODES.find((m) => m.id === view.mode) ?? VIEW_MODES[0]!;
+  return (
+    <div ref={box} className="relative">
+      <RoundButton label={`Ansicht: ${pinned ? 'angeheftet' : current.label}`} active={open} onClick={() => setOpen((v) => !v)}>
+        {current.icon}
+      </RoundButton>
+      {open && (
+        <div className="absolute right-0 top-full z-30 mt-2 w-72 overflow-hidden rounded-xl bg-[#181b21] p-1 text-sm shadow-2xl ring-1 ring-white/10">
+          <div className="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-white/50">Ansicht</div>
+          {VIEW_MODES.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => {
+                onChange({ mode: m.id });
+                setOpen(false);
+              }}
+              className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-white/10"
+            >
+              <span className="text-white/80">{m.icon}</span>
+              <span className="min-w-0 flex-1">
+                {m.label}
+                <span className="block text-xs text-white/50">{m.hint}</span>
+              </span>
+              {view.mode === m.id && !pinned && <Check className="h-4 w-4 shrink-0 text-primary" />}
+            </button>
+          ))}
+          <div className="my-1 border-t border-white/10" />
+          <button
+            type="button"
+            onClick={() => onChange({ hideSelf: !view.hideSelf })}
+            className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-white/10"
+          >
+            <span className="text-white/80">
+              <VideoOff className="h-4 w-4" />
+            </span>
+            <span className="min-w-0 flex-1">
+              Eigenes Bild ausblenden
+              <span className="block text-xs text-white/50">Nur solange andere dabei sind</span>
+            </span>
+            {view.hideSelf && <Check className="h-4 w-4 shrink-0 text-primary" />}
+          </button>
+          <p className="px-3 pb-2 pt-1 text-xs text-white/50">
+            {pinned
+              ? 'Eine Kachel ist angeheftet – Auswahl oben hebt das auf.'
+              : 'Tipp: Über das Symbol oben rechts in einer Kachel lässt sie sich groß anheften.'}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Aufklappmenü schließen bei Klick daneben bzw. Escape */
+function useDismiss(open: boolean, box: { current: HTMLElement | null }, close: () => void) {
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) close();
+    };
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+}
+
 /* ───────────────────────────── Bausteine ───────────────────────────── */
 
 /**
@@ -601,14 +933,28 @@ function TileBody() {
   const encrypted = useIsEncrypted(trackRef.participant);
   const camera = trackRef.source === Track.Source.Camera;
   const framing = useFraming(trackRef.participant.identity, camera, trackRef.publication?.trackSid);
+  const hands = useContext(HandsContext);
+  const hand = camera ? hands.findIndex((h) => h.identity === trackRef.participant.identity) : -1;
+  // Geteilten Bildschirm vergrößern – jeder für sich (zoom.tsx); nur auf der Bühne bzw. in der Galerie
+  const zoom = useZoomPan(useContext(ZoomableContext) && trackRef.source === Track.Source.ScreenShare && isTrackReference(trackRef), trackRef.publication?.trackSid);
   return (
     <>
+      {hand >= 0 && (
+        <div
+          className="absolute left-1.5 top-1.5 z-10 flex items-center gap-1 rounded-md bg-warning px-1.5 py-0.5 text-xs font-semibold text-black shadow"
+          title={`Hand gehoben (${hand + 1}. Meldung)`}
+        >
+          <Hand className="h-3.5 w-3.5" />
+          {hands.length > 1 && hand + 1}
+        </div>
+      )}
       {isTrackReference(trackRef) &&
         (trackRef.publication.kind === 'video' || camera || trackRef.source === Track.Source.ScreenShare ? (
-          <VideoTrack trackRef={trackRef} ref={framing.ref} style={framing.style} />
+          <VideoTrack trackRef={trackRef} ref={framing.ref} style={zoom.style ?? framing.style} />
         ) : (
           <AudioTrack trackRef={trackRef} />
         ))}
+      <ZoomLayer zoom={zoom} />
       <div className="lk-participant-placeholder">
         <ParticipantPlaceholder />
       </div>
@@ -666,19 +1012,7 @@ function ScreenIcon() {
 function HangUp({ canEndForAll }: { canEndForAll: boolean }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: PointerEvent) => {
-      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
-    window.addEventListener('pointerdown', onDown);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('pointerdown', onDown);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
+  useDismiss(open, box, () => setOpen(false));
 
   if (!canEndForAll) {
     return (
@@ -725,6 +1059,7 @@ function RoundButton({
   danger,
   active,
   dot,
+  badge,
   small,
   className,
 }: {
@@ -734,6 +1069,8 @@ function RoundButton({
   danger?: boolean;
   active?: boolean;
   dot?: boolean;
+  /** Zähler oben rechts (z. B. ungelesene Nachrichten); 0 = keiner */
+  badge?: number;
   small?: boolean;
   className?: string;
 }) {
@@ -751,7 +1088,19 @@ function RoundButton({
       )}
     >
       {children}
-      {dot && <span className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full bg-primary ring-2 ring-[#0f1115]" />}
+      {badge ? (
+        <span
+          className={cn(
+            'absolute flex min-w-[18px] items-center justify-center rounded-full bg-danger px-1 text-[10px] font-semibold leading-[18px] text-white ring-2 ring-[#0f1115]',
+            small ? '-right-1.5 -top-1.5' : '-right-1 -top-1',
+          )}
+          aria-hidden
+        >
+          {badge > 99 ? '99+' : badge}
+        </span>
+      ) : (
+        dot && <span className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-full bg-primary ring-2 ring-[#0f1115]" />
+      )}
     </button>
   );
 }

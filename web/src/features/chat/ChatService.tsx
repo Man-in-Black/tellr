@@ -80,6 +80,8 @@ export function ChatService() {
     const looking = viewing && document.hasFocus();
     // Anruf-Beiträge melden sich über chat.call (Klingeln), nicht als Nachricht
     if (m.kind !== 'text' || m.call || !m.senderId || m.senderId === me || looking || !settings.notify) return;
+    // Unterhaltung des laufenden Anrufs: meldet das Anruf-Fenster selbst (nur ohne Tellr im Blick hier)
+    if (activeChat.call === e.conversationId && !document.hidden) return;
     const conv = qc.getQueryData<ChatConversation[]>(chatKeys.conversations)?.find((c) => c.id === e.conversationId);
     // Erwähnung: verbundene Dienste melden sie selbst, im Tellr-Chat @kürzel bzw. @all
     const mentioned = conv?.source ? !!m.mention : mentionsHandle(m.body, users.get(me ?? '')?.mention);

@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ArrowDown, ArrowLeft, Bell, BellOff, ExternalLink, Flag, Info, Phone, Star, Upload, Video } from 'lucide-react';
+import { ArrowDown, ArrowLeft, Bell, BellOff, ExternalLink, Flag, Info, Phone, Star, Upload, Video, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import type { ChatCall, ChatConversation, ChatConversationPrefs, ChatMessage, ChatUser } from '@tellr/shared';
 import { useFeature } from '@/lib/queries';
@@ -54,7 +54,20 @@ function dayGroups<T extends { createdAt: string }>(messages: T[]): { m: T; i: n
   return days;
 }
 
-export function ConversationView({ conversation: c, onBack, jumpSeq, onJumpDone }: { conversation: ChatConversation; onBack?: () => void; jumpSeq?: number | null; onJumpDone?: () => void }) {
+export function ConversationView({
+  conversation: c,
+  onBack,
+  onClose,
+  jumpSeq,
+  onJumpDone,
+}: {
+  conversation: ChatConversation;
+  onBack?: () => void;
+  /** Im Anruf-Fenster eingebettet: schmale Kopfzeile ohne Anruf-, Favoriten- und Markierungsknöpfe, dafür „Schließen“ */
+  onClose?: () => void;
+  jumpSeq?: number | null;
+  onJumpDone?: () => void;
+}) {
   const qc = useQueryClient();
   const me = useMe();
   const baseUsers = useUserMap();
@@ -105,9 +118,11 @@ export function ConversationView({ conversation: c, onBack, jumpSeq, onJumpDone 
 
   /* ───────────── Aktive Unterhaltung (für Benachrichtigungen) ───────────── */
   useEffect(() => {
+    // Vorherige wiederherstellen: Im Anruf liegt dieselbe Unterhaltung womöglich zusätzlich offen dahinter
+    const prev = activeChat.id;
     activeChat.id = c.id;
     return () => {
-      if (activeChat.id === c.id) activeChat.id = null;
+      if (activeChat.id === c.id) activeChat.id = prev === c.id ? prev : null;
     };
   }, [c.id]);
 
@@ -461,7 +476,7 @@ export function ConversationView({ conversation: c, onBack, jumpSeq, onJumpDone 
             <span className={cn('block truncate text-xs', typingText ? 'text-primary' : 'text-muted')}>{typingText ?? subtitle}</span>
           </span>
         </button>
-        {meet && (
+        {meet && !onClose && (
           <>
             <IconButton
               label={inThisCall ? 'Zum Anruf' : tellrCall ? 'Anruf beitreten' : 'Audioanruf starten'}
@@ -477,7 +492,7 @@ export function ConversationView({ conversation: c, onBack, jumpSeq, onJumpDone 
             )}
           </>
         )}
-        {caps.calls && callUrl && (
+        {caps.calls && callUrl && !onClose && (
           <IconButton
             label={c.call ? 'Anruf beitreten' : `Anruf in ${c.source ? sourceShort(c.source.type) : 'Mattermost'} starten`}
             onClick={() => openExternal(callUrl)}
@@ -486,24 +501,28 @@ export function ConversationView({ conversation: c, onBack, jumpSeq, onJumpDone 
             <Phone className="h-[18px] w-[18px]" />
           </IconButton>
         )}
-        <IconButton
-          label={c.pinned ? 'Aus Favoriten entfernen' : 'Zu Favoriten hinzufügen'}
-          onClick={() => void setPrefs({ pinned: !c.pinned })}
-          className={cn(c.pinned && 'text-warning hover:text-warning')}
-        >
-          <Star className={cn('h-[18px] w-[18px]', c.pinned && 'fill-current')} />
-        </IconButton>
-        <IconButton
-          label={c.important ? 'Markierung „wichtig“ entfernen' : 'Als wichtig markieren'}
-          onClick={() => void setPrefs({ important: !c.important })}
-          className={cn(c.important && 'text-danger hover:text-danger')}
-        >
-          <Flag className={cn('h-[18px] w-[18px]', c.important && 'fill-current')} />
-        </IconButton>
+        {!onClose && (
+          <>
+            <IconButton
+              label={c.pinned ? 'Aus Favoriten entfernen' : 'Zu Favoriten hinzufügen'}
+              onClick={() => void setPrefs({ pinned: !c.pinned })}
+              className={cn(c.pinned && 'text-warning hover:text-warning')}
+            >
+              <Star className={cn('h-[18px] w-[18px]', c.pinned && 'fill-current')} />
+            </IconButton>
+            <IconButton
+              label={c.important ? 'Markierung „wichtig“ entfernen' : 'Als wichtig markieren'}
+              onClick={() => void setPrefs({ important: !c.important })}
+              className={cn(c.important && 'text-danger hover:text-danger')}
+            >
+              <Flag className={cn('h-[18px] w-[18px]', c.important && 'fill-current')} />
+            </IconButton>
+          </>
+        )}
         <IconButton label={c.muted ? 'Benachrichtigungen einschalten' : 'Stummschalten'} onClick={() => void setPrefs({ muted: !c.muted })} className={cn(c.muted && 'text-warning')}>
           {c.muted ? <BellOff className="h-[18px] w-[18px]" /> : <Bell className="h-[18px] w-[18px]" />}
         </IconButton>
-        {c.source && webUrl && (
+        {c.source && webUrl && !onClose && (
           <IconButton label={`In ${c.source.label} öffnen`} onClick={() => openExternal(webUrl)}>
             <ExternalLink className="h-[18px] w-[18px]" />
           </IconButton>
@@ -511,6 +530,11 @@ export function ConversationView({ conversation: c, onBack, jumpSeq, onJumpDone 
         <IconButton label="Details" onClick={() => setInfoOpen(true)}>
           <Info className="h-[18px] w-[18px]" />
         </IconButton>
+        {onClose && (
+          <IconButton label="Chat schließen" onClick={onClose}>
+            <X className="h-[18px] w-[18px]" />
+          </IconButton>
+        )}
       </header>
 
       {c.call && !inThisCall && (

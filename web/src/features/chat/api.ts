@@ -398,8 +398,12 @@ export function useTyping(conversationId: string): string[] {
 
 /* ───────────────────────────── Aktive Unterhaltung ───────────────────────────── */
 
-/** Welche Unterhaltung gerade angezeigt wird (für Benachrichtigungen) */
-export const activeChat = { id: null as string | null };
+/**
+ * Welche Unterhaltung gerade angezeigt wird (für Benachrichtigungen). `call`: Unterhaltung des laufenden
+ * Tellr-Anrufs – dessen Fenster meldet neue Nachrichten selbst (Hinweis + Zähler am Chat-Knopf), solange
+ * Tellr sichtbar ist; es verdeckt die Unterhaltung, auch wenn sie dahinter geöffnet ist.
+ */
+export const activeChat = { id: null as string | null, call: null as string | null };
 
 /* ───────────────────────────── Entwürfe ───────────────────────────── */
 

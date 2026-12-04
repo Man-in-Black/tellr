@@ -58,7 +58,7 @@ import { runTriageWithFeedback, useTriagePending } from './triage-pending';
 import { useFolders, useOwnAddresses } from './hooks';
 import { FolderBadge } from './components/FolderBadge';
 import { TaskHint, NO_TASKS } from '@/features/tasks/linked-tasks';
-import { mailTaskKey, useMailTaskIndex } from '@/features/tasks/mail-tasks';
+import { mailTaskKey, useMailTaskIndex, useMailTaskMenu } from '@/features/tasks/mail-tasks';
 import {
   mayHaveThread,
   selectedConversations,
@@ -143,6 +143,11 @@ export function MessageList(p: MessageListProps) {
   const triagePending = useTriagePending();
   // Offene Tellr-Aufgaben zu Mails (Hinweis in der Zeile)
   const mailTasks = useMailTaskIndex().byMessage;
+  // Rechtsklick: Aufgaben-Vorlagen (Dialog lädt die ganze Mail, damit der Text übernommen werden kann)
+  const taskMenu = useMailTaskMenu((m) => {
+    const ref = toRef(m);
+    return qc.fetchQuery({ queryKey: mailKeys.message(ref.accountId, ref.folderId, ref.id), queryFn: () => fetchMessage(ref) });
+  });
   const [anchor, setAnchor] = useState<number | null>(null);
   // Verschieben-Dialog: Auswahl (Leiste) oder einzelne Zeile (Rechtsklick)
   const [moveRefs, setMoveRefs] = useState<MessageRef[] | null>(null);
@@ -307,6 +312,8 @@ export function MessageList(p: MessageListProps) {
       { label: unread ? 'Als gelesen markieren' : 'Als ungelesen markieren', icon: unread ? <MailOpen /> : <Mail />, onClick: () => void run(() => toggleConversationSeen(qc, [c])) },
       { label: c.flagged ? 'Markierung entfernen' : 'Markieren', icon: <Flag />, onClick: () => void run(() => toggleConversationFlag(qc, [c])) },
       ...(p.triage ? [{ label: 'Mit KI einordnen', icon: <Sparkles />, disabled: !triageable(c.messages).length, onClick: () => triageNow(triageable(c.messages)) }] : []),
+      { divider: true, label: '' },
+      ...taskMenu.items(m),
       { divider: true, label: '' },
       { label: 'Archivieren', icon: <Archive />, onClick: () => void run(() => moveToRole(qc, refs, 'archive'), 'Archiviert') },
       { label: 'Als Spam markieren', icon: <ShieldAlert />, onClick: () => void run(() => moveToRole(qc, refs, 'junk'), 'Als Spam verschoben') },
@@ -639,6 +646,7 @@ export function MessageList(p: MessageListProps) {
         }}
       />
       {ctx.menu}
+      {taskMenu.dialog}
     </div>
   );
 }

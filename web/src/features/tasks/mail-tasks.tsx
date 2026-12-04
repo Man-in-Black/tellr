@@ -7,8 +7,8 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, ListPlus, ListTodo, Mail } from 'lucide-react';
-import type { MessageDetail, Task, TaskMailRef } from '@tellr/shared';
-import { Dropdown, IconButton } from '@/components/ui';
+import type { MessageDetail, MessageSummary, Task, TaskMailRef } from '@tellr/shared';
+import { Dropdown, IconButton, type MenuItem } from '@/components/ui';
 import type { MessageExtensionProps } from '@/features/mail/extension-types';
 import { messageUrl } from '@/features/mail/links';
 import { cleanSubject, mailSource, type MailSource } from '@/features/mail/mail-source';
@@ -19,11 +19,11 @@ import { LinkedTaskDialog, NO_TASKS, TASK_PRESETS, TaskLine, TasksBar, createLin
 /** Schlüssel einer Mail für die Zuordnung (Ordner kann sich durch Verschieben ändern, die ID je nach Anbieter auch) */
 export const mailTaskKey = (accountId: string, messageId: string) => `${accountId}|${messageId}`;
 
-function senderName(m: MessageDetail): string {
+function senderName(m: MessageSummary): string {
   return m.from?.name?.trim() || m.from?.address || 'Absender';
 }
 
-function presetTitle(id: TaskPreset, m: MessageDetail, src: MailSource): string {
+function presetTitle(id: TaskPreset, m: MessageSummary, src: MailSource): string {
   const subject = shortText(cleanSubject(src.subject), 80);
   if (id === 'callback') return `Rückruf: ${senderName(m)}`;
   if (id === 'reply') return `Antworten: ${subject}`;
@@ -76,7 +76,7 @@ export function MailTaskAction({ accountId, folderId, message }: MessageExtensio
   );
 }
 
-function MailTaskDialog({ message, src, initialPreset, onClose, onShow }: { message: MessageDetail; src: MailSource; initialPreset: TaskPreset; onClose(): void; onShow(): void }) {
+function MailTaskDialog({ message, src, initialPreset, onClose, onShow }: { message: MessageSummary; src: MailSource; initialPreset: TaskPreset; onClose(): void; onShow(): void }) {
   return (
     <LinkedTaskDialog
       kind="mail"
@@ -99,6 +99,51 @@ function MailTaskDialog({ message, src, initialPreset, onClose, onShow }: { mess
       )}
     />
   );
+}
+
+/* ───────────── Rechtsklick in der Mailliste ───────────── */
+
+/**
+ * Menüeinträge „Aufgabe: Rückruf …“ für eine Mail der Liste plus den zugehörigen Dialog.
+ * load holt für „Aufgabe anlegen …“ die ganze Mail (Text übernehmen); ohne bleibt es bei der Vorschau.
+ */
+export function useMailTaskMenu(load?: (m: MessageSummary) => Promise<MessageDetail>) {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const [dialog, setDialog] = useState<{ message: MessageSummary } | null>(null);
+  const show = () => navigate('/tasks');
+  const items = (m: MessageSummary): MenuItem[] => {
+    const src = mailSource(m.accountId, m.folderId, m);
+    return [
+      ...TASK_PRESETS.slice(0, 3).map((p) => ({
+        label: `Aufgabe: ${p.label}`,
+        icon: p.icon,
+        hint: p.hint,
+        onClick: () => void createLinkedTask(qc, 'mail', p.id, { title: presetTitle(p.id, m, src), notes: '', build: builder(src) }, show),
+      })),
+      {
+        label: 'Aufgabe anlegen …',
+        icon: <ListPlus />,
+        onClick: () => {
+          if (!load) return setDialog({ message: m });
+          load(m).then(
+            (detail) => setDialog({ message: detail }),
+            () => setDialog({ message: m }),
+          );
+        },
+      },
+    ];
+  };
+  const node = dialog ? (
+    <MailTaskDialog
+      message={dialog.message}
+      src={mailSource(dialog.message.accountId, dialog.message.folderId, dialog.message)}
+      initialPreset="callback"
+      onClose={() => setDialog(null)}
+      onShow={show}
+    />
+  ) : null;
+  return { items, dialog: node };
 }
 
 /* ───────────── Offene Aufgaben anzeigen ───────────── */

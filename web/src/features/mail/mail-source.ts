@@ -2,7 +2,7 @@
  * Angaben zu einer Mail, aus der eine Aufgabe oder ein Termin entsteht
  * (Verweis, Link zurück in Tellr, Textauszug).
  */
-import type { MessageDetail, TaskMailRef } from '@tellr/shared';
+import type { MessageSummary, TaskMailRef } from '@tellr/shared';
 import { messageUrl } from './links';
 import { htmlToPlain } from './sanitize';
 
@@ -17,7 +17,8 @@ export interface MailSource {
   excerpt: (max: number) => string;
 }
 
-export function mailSource(accountId: string, folderId: string, message: MessageDetail): MailSource {
+/** Aus der geöffneten Mail (mit Text) oder aus einer Zeile der Mailliste (nur Vorschau) */
+export function mailSource(accountId: string, folderId: string, message: MessageSummary & { html?: string; text?: string }): MailSource {
   const from = message.from;
   const fromLabel = from ? (from.name && from.name !== from.address ? `${from.name} <${from.address}>` : from.address) : '';
   const subject = message.subject?.trim() || '(Kein Betreff)';
@@ -27,7 +28,7 @@ export function mailSource(accountId: string, folderId: string, message: Message
     fromLabel,
     subject,
     excerpt: (max) => {
-      const body = (message.text || (message.html ? htmlToPlain(message.html) : '')).replace(/\n{3,}/g, '\n\n').trim();
+      const body = (message.text || (message.html ? htmlToPlain(message.html) : '') || message.preview || '').replace(/\n{3,}/g, '\n\n').trim();
       return body.length > max ? `${body.slice(0, max).trimEnd()} …` : body;
     },
   };

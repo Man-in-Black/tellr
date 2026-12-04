@@ -19,6 +19,7 @@ import { ContextMenu, PromptDialog } from './components/menus';
 import { FolderIcon } from './components/FolderIcon';
 import { UnifiedInboxDialog } from './components/UnifiedInboxDialog';
 import { openComposer } from './compose/store';
+import { MailTasksSection } from '@/features/tasks/mail-tasks';
 
 export const DRAG_MIME = 'application/x-tellr-mail';
 /** Interne Drag-Typen zum Umsortieren (nur Kleinbuchstaben – dataTransfer.types ist kleingeschrieben) */
@@ -113,6 +114,7 @@ function saveCollapsed(s: Set<string>) {
 type Current = ListView | 'scheduled';
 
 const FAVORITES_KEY = '__favorites';
+const TASKS_KEY = '__tasks';
 
 /** Favoriten-Ordner (in den Benutzereinstellungen, also geräteübergreifend) */
 function useFavoriteFolders() {
@@ -236,6 +238,8 @@ export function MailSidebar({ current }: { current: Current }) {
         />
         <SideLink to="/mail/flagged" active={isFlagged} icon={<Star className="h-4 w-4" />} label="Markiert" />
         <SideLink to="/mail/scheduled" active={current === 'scheduled'} icon={<CalendarClock className="h-4 w-4" />} label="Geplant" />
+
+        <MailTasksSection closed={collapsed.has(TASKS_KEY)} onToggle={() => toggle(TASKS_KEY)} />
 
         <FavoritesSection
           accounts={accounts}

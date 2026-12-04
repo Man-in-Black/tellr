@@ -41,7 +41,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { AccountInfo, MessageSummary } from '@tellr/shared';
+import type { AccountInfo, MessageSummary, Task } from '@tellr/shared';
 import { errorMessage } from '@/lib/api';
 import { cn, displayAddress, formatListDate } from '@/lib/utils';
 import { useCoarsePointer } from '@/lib/useIsMobile';
@@ -57,6 +57,8 @@ import { PRIORITY_FILTER_LABELS, TriageBadge, TriagePendingBadge, conversationTr
 import { runTriageWithFeedback, useTriagePending } from './triage-pending';
 import { useFolders, useOwnAddresses } from './hooks';
 import { FolderBadge } from './components/FolderBadge';
+import { TaskHint, NO_TASKS } from '@/features/tasks/linked-tasks';
+import { mailTaskKey, useMailTaskIndex } from '@/features/tasks/mail-tasks';
 import {
   mayHaveThread,
   selectedConversations,
@@ -139,6 +141,8 @@ export function MessageList(p: MessageListProps) {
   // Eigene Adressen: eine eigene Antwort in der Unterhaltung gilt für die Triage als erledigt
   const own = useOwnAddresses();
   const triagePending = useTriagePending();
+  // Offene Tellr-Aufgaben zu Mails (Hinweis in der Zeile)
+  const mailTasks = useMailTaskIndex().byMessage;
   const [anchor, setAnchor] = useState<number | null>(null);
   // Verschieben-Dialog: Auswahl (Leiste) oder einzelne Zeile (Rechtsklick)
   const [moveRefs, setMoveRefs] = useState<MessageRef[] | null>(null);
@@ -555,6 +559,7 @@ export function MessageList(p: MessageListProps) {
                     onToggleExpand={() => toggleExpand(expandKey)}
                     own={own}
                     triageWorking={triagePending.anyPending(c.messages)}
+                    tasks={mailTasks.size ? c.messages.flatMap((m) => mailTasks.get(mailTaskKey(m.accountId, m.id)) ?? NO_TASKS) : NO_TASKS}
                     account={p.accountMap.get(c.latest.accountId)}
                     showAccount={p.showAccount}
                     showFolder={p.isSearchView}
@@ -645,6 +650,7 @@ function Row({
   onToggleExpand,
   own,
   triageWorking,
+  tasks,
   account,
   showAccount,
   showFolder,
@@ -668,6 +674,8 @@ function Row({
   onToggleExpand: () => void;
   own: Set<string>;
   triageWorking: boolean;
+  /** Offene Aufgaben zu Mails dieser Unterhaltung */
+  tasks: Task[];
   account?: AccountInfo;
   showAccount: boolean;
   /** Suchtreffer: Ordner der Nachricht anzeigen */
@@ -828,6 +836,7 @@ function Row({
           {triageWorking ? <TriagePendingBadge /> : triage && <TriageBadge triage={triage} />}
           <SmimeIcon kind={m.smime} />
           {c.hasAttachments && <Paperclip className="h-3.5 w-3.5 shrink-0 text-muted" />}
+          <TaskHint tasks={tasks} />
           <button
             type="button"
             onClick={(e) => {
@@ -900,6 +909,7 @@ function ConversationChildren({
   onError: (err: unknown) => void;
 }) {
   const qc = useQueryClient();
+  const mailTasks = useMailTaskIndex().byMessage;
   const { thread, messages } = useConversationThread(c);
   const { data: folderData } = useFolders(c.latest.accountId);
   const folderById = useMemo(() => new Map((folderData?.folders ?? []).map((f) => [f.id, f])), [folderData]);
@@ -944,6 +954,7 @@ function ConversationChildren({
                 {folder !== null && <FolderBadge folder={folder} className="py-0 leading-4" />}
                 <SmimeIcon kind={m.smime} />
                 {m.hasAttachments && m.smime !== 'encrypted' && <Paperclip className="h-3 w-3 shrink-0 text-muted" />}
+                <TaskHint tasks={mailTasks.get(mailTaskKey(m.accountId, m.id)) ?? NO_TASKS} className="group-hover:hidden" />
                 {m.flagged && <Flag className="h-3 w-3 shrink-0 fill-current text-danger group-hover:hidden" />}
                 <span className={cn('shrink-0 text-xs group-hover:hidden', unread ? 'font-semibold text-primary' : 'text-muted')}>{formatListDate(m.date)}</span>
                 <span className="hidden shrink-0 items-center gap-0.5 group-hover:flex">

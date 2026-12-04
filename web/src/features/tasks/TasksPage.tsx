@@ -150,8 +150,11 @@ export default function TasksPage() {
   }, [lists]);
 
   const invalidateList = (accountId: string, listId: string) => {
-    // Aufgaben aus dem Chat werden dort angezeigt (Abschnitt „Aufgaben“, Hinweise an Nachrichten)
-    if (accountId === LOCAL_SOURCE_ID) void qc.invalidateQueries({ queryKey: ['tasks', 'chat'] });
+    // Aufgaben aus Chat und Mails werden dort angezeigt (Abschnitt „Aufgaben“, Hinweise an Nachrichten)
+    if (accountId === LOCAL_SOURCE_ID) {
+      void qc.invalidateQueries({ queryKey: ['tasks', 'chat'] });
+      void qc.invalidateQueries({ queryKey: ['tasks', 'mail'] });
+    }
     return qc.invalidateQueries({ queryKey: ['tasks', 'items', accountId, listId] });
   };
   const invalidateLists = () => qc.invalidateQueries({ queryKey: ['tasks', 'lists'] });

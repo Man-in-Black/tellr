@@ -59,13 +59,19 @@ const migrations = [
     sql: `ALTER TABLE local_tasks ADD COLUMN chat_ref_json TEXT;`,
   },
   {
-    // Eigene Liste „Chat“ für Aufgaben aus dem Chat (kind = 'chat', Name frei änderbar)
+    // Eigene Listen „Chat“ bzw. „E-Mail“ für Aufgaben aus Chat und Mails (kind = 'chat' | 'mail', Name frei änderbar)
     id: 'localtasks-003-list-kind',
     sql: `ALTER TABLE local_task_lists ADD COLUMN kind TEXT;`,
   },
 ];
 
-const CHAT_LIST_NAME = 'Chat';
+/** Eigene Listen für verknüpfte Aufgaben: Art → Name beim Anlegen und Spalte des Verweises */
+const SPECIAL_LISTS = {
+  chat: { name: 'Chat', refColumn: 'chat_ref_json' },
+  mail: { name: 'E-Mail', refColumn: 'mail_ref_json' },
+} as const;
+type SpecialKind = keyof typeof SPECIAL_LISTS;
+const specialKind = z.enum(['chat', 'mail']);
 
 interface ListRow {
   id: string;
@@ -178,24 +184,25 @@ class LocalTasks implements TasksProvider {
     return rows.map(toTask);
   }
 
-  /** Liste für Aufgaben aus dem Chat – wird beim ersten Gebrauch angelegt (auch nach dem Löschen wieder) */
-  chatList(): TaskList {
+  /** Liste für Aufgaben aus Chat bzw. Mails – wird beim ersten Gebrauch angelegt (auch nach dem Löschen wieder) */
+  specialList(kind: SpecialKind): TaskList {
     this.ensureDefault();
-    const row = this.db.prepare(`SELECT id FROM local_task_lists WHERE user_id = ? AND kind = 'chat' ORDER BY created_at LIMIT 1`).get(this.userId) as
+    const row = this.db.prepare('SELECT id FROM local_task_lists WHERE user_id = ? AND kind = ? ORDER BY created_at LIMIT 1').get(this.userId, kind) as
       | { id: string }
       | undefined;
     if (row) return toList(this.requireList(row.id));
-    const list = this.createList(CHAT_LIST_NAME);
-    this.db.prepare(`UPDATE local_task_lists SET kind = 'chat' WHERE id = ? AND user_id = ?`).run(list.id, this.userId);
+    const list = this.createList(SPECIAL_LISTS[kind].name);
+    this.db.prepare('UPDATE local_task_lists SET kind = ? WHERE id = ? AND user_id = ?').run(kind, list.id, this.userId);
     return list;
   }
 
-  /** Offene Aufgaben, die an einer Chat-Unterhaltung bzw. -Nachricht hängen (Anzeige im Chat) */
-  chatTasks(): Task[] {
+  /** Offene Aufgaben, die an einer Chat-Nachricht bzw. Mail hängen (Anzeige dort) */
+  linkedTasks(kind: SpecialKind): Task[] {
+    const col = SPECIAL_LISTS[kind].refColumn;
     const rows = this.db
-      .prepare('SELECT * FROM local_tasks WHERE user_id = ? AND completed = 0 AND chat_ref_json IS NOT NULL ORDER BY COALESCE(due, \'9999\'), created_at')
+      .prepare(`SELECT * FROM local_tasks WHERE user_id = ? AND completed = 0 AND ${col} IS NOT NULL ORDER BY COALESCE(due, '9999'), created_at`)
       .all(this.userId) as TaskRow[];
-    return rows.map(toTask).filter((t) => !!t.chatRef?.conversationId);
+    return rows.map(toTask).filter((t) => (kind === 'chat' ? !!t.chatRef?.conversationId : !!t.mailRef?.messageId));
   }
 
   async createTask(listId: string, input: TaskInput): Promise<Task> {
@@ -292,9 +299,13 @@ export default defineModule({
   routes(app, ctx) {
     const store = (userId: string) => new LocalTasks(ctx.db, userId);
 
-    /** Offene Aufgaben aus dem Chat (Rückruf, Antworten …) für die Anzeige in Unterhaltungen */
-    app.get('/chat-tasks', async (req) => store(req.user.id).chatTasks());
-    app.post('/chat-list', async (req) => store(req.user.id).chatList());
+    /** Offene Aufgaben aus Chat bzw. Mails (Rückruf, Antworten …) für die Anzeige dort */
+    app.get<{ Querystring: { kind?: string } }>('/linked-tasks', async (req) => store(req.user.id).linkedTasks(parse(specialKind, req.query.kind)));
+    /** Eigene Liste „Chat“ bzw. „E-Mail“ (wird bei Bedarf angelegt) */
+    app.post<{ Params: { kind: string } }>('/special-lists/:kind', async (req) => store(req.user.id).specialList(parse(specialKind, req.params.kind)));
+    // Bis 1.5.6 vom Chat benutzt
+    app.get('/chat-tasks', async (req) => store(req.user.id).linkedTasks('chat'));
+    app.post('/chat-list', async (req) => store(req.user.id).specialList('chat'));
 
     app.post('/lists', async (req) => store(req.user.id).createList(parse(listName, req.body).name));
 

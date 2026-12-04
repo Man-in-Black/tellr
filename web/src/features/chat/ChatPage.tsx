@@ -38,7 +38,7 @@ import {
   unreadOf,
 } from './api';
 import { ChatTaskDialog, ChatTaskLine, chatTaskMenuItems, createChatTask, tasksOf, useChatTaskIndex, type ChatTaskPreset, type ChatTaskSource } from './chat-tasks';
-import { dueInfo } from '@/features/tasks/api';
+import { TaskHint } from '@/features/tasks/linked-tasks';
 import { ConversationAvatar } from './components';
 import { ConversationView } from './ConversationView';
 import { bodyOf, previewOf, systemText } from './format';
@@ -759,15 +759,3 @@ function ConversationRow({
   );
 }
 
-/** Hinweis „hier ist etwas zu tun“: Symbol mit Zahl, Farbe nach der dringendsten Fälligkeit */
-function TaskHint({ tasks }: { tasks: Task[] }) {
-  const tones = tasks.map((t) => dueInfo(t)?.tone);
-  const tone = tones.includes('overdue') ? 'text-danger' : tones.includes('today') ? 'text-primary' : 'text-muted';
-  const label = tasks.length === 1 ? `Aufgabe: ${tasks[0]!.title}` : `${tasks.length} offene Aufgaben`;
-  return (
-    <span className={cn('inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium tabular-nums', tone)} title={label} aria-label={label}>
-      <ListTodo className="h-3.5 w-3.5" />
-      {tasks.length > 1 && tasks.length}
-    </span>
-  );
-}

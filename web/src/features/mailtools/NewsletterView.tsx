@@ -8,13 +8,24 @@ import { toast } from 'sonner';
 import { Archive, MailMinus, RefreshCw, Trash2, Zap } from 'lucide-react';
 import type { NewsletterScan, NewsletterSender } from '@tellr/shared';
 import { errorMessage } from '@/lib/api';
-import { useAccountMap } from '@/lib/queries';
+import { useAccountMap, useAccounts, useAccountsWith } from '@/lib/queries';
+import { AccountMultiSelect } from '@/components/AccountMultiSelect';
 import { formatListDate, openExternal } from '@/lib/utils';
 import { Avatar, Badge, Button, EmptyState, IconButton, Select, Spinner, useConfirm } from '@/components/ui';
 import { deleteMessages, moveToRole } from '@/features/mail/api';
 import { markSender, scanNewsletters, toolKeys, unsubscribeSender } from './api';
 
 const WEEKS = [2, 4, 8, 12];
+const ACCOUNTS_KEY = 'tellr.newsletter.accounts';
+
+function loadAccounts(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(ACCOUNTS_KEY) ?? '[]');
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
 const senderKey = (s: Pick<NewsletterSender, 'accountId' | 'address'>) => `${s.accountId}|${s.address}`;
 
 function methodBadge(s: NewsletterSender) {
@@ -28,11 +39,24 @@ function methodBadge(s: NewsletterSender) {
 export function NewsletterView() {
   const qc = useQueryClient();
   const accounts = useAccountMap();
+  const accountsLoaded = useAccounts().isSuccess;
+  const mailAccounts = useAccountsWith('mail');
   const [weeks, setWeeks] = useState(4);
+  const [selected, setSelected] = useState<string[]>(loadAccounts);
+  // Nur noch vorhandene Konten (gelöschte fallen still heraus)
+  const chosen = selected.filter((id) => mailAccounts.some((a) => a.id === id));
+  const chooseAccounts = (ids: string[]) => {
+    setSelected(ids);
+    try {
+      localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(ids));
+    } catch {
+      /* egal */
+    }
+  };
   const [busy, setBusy] = useState<string | null>(null);
   const { confirm, dialog } = useConfirm();
-  const key = toolKeys.newsletter(weeks);
-  const scan = useQuery({ queryKey: key, queryFn: () => scanNewsletters(weeks), staleTime: 10 * 60_000, refetchOnWindowFocus: false, retry: false });
+  const key = toolKeys.newsletter(weeks, chosen);
+  const scan = useQuery({ queryKey: key, queryFn: () => scanNewsletters(weeks, chosen), enabled: accountsLoaded, staleTime: 10 * 60_000, refetchOnWindowFocus: false, retry: false });
 
   const patchSender = (s: NewsletterSender, patch: Partial<NewsletterSender> | null) =>
     qc.setQueryData<NewsletterScan>(key, (d) =>
@@ -113,6 +137,7 @@ export function NewsletterView() {
             {scan.data ? ` · ${scan.data.scanned.toLocaleString('de-DE')} Mails durchsucht` : ''}
           </div>
         </div>
+        {mailAccounts.length > 1 && <AccountMultiSelect accounts={mailAccounts} value={chosen} onChange={chooseAccounts} />}
         <Select className="w-auto!" value={String(weeks)} onChange={(e) => setWeeks(Number(e.target.value))} aria-label="Zeitraum">
           {WEEKS.map((w) => (
             <option key={w} value={w}>
@@ -130,7 +155,7 @@ export function NewsletterView() {
         </div>
       ))}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {scan.isLoading ? (
+        {scan.isPending ? (
           <div className="flex flex-col items-center gap-2 p-10 text-sm text-muted">
             <Spinner />
             Posteingang wird durchsucht – das kann einen Moment dauern …

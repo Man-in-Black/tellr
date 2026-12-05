@@ -70,7 +70,7 @@ Vorgänge mit `audit.log('modul.aktion', { req, details })` protokollieren.
 | `taskSources` | zusätzliche Aufgabenquelle ohne Mailkonto (eigene Pseudo-Konto-ID, voller `TasksProvider`) | Tellr-eigene Aufgaben (`localtasks`) |
 | `timelineSources` | Kontakt-Verlauf: Einträge zu einer Person (Adressen, Nummern) bzw. Firma (Domain); `fetch(userId, query)` mit Zeitraum, Limit und AbortSignal, Fehler einzelner Quellen brechen den Verlauf nicht ab | Anrufe (3CX), Notizen, Paperless, Zeiterfassung |
 | `timeSuggestionSources` | Vorschläge für den Tagesabschluss der Zeiterfassung (`suggest(userId, range)`) | Termine, gesendete Mails, 3CX-Anrufe |
-| `reviewSources` | Abschnitte für den KI-Wochenrückblick „Was war diese Woche?“ | Zeiterfassung (Stunden je Projekt) |
+| `reviewSources` | Abschnitte für den KI-Wochenrückblick „Was war diese Woche?“; mit `accountCapability` lässt sich die Quelle im Dialog auf einzelne Konten einschränken (`opts.accounts`) | Zeiterfassung (Stunden je Projekt) |
 
 ### Neuen Kontotyp (Provider) hinzufügen
 

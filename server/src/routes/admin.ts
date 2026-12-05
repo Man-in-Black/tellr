@@ -16,7 +16,7 @@ import { userGroups } from '../core/groups.js';
 import { roles } from '../core/roles.js';
 import { apiTokens } from '../core/tokens.js';
 import { loginGuard, sessions, users, type UserRow } from '../core/users.js';
-import { tenantOf, tenants } from '../core/tenants.js';
+import { tenantOf, tenants, tenantsModuleActive } from '../core/tenants.js';
 import { systemSettings } from '../core/system-settings.js';
 import { testSso } from '../core/sso.js';
 import { webhooks } from '../core/webhooks.js';
@@ -165,6 +165,11 @@ function dirSize(dir: string): number {
   return total;
 }
 
+/** Ohne Modul „Mandanten“ lässt sich nur noch der Standardmandant wählen */
+function assertTenantChoice(tenantId: string) {
+  if (tenantId !== DEFAULT_TENANT_ID && !tenantsModuleActive()) throw new AppError(409, 'module_disabled', 'Das Modul „Mandanten“ ist abgeschaltet');
+}
+
 export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
   // Alle Routen unter /api/admin erfordern Admin-Rechte – schon in onRequest (nach dem Anmelde-Hook), also bevor der
   // Body gelesen wird: sonst könnte jeder Angemeldete z. B. den Admin-Import (200 MB) puffern und parsen lassen
@@ -175,6 +180,10 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
     // Benutzerverwaltung des eigenen Mandanten auch für Mandanten-Admins – die Routen prüfen den Mandanten selbst
     if (req.routeOptions.url && TENANT_ADMIN_ROUTES.has(`${req.method} ${req.routeOptions.url}`)) requirePermission(req, TENANT_ADMIN_PERMISSION);
     else requireAdmin(req);
+    // Mandanten-Verwaltung nur mit aktivem Modul „tenants“
+    if ((route === '/api/admin/tenants' || route.startsWith('/api/admin/tenants/')) && !tenantsModuleActive()) {
+      throw new AppError(404, 'module_disabled', 'Das Modul „Mandanten“ ist abgeschaltet');
+    }
   });
 
   /** Super-Admin (mit Admin-Rechten für diese Anfrage)? Sonst ist es ein Mandanten-Admin (Hook oben) */
@@ -221,9 +230,10 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
     return {
       superAdmin: superReq(req),
       tenantId: scope,
+      // Ohne Modul „Mandanten“ nur der eigene bzw. der Standardmandant (blendet die Mandanten-Auswahl aus)
       tenants: tenants
         .list()
-        .filter((t) => !scope || t.id === scope)
+        .filter((t) => (!scope || t.id === scope) && (tenantsModuleActive() || t.id === (scope ?? DEFAULT_TENANT_ID)))
         .map((t) => ({ id: t.id, name: t.name })),
       assignableRoles: assignableRoles(req).map((r) => ({ id: r.id, name: r.name, description: r.description, permissions: r.permissions })),
     };
@@ -278,6 +288,7 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
       req.body,
     );
     let targetTenant: string | null = tenantId ?? null;
+    if (tenantId) assertTenantChoice(tenantId);
     if (!superReq(req)) {
       // Mandanten-Admin: nur im eigenen Mandanten, keine Super-Admins, keine Adressen einer fremden Mandanten-Domain
       if (body.isAdmin) throw new AppError(403, 'forbidden', 'Nur Super-Admins können Super-Admins anlegen');
@@ -326,6 +337,7 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
       req.body,
     );
     requireManageable(req, req.params.id, { allowSelf: true });
+    if (extra.tenantId !== undefined) assertTenantChoice(extra.tenantId);
     if (!superReq(req)) {
       // Mandanten-Admin: Name, Sperre und Rollen – E-Mail (SSO-Verknüpfung), Admin-/Gaststatus und Mandant nur Super-Admins
       if (body.email !== undefined || body.isAdmin !== undefined || body.isGuest !== undefined || extra.tenantId !== undefined) {
@@ -471,6 +483,7 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
 
   app.post('/api/admin/groups', async (req) => {
     const body = parse(groupSchema, req.body);
+    if (body.tenantId !== undefined) assertTenantChoice(body.tenantId);
     const group = userGroups.create(body);
     audit.log('admin.group_created', { req, details: { id: group.id, name: group.name, members: group.memberIds.length } });
     return group;
@@ -478,6 +491,7 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
 
   app.patch<{ Params: { id: string } }>('/api/admin/groups/:id', async (req) => {
     const body = parse(groupSchema.partial(), req.body);
+    if (body.tenantId !== undefined) assertTenantChoice(body.tenantId);
     const group = userGroups.update(req.params.id, body);
     audit.log('admin.group_updated', { req, details: { id: group.id, name: group.name, members: group.memberIds.length } });
     return group;
@@ -601,6 +615,10 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
       throw new AppError(409, 'module_env_locked', 'Dieses Modul ist per Umgebungsvariable (TELLR_MODULES/TELLR_DISABLED_MODULES) festgelegt');
     }
     if (!moduleAvailable(mod)) throw new AppError(409, 'module_unavailable', 'Dieses Modul ist auf diesem Server nicht verfügbar');
+    if (mod.id === 'tenants' && !enabled) {
+      const n = tenants.usersOutsideDefault();
+      if (n) throw new AppError(409, 'tenants_in_use', `Noch ${n} Benutzer in anderen Mandanten – bitte erst alle in den Standardmandanten verschieben`);
+    }
     const wasEnabled = !moduleSettings.disabled().includes(mod.id);
     if (wasEnabled !== enabled) {
       moduleSettings.setEnabled(mod.id, enabled);

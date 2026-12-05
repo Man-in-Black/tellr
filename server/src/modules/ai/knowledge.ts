@@ -3,7 +3,7 @@
  * `knowledgeSources` (Wiki, Notizen, Team-Chat, Tickets …); Kalender und Aufgaben aller Konten
  * stellt das KI-Modul selbst bereit. Dazu der Wochenrückblick (Hook `reviewSources`).
  */
-import type { AiKnowledgeSource, AiKnowledgeSourceInfo, CalendarEvent, MessageSummary, Task } from '@tellr/shared';
+import type { AiKnowledgeSource, AiKnowledgeSourceInfo, AiReviewSourceInfo, CalendarEvent, MessageSummary, Task } from '@tellr/shared';
 import type { KnowledgeHit, KnowledgeRange, KnowledgeSource, ReviewSection, ReviewSource } from '../../core/hooks.js';
 import { clip, formatDateTime, formatDay, formatTime, inRange, matchScore, messagePath, searchTerms, snippet, withTimeout } from '../../core/knowledge.js';
 import type { AccountRecord, ModuleContext } from '../../core/module.js';
@@ -265,8 +265,8 @@ function taskPath(t: Pick<Task, 'id' | 'accountId' | 'listId'>): string {
 }
 
 /** Termine aller eigenen Kalender im Zeitraum (ohne abgesagte) */
-async function eventsIn(ctx: ModuleContext, userId: string, range: KnowledgeRange): Promise<CalendarEvent[]> {
-  const accs = ctx.accounts.withCapability(userId, 'calendar');
+async function eventsIn(ctx: ModuleContext, userId: string, range: KnowledgeRange, only?: string[]): Promise<CalendarEvent[]> {
+  const accs = ctx.accounts.withCapability(userId, 'calendar').filter((a) => !only?.length || only.includes(a.id));
   const { results } = await settleByAccount(accs, async (a) => {
     const cal = ctx.accounts.providersFor(a as AccountRecord).calendar!;
     const calendars = await cal.listCalendars();
@@ -412,8 +412,9 @@ export function registerCoreSources(ctx: ModuleContext) {
     name: 'Wichtige Mails',
     icon: 'mail',
     order: 10,
+    accountCapability: 'mail',
     available: (userId) => ctx.accounts.withCapability(userId, 'mail').length > 0,
-    collect: (userId, range, opts) => importantMails(ctx, userId, range, opts.limit),
+    collect: (userId, range, opts) => importantMails(ctx, userId, range, opts.limit, opts.accounts),
   });
 
   ctx.hooks.reviewSources.push({
@@ -440,9 +441,10 @@ export function registerCoreSources(ctx: ModuleContext) {
     name: 'Termine',
     icon: 'calendar',
     order: 30,
+    accountCapability: 'calendar',
     available: (userId) => ctx.accounts.withCapability(userId, 'calendar').length > 0,
     async collect(userId, range, opts) {
-      const events = await eventsIn(ctx, userId, range);
+      const events = await eventsIn(ctx, userId, range, opts.accounts);
       const minutes = events.filter((e) => !e.allDay).reduce((n, e) => n + Math.max(0, (Date.parse(e.end) - Date.parse(e.start)) / 60_000), 0);
       return {
         hits: events.slice(0, opts.limit).map((e) => eventHit(e, [], opts.timeZone)),
@@ -457,8 +459,8 @@ export function registerCoreSources(ctx: ModuleContext) {
  * Wichtige Mails der Woche: die neuesten Mails jedes Posteingangs, mit der KI-Triage (Hook messageList)
  * eingeordnet – „hoch“ und nicht erledigt, dazu markierte Mails. Ohne Triage bleiben die markierten.
  */
-async function importantMails(ctx: ModuleContext, userId: string, range: KnowledgeRange, limit: number): Promise<ReviewSection> {
-  const accs = ctx.accounts.withCapability(userId, 'mail');
+async function importantMails(ctx: ModuleContext, userId: string, range: KnowledgeRange, limit: number, only?: string[]): Promise<ReviewSection> {
+  const accs = ctx.accounts.withCapability(userId, 'mail').filter((a) => !only?.length || only.includes(a.id));
   const { results } = await settleByAccount(accs, async (a) => {
     const mail = ctx.accounts.providersFor(a as AccountRecord).mail!;
     const inbox = await mail.getSpecialFolderId('inbox');
@@ -490,15 +492,9 @@ async function importantMails(ctx: ModuleContext, userId: string, range: Knowled
 
 const REVIEW_LIMIT = 12;
 
-/** Alle Beiträge zum Rückblick sammeln (parallel, mit Zeitlimit) */
-export async function collectReview(
-  ctx: ModuleContext,
-  userId: string,
-  range: KnowledgeRange,
-  timeZone: string,
-  signal: AbortSignal,
-): Promise<{ sections: { source: ReviewSource; section: ReviewSection }[]; failed: string[] }> {
-  const sources = ctx.hooks.reviewSources
+/** Für den Benutzer verfügbare Rückblick-Quellen in Anzeigereihenfolge */
+function availableReviewSources(ctx: ModuleContext, userId: string): ReviewSource[] {
+  return ctx.hooks.reviewSources
     .filter((s) => {
       try {
         return s.available(userId);
@@ -507,11 +503,40 @@ export async function collectReview(
       }
     })
     .sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+}
+
+/** Quellen für den Auswahldialog, kontobezogene mit ihren Konten */
+export function reviewSourceInfos(ctx: ModuleContext, userId: string): AiReviewSourceInfo[] {
+  return availableReviewSources(ctx, userId).map((s) => ({
+    id: s.id,
+    name: s.name,
+    icon: s.icon,
+    ...(s.accountCapability
+      ? { accounts: ctx.accounts.withCapability(userId, s.accountCapability).map((a) => ({ id: a.id, name: a.name, ...(a.email ? { email: a.email } : {}) })) }
+      : {}),
+  }));
+}
+
+/** Alle Beiträge zum Rückblick sammeln (parallel, mit Zeitlimit) */
+export async function collectReview(
+  ctx: ModuleContext,
+  userId: string,
+  range: KnowledgeRange,
+  timeZone: string,
+  signal: AbortSignal,
+  pick: { sources?: string[]; sourceAccounts?: Record<string, string[]> } = {},
+): Promise<{ sections: { source: ReviewSource; section: ReviewSection }[]; failed: string[] }> {
+  const wanted = pick.sources?.length ? new Set(pick.sources) : null;
+  const sources = availableReviewSources(ctx, userId).filter((s) => !wanted || wanted.has(s.id));
   const failed: string[] = [];
   const out = await Promise.all(
     sources.map(async (source) => {
       try {
-        const section = await withTimeout(source.collect(userId, range, { signal, timeZone, limit: REVIEW_LIMIT }), SOURCE_TIMEOUT, null);
+        // Kontenauswahl nur mit eigenen Konten der passenden Fähigkeit (fremde IDs fallen still heraus)
+        const own = source.accountCapability ? new Set(ctx.accounts.withCapability(userId, source.accountCapability).map((a) => a.id)) : null;
+        const accounts = own ? (pick.sourceAccounts?.[source.id] ?? []).filter((id) => own.has(id)) : undefined;
+        if (own && pick.sourceAccounts?.[source.id]?.length && !accounts?.length) return null;
+        const section = await withTimeout(source.collect(userId, range, { signal, timeZone, limit: REVIEW_LIMIT, ...(accounts?.length ? { accounts } : {}) }), SOURCE_TIMEOUT, null);
         if (!section) {
           failed.push(source.name);
           return null;

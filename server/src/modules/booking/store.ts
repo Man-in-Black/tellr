@@ -3,7 +3,7 @@
  * Storno-Tokens liegen nur als SHA-256-Hash in der Datenbank – der Klartext steht ausschließlich im Link des Besuchers.
  */
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
-import type { Booking, BookingLocationKind, BookingPage, BookingPageInput } from '@tellr/shared';
+import { bookingSlugName, type Booking, type BookingLocationKind, type BookingPage, type BookingPageInput } from '@tellr/shared';
 import { config } from '../../config.js';
 import { getDb } from '../../core/db.js';
 import { NotFoundError } from '../../core/errors.js';
@@ -141,21 +141,9 @@ export function slugSuffix(): string {
   return s;
 }
 
-/** Lesbarer Teil: Kleinbuchstaben, Ziffern, Bindestriche (Umlaute umgeschrieben), höchstens 40 Zeichen */
+/** Lesbarer Teil: Kleinbuchstaben, Ziffern, Bindestriche (Umlaute umgeschrieben), höchstens 60 Zeichen */
 export function slugName(input: string): string {
-  const s = input
-    .toLowerCase()
-    .replace(/ä/g, 'ae')
-    .replace(/ö/g, 'oe')
-    .replace(/ü/g, 'ue')
-    .replace(/ß/g, 'ss')
-    .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40)
-    .replace(/-+$/g, '');
-  return s || 'termin';
+  return bookingSlugName(input) || 'termin';
 }
 
 export const pageUrl = (slug: string) => `${config.publicUrl}/book/${slug}`;

@@ -11,7 +11,7 @@ import type { AdminUser, Tenant } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { Avatar, Badge, Button, Card, Checkbox, Dropdown, EmptyState, Field, Input, Modal, PageHeader, Skeleton, Textarea, useConfirm } from '@/components/ui';
 import { cn } from '@/lib/utils';
-import { userScopeKey } from './UsersSection';
+import { userScopeKey } from '@/features/admin/UsersSection';
 
 const tenantsKey = ['admin', 'tenants'] as const;
 const usersKey = ['admin', 'users'] as const;

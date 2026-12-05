@@ -185,3 +185,22 @@ export interface PublicBookingCancelInfo {
 export const BOOKING_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*-[a-z0-9]{8}$/;
 /** Storno-Token (base64url) */
 export const BOOKING_TOKEN_RE = /^[\w-]{32,64}$/;
+
+/** Höchstlänge des lesbaren Adressteils einer Buchungsseite */
+export const BOOKING_SLUG_NAME_MAX = 60;
+
+/** Lesbarer Teil der Adresse: Kleinbuchstaben, Ziffern, Bindestriche (Umlaute umgeschrieben); leer, wenn nichts übrig bleibt */
+export function bookingSlugName(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/ä/g, 'ae')
+    .replace(/ö/g, 'oe')
+    .replace(/ü/g, 'ue')
+    .replace(/ß/g, 'ss')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, BOOKING_SLUG_NAME_MAX)
+    .replace(/-+$/g, '');
+}

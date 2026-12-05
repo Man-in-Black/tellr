@@ -4,9 +4,11 @@
  */
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus, Trash2, Wand2 } from 'lucide-react';
 import {
   BOOKING_LOCATION_LABELS,
+  BOOKING_SLUG_NAME_MAX,
+  bookingSlugName,
   type BookingCalendarRef,
   type BookingLocationKind,
   type BookingPage,
@@ -16,7 +18,7 @@ import {
   type CalendarInfo,
 } from '@tellr/shared';
 import { errorMessage } from '@/lib/api';
-import { useAppInfo } from '@/lib/queries';
+import { useAccountMap, useAppInfo } from '@/lib/queries';
 import { Button, Checkbox, Field, IconButton, Input, Modal, Select, Switch, Textarea } from '@/components/ui';
 import { calKey, calKeyOf, useCalendars } from '@/features/calendar/api';
 import { allTimeZones, bookingApi, browserTimeZone, formatDuration, WEEKDAY_LABELS } from './api';
@@ -43,12 +45,15 @@ const INTERVAL_CHOICES: [number, string][] = [
 /** Montag zuerst */
 const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
 
-function defaults(meetAvailable: boolean, target: CalendarInfo | undefined): BookingPageInput {
+/** Adresse aus dem eigenen Namen und dem Titel, z. B. „max-muster-beratung“ */
+const autoSlug = (userName: string | undefined, title: string) => bookingSlugName(`${userName ?? ''} ${title}`);
+
+function defaults(meetAvailable: boolean, target: CalendarInfo | undefined, userName: string | undefined): BookingPageInput {
   const ref = target ? { accountId: target.accountId, calendarId: target.id } : null;
   return {
     title: 'Besprechung',
     description: '',
-    slugName: '',
+    slugName: autoSlug(userName, 'Besprechung'),
     active: true,
     durations: [30],
     location: { kind: meetAvailable ? 'tellr' : 'phone' },
@@ -78,13 +83,17 @@ const num = (v: string, min: number, max: number) => Math.min(max, Math.max(min,
 export function PageEditor({ page, meetAvailable, onClose, onSaved }: { page: BookingPage | null; meetAvailable: boolean; onClose: () => void; onSaved: () => void }) {
   const { data: calData } = useCalendars();
   const { data: app } = useAppInfo();
+  const accountMap = useAccountMap();
+  const userName = app?.user?.name;
+  // Neue Seite: Adresse folgt Name + Titel, bis sie von Hand geändert wird
+  const [slugAuto, setSlugAuto] = useState(!page);
   const calendars = useMemo(() => calData?.calendars ?? [], [calData]);
   const writable = useMemo(() => calendars.filter((c) => !c.readOnly), [calendars]);
   const [draft, setDraft] = useState<BookingPageInput | null>(() => (page ? toInput(page) : null));
   const [busy, setBusy] = useState(false);
 
   // Neue Seite: Vorgaben, sobald die Kalender geladen sind (Standardkalender als Ziel)
-  const d = draft ?? (calData ? defaults(meetAvailable, writable.find((c) => c.isDefault) ?? writable[0]) : null);
+  const d = draft ?? (calData ? defaults(meetAvailable, writable.find((c) => c.isDefault) ?? writable[0], userName) : null);
   const set = <K extends keyof BookingPageInput>(k: K, v: BookingPageInput[K]) => setDraft({ ...d!, [k]: v });
   const zones = useMemo(() => allTimeZones(d?.timeZone ?? browserTimeZone()), [d?.timeZone]);
 
@@ -95,6 +104,13 @@ export function PageEditor({ page, meetAvailable, onClose, onSaved }: { page: Bo
       </Modal>
     );
   }
+
+  /** Kontoname zum Kalender (bei mehreren Konten zur Unterscheidung) */
+  const accountLabel = (c: CalendarInfo) => {
+    const acc = accountMap.get(c.accountId);
+    return acc ? (acc.email && acc.email !== acc.name ? `${acc.name} · ${acc.email}` : acc.name) : '';
+  };
+  const suggestedSlug = autoSlug(userName, d.title);
 
   const targetInfo = d.targetCalendar ? calendars.find((c) => c.accountId === d.targetCalendar!.accountId && c.id === d.targetCalendar!.calendarId) : undefined;
 
@@ -143,18 +159,48 @@ export function PageEditor({ page, meetAvailable, onClose, onSaved }: { page: Bo
         {/* Allgemein */}
         <section className="space-y-3">
           <Field label="Titel">
-            <Input value={d.title} maxLength={120} onChange={(e) => set('title', e.target.value)} autoFocus />
+            <Input
+              value={d.title}
+              maxLength={120}
+              onChange={(e) => setDraft({ ...d, title: e.target.value, ...(slugAuto ? { slugName: autoSlug(userName, e.target.value) } : {}) })}
+              autoFocus
+            />
           </Field>
           <Field label="Beschreibung" hint="Erscheint auf der Buchungsseite (z. B. Ablauf, was vorzubereiten ist).">
             <Textarea rows={3} value={d.description} maxLength={2000} onChange={(e) => set('description', e.target.value)} />
           </Field>
-          <Field label="Adresse" hint={<span className="break-all">{slugPreview}</span>}>
-            <Input
-              value={d.slugName}
-              maxLength={40}
-              placeholder="z. B. beratung"
-              onChange={(e) => set('slugName', e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'))}
-            />
+          <Field
+            label="Adresse"
+            hint={
+              <span className="break-all">
+                {slugPreview}
+                {slugAuto && ' · wird aus deinem Namen und dem Titel gebildet'}
+              </span>
+            }
+          >
+            <div className="flex items-center gap-2">
+              <Input
+                className="min-w-0 flex-1"
+                value={d.slugName}
+                maxLength={BOOKING_SLUG_NAME_MAX}
+                placeholder="z. B. max-muster-beratung"
+                onChange={(e) => {
+                  setSlugAuto(false);
+                  set('slugName', e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'));
+                }}
+              />
+              {suggestedSlug && d.slugName !== suggestedSlug && (
+                <IconButton
+                  label="Aus Name und Titel bilden"
+                  onClick={() => {
+                    setSlugAuto(!page);
+                    set('slugName', suggestedSlug);
+                  }}
+                >
+                  <Wand2 className="h-4 w-4" />
+                </IconButton>
+              )}
+            </div>
           </Field>
           <Switch checked={d.active} onChange={(v) => set('active', v)} label="Seite ist aktiv (öffentlich buchbar)" />
         </section>
@@ -305,6 +351,7 @@ export function PageEditor({ page, meetAvailable, onClose, onSaved }: { page: Bo
                 <option key={calKeyOf(c)} value={calKeyOf(c)}>
                   {c.name}
                   {c.owner ? ` (${c.owner})` : ''}
+                  {accountLabel(c) ? ` – ${accountLabel(c)}` : ''}
                 </option>
               ))}
             </Select>
@@ -325,8 +372,17 @@ export function PageEditor({ page, meetAvailable, onClose, onSaved }: { page: Bo
                     key={calKeyOf(c)}
                     checked={on}
                     disabled={isTarget}
+                    className="min-w-0"
                     onChange={(v) => set('checkCalendars', v ? [...d.checkCalendars, ref] : d.checkCalendars.filter((r) => !sameRef(r, ref)))}
-                    label={<span className="truncate">{c.name}</span>}
+                    label={
+                      <span className="flex min-w-0 flex-col leading-tight">
+                        <span className="truncate">
+                          {c.name}
+                          {c.owner ? <span className="text-muted"> ({c.owner})</span> : null}
+                        </span>
+                        {accountLabel(c) && <span className="truncate text-xs text-muted">{accountLabel(c)}</span>}
+                      </span>
+                    }
                   />
                 );
               })}

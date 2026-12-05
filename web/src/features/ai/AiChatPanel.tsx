@@ -43,6 +43,7 @@ import {
   type AiChatSession,
 } from './chat-store';
 import { linkTarget, SourceIcon, SourceLink, useKnowledgeSources } from './sources';
+import { ReviewDialog } from './ReviewDialog';
 
 const SUGGESTIONS: Record<'search' | 'global' | 'message' | 'conversation' | 'meeting', string[]> = {
   search: [
@@ -80,6 +81,7 @@ export default function AiChatPanel() {
   const searching = hasMail && session.searchMailbox;
   // Verfügbare Wissensquellen („Frag Tellr“: Wiki, Notizen, Team-Chat, Aufgaben, Kalender …)
   const knowledgeSources = useKnowledgeSources();
+  const [reviewOpen, setReviewOpen] = useState(false);
   const available = knowledgeSources.data ?? [];
   const activeSources = available.filter((k) => session.knowledgeSources.includes(k.id));
 
@@ -150,11 +152,10 @@ export default function AiChatPanel() {
           )}
         </div>
         <HeaderButton
-          label="Was war diese Woche? (Wochenrückblick)"
+          label="Wochenrückblick (Zeitraum und Quellen wählen)"
           onClick={() => {
             setView('chat');
-            stick.current = true;
-            startWeeklyReview({ model: defaults.model });
+            setReviewOpen(true);
           }}
           disabled={busy}
         >
@@ -281,10 +282,7 @@ export default function AiChatPanel() {
             searching={searching}
             sources={activeSources.map((k) => k.name)}
             onPick={(s) => send(s)}
-            onReview={() => {
-              stick.current = true;
-              startWeeklyReview({ model: defaults.model });
-            }}
+            onReview={() => setReviewOpen(true)}
           />
         ) : (
           <div className="space-y-4">
@@ -345,6 +343,14 @@ export default function AiChatPanel() {
       </div>
         </>
       )}
+      <ReviewDialog
+        open={reviewOpen}
+        onClose={() => setReviewOpen(false)}
+        onStart={(opts) => {
+          stick.current = true;
+          startWeeklyReview({ model: defaults.model, ...opts });
+        }}
+      />
     </>
   );
 }

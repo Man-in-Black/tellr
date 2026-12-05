@@ -86,4 +86,8 @@ export interface TranscriptionTestResult {
   ok: boolean;
   models: string[];
   error?: string;
+  /** Ollama: Modelle, die nach ihrem Namen bzw. ihren Fähigkeiten Audio verstehen (Vorschläge) */
+  audioModels?: string[];
+  /** Ollama: Kann Tellr Aufnahmen nach WAV umwandeln (ffmpeg vorhanden)? */
+  ffmpeg?: boolean;
 }

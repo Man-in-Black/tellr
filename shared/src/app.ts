@@ -297,6 +297,25 @@ export interface AiChatContext {
   text: string;
 }
 
+/** Wochenrückblick: Zeitraum und optional Auswahl der Quellen bzw. Konten */
+export interface AiReviewRequest {
+  start: string;
+  end: string;
+  /** Nur diese Quellen (IDs aus /ai/review-sources); fehlt/leer = alle */
+  sources?: string[];
+  /** Je Quelle nur diese Konten (z. B. Postfächer); fehlt/leer = alle Konten der Quelle */
+  sourceAccounts?: Record<string, string[]>;
+}
+
+/** Quelle des Wochenrückblicks (Auswahl im Dialog) */
+export interface AiReviewSourceInfo {
+  id: string;
+  name: string;
+  icon?: string;
+  /** Konten, auf die sich die Quelle einschränken lässt (z. B. Postfächer) */
+  accounts?: { id: string; name: string; email?: string }[];
+}
+
 export interface AiChatRequest {
   /** Verlauf des Chats, die letzte Nachricht ist die aktuelle Frage */
   messages: AiChatTurn[];
@@ -308,7 +327,7 @@ export interface AiChatRequest {
   /** IDs der einzubeziehenden Wissensquellen (Wiki, Notizen, Team-Chat, Aufgaben, Kalender …) */
   knowledgeSources?: string[];
   /** Wochenrückblick: Daten dieses Zeitraums (wichtige Mails, erledigte Aufgaben, Termine, Zeiteinträge) zusammenfassen */
-  review?: { start: string; end: string };
+  review?: AiReviewRequest;
   /** Zeitzone des Browsers (IANA), für Datumsangaben und relative Zeiträume */
   timeZone?: string;
   model?: string;

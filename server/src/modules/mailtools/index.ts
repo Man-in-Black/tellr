@@ -613,6 +613,7 @@ export default defineModule({
 
     /** Konten in Bedingungen und Verschiebe-Aktionen müssen dem Benutzer gehören */
     const checkRuleAccounts = (userId: string, input: z.infer<typeof ruleInputSchema>) => {
+      if (input.accountId) ownAccount(userId, input.accountId);
       for (const c of input.conditions) if (c.field === 'account' && c.value) ctx.accounts.get(userId, c.value);
       for (const a of input.actions) if (a.type === 'move') ownAccount(userId, a.accountId);
     };
@@ -682,14 +683,16 @@ export default defineModule({
 
     /* ───────────── Newsletter ───────────── */
 
-    app.get<{ Querystring: { weeks?: string; accountId?: string } }>('/newsletter', async (req): Promise<NewsletterScan> => {
+    app.get<{ Querystring: { weeks?: string; accountId?: string; accounts?: string } }>('/newsletter', async (req): Promise<NewsletterScan> => {
       const weeks = Math.min(26, Math.max(1, Number(req.query.weeks) || 6));
       const userId = req.user.id;
       if (scanning.has(userId)) throw new AppError(429, 'scan_running', 'Die Suche läuft bereits – bitte einen Moment warten');
       scanning.add(userId);
       try {
         const since = new Date(Date.now() - weeks * 7 * 86_400_000).toISOString();
-        const accs = ctx.accounts.withCapability(userId, 'mail').filter((a) => !req.query.accountId || a.id === req.query.accountId);
+        // Auswahl: accounts=id1,id2 (bzw. älter accountId=id); leer = alle Mail-Konten
+        const wanted = new Set([...String(req.query.accounts ?? '').split(','), String(req.query.accountId ?? '')].map((s) => s.trim()).filter(Boolean).slice(0, 50));
+        const accs = ctx.accounts.withCapability(userId, 'mail').filter((a) => !wanted.size || wanted.has(a.id));
         const known = newsletterStore.all(userId);
         const errors: NewsletterScan['errors'] = [];
         type Group = { accountId: string; address: string; name?: string; count: number; lastDate: string; refs: { folderId: string; id: string }[]; mail: MailProvider };

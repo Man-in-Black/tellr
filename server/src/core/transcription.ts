@@ -6,6 +6,11 @@
  * Einrichtung: Admin → Dienste & Anmeldung → „Spracherkennung“ oder TRANSCRIBE_URL, TRANSCRIBE_MODEL,
  * TRANSCRIBE_API_KEY, TRANSCRIBE_LANGUAGE, TRANSCRIBE_MAX_MB (siehe config.ts).
  *
+ * Anbieter „ollama“ (TRANSCRIBE_PROVIDER=ollama): Ollama bietet denselben Endpunkt für Modelle mit Audio-Eingang, nimmt
+ * laut Dokumentation aber nur WAV an. Andere Formate (WebM/Ogg/MP4 aus Sprachnachrichten und Aufnahmen) wandelt Tellr
+ * deshalb vorher mit ffmpeg in WAV (16 kHz, mono) um – ffmpeg muss dazu auf dem Server liegen (PATH oder
+ * TRANSCRIBE_FFMPEG). Ohne URL wird die Ollama-Adresse des KI-Assistenten verwendet.
+ *
  * Aufrufe laufen über safeFetch: Die vom Admin eingetragene Adresse (Host + Port) darf intern liegen – die Freigabe
  * gilt nur für die Aufrufe dieses Moduls (Option trustedTarget), nicht für Abrufe anderer Module bzw. Benutzer;
  * Weiterleitungen werden nicht verfolgt.
@@ -13,9 +18,14 @@
  * (je Benutzer höchstens MAX_QUEUE_PER_OWNER). Die Datei wird erst gelesen, wenn ihr Auftrag an der Reihe ist.
  */
 import { randomBytes } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { config } from '../config.js';
 import { AppError } from './errors.js';
 import { safeFetch, type ConnectTarget } from './safe-fetch.js';
+import type { TranscriptionTestResult } from '@tellr/shared';
 
 export interface TranscriptionInput {
   data: Buffer;
@@ -58,10 +68,104 @@ const MAX_TEXT = 2_000_000;
 
 const cfg = () => config.transcription;
 
+/** Ollama-Adresse des KI-Assistenten (nur wenn dessen Backend Ollama ist) */
+function aiOllamaUrl(): string {
+  const ai = config.ai;
+  return ai.backend === 'ollama' ? ai.baseUrl : '';
+}
+
+/** Adresse der Spracherkennung; bei Ollama ohne eigene Angabe die des KI-Assistenten */
+function effectiveUrl(): string {
+  const c = cfg();
+  return c.url || (c.provider === 'ollama' ? aiOllamaUrl() : '');
+}
+
 /** Eingerichtet und eingeschaltet? */
 export function transcriptionAvailable(): boolean {
   const c = cfg();
-  return !!c.enabled && /^https?:\/\/[^\s]+$/.test(c.url) && !!c.model;
+  return !!c.enabled && /^https?:\/\/[^\s]+$/.test(effectiveUrl()) && !!c.model;
+}
+
+/* ───────────── Umwandlung nach WAV (für Ollama) ───────────── */
+
+let ffmpegCache: string | null | undefined;
+
+/** Pfad zu ffmpeg (TRANSCRIBE_FFMPEG oder Suche im PATH), null = nicht vorhanden */
+export function ffmpegPath(): string | null {
+  if (ffmpegCache !== undefined) return ffmpegCache;
+  const explicit = process.env.TRANSCRIBE_FFMPEG?.trim();
+  const candidates = explicit ? [explicit] : (process.env.PATH ?? '').split(path.delimiter).filter(Boolean).map((d) => path.join(d, 'ffmpeg'));
+  ffmpegCache = candidates.find((p) => {
+    try {
+      fs.accessSync(p, fs.constants.X_OK);
+      return fs.statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  }) ?? null;
+  return ffmpegCache;
+}
+
+/** RIFF/WAVE-Kopf? */
+const isWav = (data: Buffer) => data.length > 12 && data.toString('ascii', 0, 4) === 'RIFF' && data.toString('ascii', 8, 12) === 'WAVE';
+
+/** Erlaubte Eingangsformate (Demuxer) für ffmpeg */
+const INPUT_FORMATS = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,wav,mp3,flac,aac,caf,amr';
+
+/** Höchstgröße der umgewandelten Datei (Ollama: bis 512 MB) */
+const MAX_WAV_BYTES = 500 * 1024 * 1024;
+
+/**
+ * Audio mit ffmpeg nach WAV (16 kHz, mono, 16 Bit) umwandeln. Über eine temporäre Datei statt stdin, weil MP4 mit
+ * dem Index am Ende nicht aus einem Datenstrom lesbar ist. Keine Shell, feste Argumente, Frist und Größengrenze.
+ */
+async function toWav(bin: string, data: Buffer, deadlineMs: number, signal?: AbortSignal): Promise<Buffer> {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tellr-wav-'));
+  const input = path.join(dir, 'input');
+  try {
+    await fs.promises.writeFile(input, data, { mode: 0o600 });
+    return await new Promise<Buffer>((resolve, reject) => {
+      const proc = spawn(bin, [
+        '-hide_banner', '-loglevel', 'error', '-nostdin',
+        // Nur echte Audio-/Video-Container, keine Playlists (HLS, concat …) und nur die eine Datei: sonst könnte eine
+        // präparierte „Aufnahme“ andere Dateien des Servers oder interne Adressen einlesen
+        '-protocol_whitelist', 'file', '-format_whitelist', INPUT_FORMATS,
+        '-i', input, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-f', 'wav', 'pipe:1'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const chunks: Buffer[] = [];
+      let size = 0;
+      let err = '';
+      const fail = (e: AppError) => {
+        proc.kill('SIGKILL');
+        reject(e);
+      };
+      const timer = setTimeout(() => fail(new AppError(504, 'transcription_convert', 'Umwandlung nach WAV dauerte zu lange')), deadlineMs);
+      const onAbort = () => fail(new AppError(499, 'aborted', 'Abgebrochen'));
+      signal?.addEventListener('abort', onAbort, { once: true });
+      proc.stdout.on('data', (c: Buffer) => {
+        size += c.length;
+        if (size > MAX_WAV_BYTES) return fail(new AppError(413, 'transcription_too_large', 'Die Aufnahme ist für die Spracherkennung zu lang'));
+        chunks.push(c);
+      });
+      proc.stderr.on('data', (c: Buffer) => {
+        if (err.length < 2000) err += c.toString('utf8');
+      });
+      proc.on('error', (e) => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        reject(new AppError(502, 'transcription_convert', `ffmpeg nicht startbar: ${e.message}`));
+      });
+      proc.on('close', (code) => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        if (code === 0 && size > 44) resolve(Buffer.concat(chunks));
+        else reject(new AppError(422, 'transcription_convert', `Audio ließ sich nicht umwandeln${err ? `: ${err.replace(/\s+/g, ' ').trim().slice(0, 200)}` : ''}`));
+      });
+    });
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
 
 export function transcriptionMaxBytes(): number {
@@ -167,20 +271,28 @@ export async function transcribe(source: TranscriptionSource, opts: { owner?: st
     const data = await source.load();
     if (data.length > max) throw tooLarge(max);
     if (!data.length) throw new AppError(400, 'transcription_empty', 'Die Datei ist leer');
-    const file: TranscriptionInput = { data, filename: source.filename, contentType: source.contentType };
     const c = cfg();
+    const url = effectiveUrl();
+    // Frist nach Größe (siehe BASE_DEADLINE_MS/DEADLINE_PER_MB_MS), höchstens MAX_DEADLINE_MS
+    const deadlineMs = Math.min(MAX_DEADLINE_MS, BASE_DEADLINE_MS + Math.ceil(data.length / (1024 * 1024)) * DEADLINE_PER_MB_MS);
+    let file: TranscriptionInput = { data, filename: source.filename, contentType: source.contentType };
+    // Ollama nimmt nur WAV – andere Formate vorher umwandeln (ohne ffmpeg das Original schicken, s. Fehlermeldung unten)
+    const ollama = c.provider === 'ollama';
+    const bin = ollama && !isWav(data) ? ffmpegPath() : null;
+    if (bin) {
+      const wav = await toWav(bin, data, Math.min(deadlineMs, 10 * 60_000), opts.signal);
+      file = { data: wav, filename: `${safeName(source.filename).replace(/\.[^.]*$/, '')}.wav`, contentType: 'audio/wav' };
+    }
     const lang = (opts.language ?? c.language ?? '').trim().toLowerCase();
     const fields: Record<string, string> = { model: c.model, response_format: 'json', temperature: '0' };
     if (lang && lang !== 'auto' && /^[a-z]{2,3}$/.test(lang)) fields.language = lang;
     const { body, contentType } = multipart(fields, file);
     const headers: Record<string, string> = { 'Content-Type': contentType, Accept: 'application/json' };
     if (c.apiKey) headers.Authorization = `Bearer ${c.apiKey}`;
-    // Frist nach Größe (siehe BASE_DEADLINE_MS/DEADLINE_PER_MB_MS), höchstens MAX_DEADLINE_MS
-    const deadlineMs = Math.min(MAX_DEADLINE_MS, BASE_DEADLINE_MS + Math.ceil(data.length / (1024 * 1024)) * DEADLINE_PER_MB_MS);
     let res: Response;
     try {
-      res = await safeFetch(transcriptionEndpoint(c.url), {
-        trustedTarget: trustedTarget(c.url),
+      res = await safeFetch(transcriptionEndpoint(url), {
+        trustedTarget: trustedTarget(url),
         method: 'POST',
         headers,
         body,
@@ -200,7 +312,15 @@ export async function transcribe(source: TranscriptionSource, opts: { owner?: st
     const text = await res.text();
     if (res.status >= 300 && res.status < 400) throw new AppError(502, 'transcription_error', 'Spracherkennung: unerwartete Weiterleitung');
     if (!res.ok) {
-      throw new AppError(502, 'transcription_error', `Spracherkennung: ${serverMessage(text) || `HTTP ${res.status}`}`, { status: res.status });
+      const hint =
+        ollama && res.status === 404 && /model/i.test(text)
+          ? ` – Modell „${c.model}“ fehlt in Ollama (ollama pull ${c.model})`
+          : ollama && res.status === 404
+            ? ' – diese Ollama-Version bietet keine Spracherkennung, bitte Ollama aktualisieren'
+            : ollama && !isWav(file.data) && !bin
+              ? ' – Ollama nimmt nur WAV an; auf dem Tellr-Server fehlt ffmpeg zum Umwandeln'
+              : '';
+      throw new AppError(502, 'transcription_error', `Spracherkennung: ${serverMessage(text) || `HTTP ${res.status}`}${hint}`, { status: res.status });
     }
     let out: { text?: unknown; language?: unknown; duration?: unknown } = {};
     try {
@@ -223,9 +343,11 @@ export async function transcribe(source: TranscriptionSource, opts: { owner?: st
  * Verbindung prüfen (Admin): GET <url>/v1/models mit dem API-Schlüssel. Wie beim KI-Test: Der gespeicherte Schlüssel
  * geht nur an die gespeicherte Adresse – für eine andere Adresse muss er mitgeschickt werden.
  */
-export async function testTranscription(input: { url?: string; apiKey?: string }): Promise<{ ok: boolean; models: string[]; error?: string }> {
+export async function testTranscription(input: { url?: string; apiKey?: string; provider?: 'openai' | 'ollama' }): Promise<TranscriptionTestResult> {
   const saved = cfg();
-  const url = (input.url?.trim() || saved.url).replace(/(?<!\/)\/+$/, '');
+  const provider = input.provider ?? saved.provider;
+  const url = (input.url?.trim() || saved.url || (provider === 'ollama' ? aiOllamaUrl() : '')).replace(/(?<!\/)\/+$/, '');
+  if (provider === 'ollama' && /^https?:\/\/[^\s]+$/.test(url)) return testOllama(url);
   if (!/^https?:\/\/[^\s]+$/.test(url)) return { ok: false, models: [], error: 'Bitte eine gültige http(s)-URL angeben' };
   const sameUrl = url === saved.url.replace(/(?<!\/)\/+$/, '');
   if (!input.apiKey && saved.apiKey && !sameUrl) {
@@ -254,5 +376,45 @@ export async function testTranscription(input: { url?: string; apiKey?: string }
     return { ok: true, models };
   } catch (err) {
     return { ok: false, models: [], error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** Modellnamen, die erfahrungsgemäß Audio verstehen (Vorschläge, wenn Ollama keine Fähigkeiten meldet) */
+const AUDIO_NAME = /whisper|audio|omni|voxtral|gemma3n|gemma4:e[24]b|parakeet|canary|speech|asr/i;
+
+/**
+ * Ollama prüfen (Admin): Modelle über /api/tags, Audio-Fähigkeit über /api/show (capabilities enthält „audio“) bzw.
+ * den Namen. Ohne SSRF-Sperre wie der KI-Test (nur Super-Admins), ohne Weiterleitungen.
+ */
+async function testOllama(url: string): Promise<TranscriptionTestResult> {
+  const base = url.replace(/\/v1$/i, '');
+  const ffmpeg = !!ffmpegPath();
+  try {
+    const res = await fetch(`${base}/api/tags`, { redirect: 'manual', signal: AbortSignal.timeout(8_000) });
+    const text = await res.text();
+    if (!res.ok) return { ok: false, models: [], ffmpeg, error: serverMessage(text) || `HTTP ${res.status}` };
+    const j = JSON.parse(text) as { models?: { name?: unknown }[] };
+    const models = (j.models ?? []).map((m) => m.name).filter((n): n is string => typeof n === 'string').slice(0, 200);
+    const audio = await Promise.all(
+      models.slice(0, 60).map(async (name) => {
+        try {
+          const r = await fetch(`${base}/api/show`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: name }),
+            redirect: 'manual',
+            signal: AbortSignal.timeout(5_000),
+          });
+          const info = (await r.json()) as { capabilities?: unknown };
+          if (Array.isArray(info.capabilities) && info.capabilities.includes('audio')) return name;
+        } catch {
+          /* Fähigkeiten unbekannt – Name entscheidet */
+        }
+        return AUDIO_NAME.test(name) ? name : null;
+      }),
+    );
+    return { ok: true, models, audioModels: audio.filter((n): n is string => !!n), ffmpeg };
+  } catch (err) {
+    return { ok: false, models: [], ffmpeg, error: err instanceof Error ? err.message : String(err) };
   }
 }

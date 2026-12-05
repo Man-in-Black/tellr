@@ -28,5 +28,6 @@ import teaminbox from './teaminbox/index.js';
 import backup from './backup/index.js';
 import transcribe from './transcribe/index.js';
 import mailtools from './mailtools/index.js';
+import tenantsModule from './tenants/index.js';
 
-export const allModules: ServerModule[] = [microsoft, google, imap, dav, smime, ai, notifications, mailcow, mailarchiver, search, chat, triage, threecx, timetrack, meet, paperless, localtasks, bookstack, notes, booking, timeline, teaminbox, backup, transcribe, mailtools];
+export const allModules: ServerModule[] = [microsoft, google, imap, dav, smime, ai, notifications, mailcow, mailarchiver, search, chat, triage, threecx, timetrack, meet, paperless, localtasks, bookstack, notes, booking, timeline, teaminbox, backup, transcribe, mailtools, tenantsModule];

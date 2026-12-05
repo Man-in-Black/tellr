@@ -676,12 +676,19 @@ function PlacesCard({ draft, field, googleKey }: { draft: Record<string, Value>;
 
 function TranscriptionCard({ draft, field }: { draft: Record<string, Value>; field: (name: string) => FieldProps }) {
   const enabled = field('enabled');
+  const provider = field('provider');
+  const model = field('model');
+  const isOllama = draft.provider === 'ollama';
   const [test, setTest] = useState<TranscriptionTestResult | null>(null);
   const run = useMutation({
     mutationFn: () =>
       api<TranscriptionTestResult>('/transcribe/admin/test', {
         method: 'POST',
-        body: { url: String(draft.url ?? ''), ...(String(draft.apiKey ?? '').trim() ? { apiKey: String(draft.apiKey) } : {}) },
+        body: {
+          url: String(draft.url ?? ''),
+          provider: isOllama ? 'ollama' : 'openai',
+          ...(String(draft.apiKey ?? '').trim() && !isOllama ? { apiKey: String(draft.apiKey) } : {}),
+        },
       }),
     onSuccess: setTest,
     onError: (err) => setTest({ ok: false, models: [], error: errorMessage(err) }),
@@ -690,15 +697,42 @@ function TranscriptionCard({ draft, field }: { draft: Record<string, Value>; fie
     <Card
       icon={<AudioLines />}
       title="Spracherkennung (Transkription)"
-      description="Wandelt Sprachnachrichten, Audio-Anhänge und Anrufaufnahmen in Text um – über eine OpenAI-kompatible Schnittstelle (/v1/audio/transcriptions), z. B. Speaches/faster-whisper lokal. Zusammenfassung und Aufgaben übernimmt danach der KI-Assistent."
-      actions={draft.enabled && draft.url ? <Badge tone="success">Aktiv</Badge> : <Badge>Aus</Badge>}
+      description="Wandelt Sprachnachrichten, Audio-Anhänge und Anrufaufnahmen in Text um – über eine OpenAI-kompatible Schnittstelle (/v1/audio/transcriptions), z. B. Speaches/faster-whisper lokal, oder über Ollama mit einem Audio-Modell. Zusammenfassung und Aufgaben übernimmt danach der KI-Assistent."
+      actions={draft.enabled && (draft.url || isOllama) ? <Badge tone="success">Aktiv</Badge> : <Badge>Aus</Badge>}
     >
       <SettingRow label={<Label text="Spracherkennung aktivieren" {...enabled} />} hint="Blendet „Transkribieren“ im Chat und an Aufnahmen ein.">
         <Switch checked={!!draft.enabled} onChange={(v) => enabled.onChange(v)} />
       </SettingRow>
-      <FieldRow label="Server-URL" {...field('url')} placeholder="http://speaches:8000" hint="Mit oder ohne /v1. Interne Adressen sind erlaubt (nur genau dieser Host und Port)." />
-      <FieldRow label="Modell" {...field('model')} placeholder="Systran/faster-whisper-small" />
-      <FieldRow label="API-Schlüssel (optional)" {...field('apiKey')} />
+      <SettingRow label={<Label text="Anbieter" {...provider} />}>
+        <Select
+          className="w-full sm:w-56"
+          value={isOllama ? 'ollama' : 'openai'}
+          onChange={(e) => {
+            provider.onChange(e.target.value);
+            setTest(null);
+          }}
+        >
+          <option value="openai">OpenAI-kompatibel (Speaches, faster-whisper, LocalAI …)</option>
+          <option value="ollama">Ollama</option>
+        </Select>
+      </SettingRow>
+      <FieldRow
+        label="Server-URL"
+        {...field('url')}
+        placeholder={isOllama ? 'leer = Ollama des KI-Assistenten' : 'http://speaches:8000'}
+        hint={
+          isOllama
+            ? 'Ollama-Adresse, z. B. http://ollama:11434 – leer lassen, um die Adresse des KI-Assistenten zu verwenden. Interne Adressen sind erlaubt.'
+            : 'Mit oder ohne /v1. Interne Adressen sind erlaubt (nur genau dieser Host und Port).'
+        }
+      />
+      <FieldRow
+        label="Modell"
+        {...model}
+        placeholder={isOllama ? 'Audio-Modell aus Ollama' : 'Systran/faster-whisper-small'}
+        hint={isOllama ? 'Ein Modell mit Audio-Eingang (vorher mit „ollama pull“ laden). „Verbindung testen“ schlägt passende Modelle vor.' : undefined}
+      />
+      {!isOllama && <FieldRow label="API-Schlüssel (optional)" {...field('apiKey')} />}
       <FieldRow label="Sprache" {...field('language')} placeholder="de" hint="ISO-Code wie de oder en – auto = automatisch erkennen." />
       <FieldRow label="Höchstgröße je Datei (MB)" {...field('maxMb')} placeholder="100" />
       <div className="flex flex-wrap items-center gap-3 pt-3">
@@ -707,10 +741,41 @@ function TranscriptionCard({ draft, field }: { draft: Record<string, Value>; fie
         </Button>
         {test && (
           <span className={cn('text-xs', test.ok ? 'text-success' : 'text-danger')}>
-            {test.ok ? `Verbunden${test.models.length ? ` – Modelle: ${test.models.slice(0, 8).join(', ')}${test.models.length > 8 ? ' …' : ''}` : ''}` : test.error}
+            {test.ok
+              ? isOllama
+                ? `Verbunden – ${test.models.length} Modelle, davon ${test.audioModels?.length ?? 0} mit Audio`
+                : `Verbunden${test.models.length ? ` – Modelle: ${test.models.slice(0, 8).join(', ')}${test.models.length > 8 ? ' …' : ''}` : ''}`
+              : test.error}
           </span>
         )}
       </div>
+      {isOllama && test?.ok && (
+        <div className="space-y-2 pt-3 text-xs">
+          {test.audioModels?.length ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-muted">Audio-Modelle:</span>
+              {test.audioModels.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => model.onChange(m)}
+                  className={cn('rounded-full border px-2 py-0.5 hover:bg-hover', draft.model === m ? 'border-primary text-primary' : 'border-border')}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="text-warning">Kein Modell mit Audio-Eingang gefunden – bitte eines in Ollama laden (z. B. ein Whisper- oder Omni-Modell).</p>
+          )}
+          {test.ffmpeg === false && (
+            <p className="text-warning">
+              Auf dem Tellr-Server fehlt ffmpeg. Ollama nimmt nur WAV an – Sprachnachrichten (WebM/Ogg) und Aufnahmen (MP4/Ogg) lassen sich ohne ffmpeg nicht
+              umwandeln. ffmpeg im Container nachinstallieren (siehe README) oder einen OpenAI-kompatiblen Server verwenden.
+            </p>
+          )}
+        </div>
+      )}
     </Card>
   );
 }

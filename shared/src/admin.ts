@@ -357,7 +357,7 @@ export interface ServiceSettingsView {
     'enabled' | 'issuer' | 'clientId' | 'clientSecret' | 'scopes' | 'buttonLabel' | 'passwordLogin' | 'autoCreate' | 'allowedGroup' | 'adminGroup' | 'logoutAtProvider',
     ServiceFieldState
   >;
-  transcription: Record<'enabled' | 'url' | 'model' | 'apiKey' | 'language' | 'maxMb', ServiceFieldState>;
+  transcription: Record<'enabled' | 'provider' | 'url' | 'model' | 'apiKey' | 'language' | 'maxMb', ServiceFieldState>;
   publicUrl: string;
   redirectUri: string;
   /** Redirect-URI für die Anmeldung per SSO (OIDC) */

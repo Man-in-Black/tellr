@@ -142,7 +142,7 @@ async function run(fileId: string, userId: string) {
 export default defineModule({
   id: 'transcribe',
   name: 'Spracherkennung',
-  description: 'Transkription von Sprachnachrichten und Audio-Anhängen im Team-Chat über eine OpenAI-kompatible Schnittstelle (z. B. Speaches/faster-whisper)',
+  description: 'Transkription von Sprachnachrichten und Audio-Anhängen im Team-Chat über eine OpenAI-kompatible Schnittstelle (z. B. Speaches/faster-whisper) oder Ollama mit Audio-Modell',
   migrations,
   /** Feature-Flag nur bei eingerichteter Spracherkennung */
   get features() {
@@ -209,7 +209,7 @@ export default defineModule({
     /** Verbindung zur Spracherkennung prüfen (Admin, auch mit noch nicht gespeicherten Werten) */
     app.post('/admin/test', async (req): Promise<TranscriptionTestResult> => {
       requireAdmin(req);
-      const b = parse(z.object({ url: z.string().max(2000).optional(), apiKey: z.string().max(2000).optional() }), req.body ?? {});
+      const b = parse(z.object({ url: z.string().max(2000).optional(), apiKey: z.string().max(2000).optional(), provider: z.enum(['openai', 'ollama']).optional() }), req.body ?? {});
       return testTranscription(b);
     });
   },

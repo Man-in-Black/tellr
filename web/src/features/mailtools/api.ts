@@ -27,7 +27,7 @@ export const toolKeys = {
   snoozes: ['mail', 'tools', 'snoozes'] as const,
   followups: ['mail', 'tools', 'followups'] as const,
   rules: ['mailtools', 'rules'] as const,
-  newsletter: (weeks: number) => ['mailtools', 'newsletter', weeks] as const,
+  newsletter: (weeks: number, accounts: string[] = []) => ['mailtools', 'newsletter', weeks, [...accounts].sort().join(',')] as const,
 };
 
 /* ───────────────────────────── Zeitvorschläge ───────────────────────────── */
@@ -189,7 +189,8 @@ export const applyRules = (ruleId?: string) => api<MailRuleApplyResult>('/mailto
 
 /* ───────────────────────────── Newsletter ───────────────────────────── */
 
-export const scanNewsletters = (weeks: number) => api<NewsletterScan>('/mailtools/newsletter', { query: { weeks: String(weeks) } });
+export const scanNewsletters = (weeks: number, accounts: string[] = []) =>
+  api<NewsletterScan>('/mailtools/newsletter', { query: { weeks: String(weeks), ...(accounts.length ? { accounts: accounts.join(',') } : {}) } });
 /** confirmTarget: bestätigtes Abmeldeziel (nötig, wenn es nicht zur Absenderdomain passt) */
 export const unsubscribeSender = (accountId: string, address: string, confirmTarget?: string) =>
   api<UnsubscribeResult>('/mailtools/newsletter/unsubscribe', { method: 'POST', body: { accountId, address, ...(confirmTarget ? { confirmTarget } : {}) } });

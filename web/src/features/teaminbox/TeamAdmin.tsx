@@ -9,7 +9,7 @@ import { Pencil, Plus, Trash2, Users } from 'lucide-react';
 import type { Tenant, TeamAutoOnReply, TeamInboxAdmin, TeamInboxInput } from '@tellr/shared';
 import { Badge, Button, Card, Checkbox, EmptyState, Field, IconButton, Input, Modal, PageHeader, Select, Spinner, useConfirm } from '@/components/ui';
 import { api, errorMessage } from '@/lib/api';
-import { useAppInfo } from '@/lib/queries';
+import { useAppInfo, useFeature } from '@/lib/queries';
 import { createBox, deleteBox, fetchAdminBoxes, fetchAdminDirectory, teamKeys, updateBox } from './api';
 
 const AUTO_LABELS: Record<TeamAutoOnReply, string> = {
@@ -21,8 +21,9 @@ const AUTO_LABELS: Record<TeamAutoOnReply, string> = {
 /** Mandanten zur Auswahl – nur für Super-Admins bei mehreren Mandanten (delegierte Verwalter: immer der eigene) */
 function useTenantChoices(): Tenant[] {
   const superAdmin = !!useAppInfo().data?.user?.isAdmin;
-  const { data } = useQuery({ queryKey: ['admin', 'tenants'], queryFn: () => api<Tenant[]>('/admin/tenants'), enabled: superAdmin });
-  return superAdmin && (data?.length ?? 0) > 1 ? data! : [];
+  const tenantsOn = useFeature('tenants');
+  const { data } = useQuery({ queryKey: ['admin', 'tenants'], queryFn: () => api<Tenant[]>('/admin/tenants'), enabled: superAdmin && tenantsOn });
+  return superAdmin && tenantsOn && (data?.length ?? 0) > 1 ? data! : [];
 }
 
 /** Verzeichnis (Benutzer, Gruppen) eines Mandanten */

@@ -33,6 +33,8 @@ export const ruleInputSchema = z
     conditions: z.array(conditionSchema).min(1, 'Mindestens eine Bedingung').max(MAIL_RULE_LIMITS.conditions),
     actions: z.array(actionSchema).min(1, 'Mindestens eine Aktion').max(MAIL_RULE_LIMITS.actions),
     stop: z.boolean().default(false),
+    /** Nur für dieses Konto (leer = alle Konten) */
+    accountId: z.string().min(1).max(200).nullish(),
   })
   .superRefine((r, ctx) => {
     r.conditions.forEach((c, i) => {
@@ -54,6 +56,7 @@ interface Row {
   conditions_json: string;
   actions_json: string;
   stop: number;
+  account_id: string | null;
 }
 
 const toRule = (r: Row): MailRule => ({
@@ -65,6 +68,7 @@ const toRule = (r: Row): MailRule => ({
   actions: parseJson<MailRuleAction[]>(r.actions_json, []),
   stop: !!r.stop,
   sort: r.sort,
+  accountId: r.account_id ?? null,
 });
 
 /** Aktive Regeln je Benutzer (Cache, bei jeder Änderung geleert) */
@@ -100,8 +104,8 @@ export const rulesStore = {
     if (n >= MAIL_RULE_LIMITS.rules) throw new BadRequestError(`Höchstens ${MAIL_RULE_LIMITS.rules} Regeln möglich`);
     const id = randomUUID();
     db.prepare(
-      `INSERT INTO mail_rules (id, user_id, name, enabled, sort, match_all, conditions_json, actions_json, stop) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(id, userId, input.name, input.enabled ? 1 : 0, maxSort + 1, input.matchAll ? 1 : 0, JSON.stringify(input.conditions), JSON.stringify(input.actions), input.stop ? 1 : 0);
+      `INSERT INTO mail_rules (id, user_id, name, enabled, sort, match_all, conditions_json, actions_json, stop, account_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(id, userId, input.name, input.enabled ? 1 : 0, maxSort + 1, input.matchAll ? 1 : 0, JSON.stringify(input.conditions), JSON.stringify(input.actions), input.stop ? 1 : 0, input.accountId ?? null);
     cache.delete(userId);
     return this.get(userId, id);
   },
@@ -109,8 +113,8 @@ export const rulesStore = {
   update(userId: string, id: string, input: MailRuleInput): MailRule {
     this.get(userId, id);
     getDb()
-      .prepare(`UPDATE mail_rules SET name = ?, enabled = ?, match_all = ?, conditions_json = ?, actions_json = ?, stop = ? WHERE id = ? AND user_id = ?`)
-      .run(input.name, input.enabled ? 1 : 0, input.matchAll ? 1 : 0, JSON.stringify(input.conditions), JSON.stringify(input.actions), input.stop ? 1 : 0, id, userId);
+      .prepare(`UPDATE mail_rules SET name = ?, enabled = ?, match_all = ?, conditions_json = ?, actions_json = ?, stop = ?, account_id = ? WHERE id = ? AND user_id = ?`)
+      .run(input.name, input.enabled ? 1 : 0, input.matchAll ? 1 : 0, JSON.stringify(input.conditions), JSON.stringify(input.actions), input.stop ? 1 : 0, input.accountId ?? null, id, userId);
     cache.delete(userId);
     return this.get(userId, id);
   },
@@ -168,6 +172,7 @@ function conditionMatches(c: MailRuleCondition, m: MessageSummary, accountId: st
 
 export function ruleMatches(rule: MailRule, m: MessageSummary, accountId: string): boolean {
   if (!rule.conditions.length) return false;
+  if (rule.accountId && rule.accountId !== accountId) return false;
   return rule.matchAll ? rule.conditions.every((c) => conditionMatches(c, m, accountId)) : rule.conditions.some((c) => conditionMatches(c, m, accountId));
 }
 
@@ -197,7 +202,7 @@ export const rulesConfigSection: ConfigSection = userTableSection({
   order: 65,
   table: 'mail_rules',
   conflict: ['id'],
-  columns: ['id', 'name', 'enabled', 'sort', 'match_all', 'conditions_json', 'actions_json', 'stop'],
+  columns: ['id', 'name', 'enabled', 'sort', 'match_all', 'conditions_json', 'actions_json', 'stop', 'account_id'],
   maxRows: MAIL_RULE_LIMITS.rules,
   naturalKey: ['name'],
   prepare(row, ctx) {
@@ -208,6 +213,7 @@ export const rulesConfigSection: ConfigSection = userTableSection({
       conditions: parseJson(typeof row.conditions_json === 'string' ? row.conditions_json : null, []),
       actions: parseJson(typeof row.actions_json === 'string' ? row.actions_json : null, []),
       stop: !!row.stop,
+      accountId: typeof row.account_id === 'string' && row.account_id ? row.account_id : null,
     });
     if (!parsed.success) return `Mailregel „${String(row.name ?? '').slice(0, 80)}“ ungültig – übersprungen`;
     const r = parsed.data;
@@ -216,14 +222,16 @@ export const rulesConfigSection: ConfigSection = userTableSection({
     row.match_all = r.matchAll ? 1 : 0;
     row.stop = r.stop ? 1 : 0;
     row.sort = Number.isInteger(row.sort) ? row.sort : 0;
+    const ruleAccount = r.accountId ? remapAccount(r.accountId, ctx) : null;
     const conditions = r.conditions.map((c) => (c.field === 'account' && c.value ? { ...c, value: remapAccount(c.value, ctx) } : c));
     const actions = r.actions.map((a) => (a.type === 'move' ? { ...a, accountId: remapAccount(a.accountId, ctx) } : a));
     // Verweise nur auf eigene Konten (wie beim Anlegen über die API)
     const own = (id: string) => ctx.app.accounts.findById(id)?.userId === ctx.userId;
-    const foreign = [...conditions.flatMap((c) => (c.field === 'account' && c.value ? [c.value] : [])), ...actions.flatMap((a) => (a.type === 'move' ? [a.accountId] : []))].some(
+    const foreign = [...(ruleAccount ? [ruleAccount] : []), ...conditions.flatMap((c) => (c.field === 'account' && c.value ? [c.value] : [])), ...actions.flatMap((a) => (a.type === 'move' ? [a.accountId] : []))].some(
       (id) => !own(id),
     );
     if (foreign) return `Mailregel „${r.name.slice(0, 80)}“ verweist auf ein Konto, das hier nicht vorhanden ist – übersprungen`;
+    row.account_id = ruleAccount;
     row.conditions_json = JSON.stringify(conditions);
     row.actions_json = JSON.stringify(actions);
   },

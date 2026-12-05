@@ -360,6 +360,8 @@ export interface MenuItem {
   hint?: ReactNode;
   /** Häkchen anzeigen (Auswahlmenüs) */
   checked?: boolean;
+  /** Menü nach dem Klick offen lassen (Mehrfachauswahl) */
+  keepOpen?: boolean;
 }
 
 export function Dropdown({
@@ -405,7 +407,7 @@ export function Dropdown({
         type="button"
         disabled={it.disabled}
         onClick={() => {
-          setOpen(false);
+          if (!it.keepOpen) setOpen(false);
           it.onClick?.();
         }}
         className={cn(

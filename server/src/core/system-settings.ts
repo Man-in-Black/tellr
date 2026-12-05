@@ -91,6 +91,7 @@ export const SERVICE_FIELDS: { [K in ServiceKey]: Record<keyof ServiceConfig[K],
   },
   transcription: {
     enabled: { type: 'boolean', env: ['TRANSCRIBE_ENABLED'] },
+    provider: { type: 'enum', env: ['TRANSCRIBE_PROVIDER'], options: ['openai', 'ollama'] },
     url: { type: 'string', env: ['TRANSCRIBE_URL'], validate: urlCheck, sendsSecret: 'apiKey' },
     model: { type: 'string', env: ['TRANSCRIBE_MODEL'] },
     apiKey: { type: 'secret', env: ['TRANSCRIBE_API_KEY'] },

@@ -1,5 +1,6 @@
 import { TENANT_ADMIN_PERMISSION, type AccountTypeInfo, type ModuleInfo, type PermissionInfo } from '@tellr/shared';
 import type { AccountTypeDefinition, ServerModule } from './module.js';
+import { tenantsModuleActive } from './tenants.js';
 
 /** Hält alle geladenen Module und deren Kontotypen. */
 export class Registry {
@@ -46,9 +47,11 @@ export class Registry {
         module: 'users',
         moduleName: 'Benutzer',
         kind: 'manage',
-        label: 'Mandanten-Admin',
+        label: tenantsModuleActive() ? 'Mandanten-Admin' : 'Benutzer-Admin',
         description:
-          'Benutzer des eigenen Mandanten verwalten: anlegen, sperren, Passwort und 2FA zurücksetzen, Rollen vergeben (nur Rollen mit eigenen Berechtigungen), Audit-Log des Mandanten',
+          tenantsModuleActive()
+            ? 'Benutzer des eigenen Mandanten verwalten: anlegen, sperren, Passwort und 2FA zurücksetzen, Rollen vergeben (nur Rollen mit eigenen Berechtigungen), Audit-Log des Mandanten'
+            : 'Benutzer verwalten: anlegen, sperren, Passwort und 2FA zurücksetzen, Rollen vergeben (nur Rollen mit eigenen Berechtigungen), Audit-Log',
       },
     ];
     return core.concat(this.modules.flatMap((m) =>

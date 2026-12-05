@@ -33,6 +33,7 @@ const emptyRule = (): MailRuleInput => ({
   conditions: [{ field: 'from', value: '' }],
   actions: [{ type: 'markRead' }],
   stop: false,
+  accountId: null,
 });
 
 function FolderSelect({ accountId, value, onChange }: { accountId: string; value: string; onChange: (folderId: string, name: string) => void }) {
@@ -78,7 +79,7 @@ export function RuleEditorDialog({
 
   useEffect(() => {
     if (!open) return;
-    if (rule) setDraft({ name: rule.name, enabled: rule.enabled, matchAll: rule.matchAll, conditions: rule.conditions, actions: rule.actions, stop: rule.stop });
+    if (rule) setDraft({ name: rule.name, enabled: rule.enabled, matchAll: rule.matchAll, conditions: rule.conditions, actions: rule.actions, stop: rule.stop, accountId: rule.accountId });
     else setDraft({ ...emptyRule(), ...prefill });
   }, [open, rule, prefill]);
 
@@ -87,7 +88,7 @@ export function RuleEditorDialog({
   const setAction = (i: number, a: MailRuleAction) => patch({ actions: draft.actions.map((x, j) => (j === i ? a : x)) });
 
   const newAction = (type: MailRuleActionType): MailRuleAction =>
-    type === 'move' ? { type: 'move', accountId: accounts[0]?.id ?? '', folderId: '' } : ({ type } as MailRuleAction);
+    type === 'move' ? { type: 'move', accountId: draft.accountId || accounts[0]?.id || '', folderId: '' } : ({ type } as MailRuleAction);
 
   const problems: string[] = [];
   if (!draft.name.trim()) problems.push('Name fehlt');
@@ -121,7 +122,7 @@ export function RuleEditorDialog({
       onClose={onClose}
       size="lg"
       title={rule ? 'Regel bearbeiten' : 'Neue Regel'}
-      description="Gilt für neue Mails im Posteingang aller Konten."
+      description={draft.accountId ? 'Gilt für neue Mails im Posteingang des gewählten Kontos.' : 'Gilt für neue Mails im Posteingang aller Konten.'}
       footer={
         <>
           {problems.length > 0 && <span className="mr-auto self-center text-xs text-muted">{problems[0]}</span>}
@@ -136,6 +137,30 @@ export function RuleEditorDialog({
         <Field label="Name">
           <Input value={draft.name} maxLength={200} onChange={(e) => patch({ name: e.target.value })} placeholder="z. B. Rechnungen ablegen" autoFocus />
         </Field>
+
+        {(accounts.length > 1 || draft.accountId) && (
+          <Field label="Gilt für">
+            <Select
+              value={draft.accountId ?? ''}
+              onChange={(e) => {
+                const accountId = e.target.value || null;
+                // Verschiebe-Ziel auf das gewählte Konto umstellen – in anderen Konten würde es nie greifen
+                const actions = accountId
+                  ? draft.actions.map((a): MailRuleAction => (a.type === 'move' && a.accountId !== accountId ? { type: 'move', accountId, folderId: '' } : a))
+                  : draft.actions;
+                patch({ accountId, actions });
+              }}
+            >
+              <option value="">Alle Konten</option>
+              {accounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name} ({a.email})
+                </option>
+              ))}
+              {draft.accountId && !accounts.some((a) => a.id === draft.accountId) && <option value={draft.accountId}>(Konto nicht mehr vorhanden)</option>}
+            </Select>
+          </Field>
+        )}
 
         <div>
           <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
@@ -210,7 +235,7 @@ export function RuleEditorDialog({
                 </Select>
                 {a.type === 'move' && (
                   <>
-                    {accounts.length > 1 && (
+                    {accounts.length > 1 && !draft.accountId && (
                       <Select className="w-48!" value={a.accountId} onChange={(e) => setAction(i, { type: 'move', accountId: e.target.value, folderId: '' })}>
                         {accounts.map((acc) => (
                           <option key={acc.id} value={acc.id}>

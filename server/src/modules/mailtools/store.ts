@@ -96,6 +96,10 @@ export const migrations = [
       );
     `,
   },
+  {
+    id: 'mailtools-005-rule-account',
+    sql: `ALTER TABLE mail_rules ADD COLUMN account_id TEXT;`,
+  },
 ];
 
 export function parseJson<T>(raw: string | null | undefined, fallback: T): T {

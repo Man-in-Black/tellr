@@ -5,7 +5,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
-import type { AiChatContext, AiChatEvent, AiChatRecord, AiChatRequest, AiChatSource, AiKnowledgeSource, MessageDetail } from '@tellr/shared';
+import type { AiChatContext, AiChatEvent, AiChatRecord, AiChatRequest, AiChatSource, AiKnowledgeSource, AiReviewRequest, MessageDetail } from '@tellr/shared';
 import { ApiError, api, apiUrl, errorMessage } from '@/lib/api';
 import { pathId, type MessageRef } from '@/features/mail/api';
 import { closeSidePanelIf, openSidePanel } from '@/layout/side-panel-store';
@@ -30,7 +30,7 @@ export interface AiChatMessage {
   error?: string;
   streaming?: boolean;
   /** Nur im Browser: Frage war ein Wochenrückblick (für „Neu generieren“) */
-  review?: { start: string; end: string };
+  review?: AiReviewRequest;
 }
 
 /** Womit der Chat geöffnet wird: ohne Kontext = globaler Chat */
@@ -412,7 +412,7 @@ async function streamEvents(body: AiChatRequest, onEvent: (e: AiChatEvent) => vo
 }
 
 /** Frage senden (oder mit text=undefined die letzte Antwort neu erzeugen) */
-export async function sendAiChat(text: string | undefined, opts: { model?: string; search: boolean; knowledgeSources?: string[]; review?: { start: string; end: string } }) {
+export async function sendAiChat(text: string | undefined, opts: { model?: string; search: boolean; knowledgeSources?: string[]; review?: AiReviewRequest }) {
   if (state.session.messages.some((m) => m.streaming)) return;
   let messages = state.session.messages;
   if (text === undefined) {
@@ -482,23 +482,56 @@ export async function sendAiChat(text: string | undefined, opts: { model?: strin
   }
 }
 
-/** Beginn der laufenden Woche (Montag 00:00, lokale Zeit) bis jetzt */
-function currentWeek(): { start: string; end: string } {
+export type ReviewPeriod = 'week' | 'lastWeek' | 'days7' | 'days14';
+
+export const REVIEW_PERIOD_LABELS: Record<ReviewPeriod, string> = {
+  week: 'Diese Woche',
+  lastWeek: 'Letzte Woche',
+  days7: 'Letzte 7 Tage',
+  days14: 'Letzte 14 Tage',
+};
+
+const REVIEW_QUESTIONS: Record<ReviewPeriod, string> = {
+  week: 'Was war diese Woche?',
+  lastWeek: 'Was war letzte Woche?',
+  days7: 'Was war in den letzten 7 Tagen?',
+  days14: 'Was war in den letzten 14 Tagen?',
+};
+
+/** Zeitraum des Rückblicks (lokale Zeit). „Diese Woche“ = Montag 00:00 bis jetzt */
+export function reviewRange(period: ReviewPeriod): { start: string; end: string } {
   const now = new Date();
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (period === 'days7' || period === 'days14') {
+    const start = new Date(today);
+    start.setDate(start.getDate() - (period === 'days7' ? 6 : 13));
+    return { start: start.toISOString(), end: now.toISOString() };
+  }
+  const monday = new Date(today);
+  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+  if (period === 'lastWeek') {
+    const start = new Date(monday);
+    start.setDate(start.getDate() - 7);
+    return { start: start.toISOString(), end: monday.toISOString() };
+  }
   // Am Montagmorgen ist die Woche noch leer → die vergangene Woche zusammenfassen
-  if (now.getTime() - start.getTime() < 12 * 3600_000) start.setDate(start.getDate() - 7);
-  return { start: start.toISOString(), end: now.toISOString() };
+  if (now.getTime() - monday.getTime() < 12 * 3600_000) monday.setDate(monday.getDate() - 7);
+  return { start: monday.toISOString(), end: now.toISOString() };
 }
 
-/** „Was war diese Woche?“ – in einem neuen allgemeinen Chat (der bisherige bleibt im Verlauf) */
-export function startWeeklyReview(opts: { model?: string }) {
+/** Wochenrückblick – in einem neuen allgemeinen Chat (der bisherige bleibt im Verlauf) */
+export function startWeeklyReview(opts: { model?: string; period?: ReviewPeriod; sources?: string[]; sourceAccounts?: Record<string, string[]> }) {
   if (state.session.messages.some((m) => m.streaming)) return;
   if (state.session.messages.length || state.session.target) {
     leaveSession();
     set({ session: newSession(null) });
   }
   openSidePanel(AI_PANEL_ID);
-  void sendAiChat('Was war diese Woche?', { model: opts.model, search: false, review: currentWeek() });
+  const period = opts.period ?? 'week';
+  const review: AiReviewRequest = {
+    ...reviewRange(period),
+    ...(opts.sources?.length ? { sources: opts.sources } : {}),
+    ...(opts.sourceAccounts && Object.keys(opts.sourceAccounts).length ? { sourceAccounts: opts.sourceAccounts } : {}),
+  };
+  void sendAiChat(REVIEW_QUESTIONS[period], { model: opts.model, search: false, review });
 }

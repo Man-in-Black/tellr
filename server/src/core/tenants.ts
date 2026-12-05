@@ -23,6 +23,17 @@ interface TenantRow {
 
 const db = () => getDb();
 
+/** Modul „tenants“ geladen? Ohne Modul: keine Verwaltung, keine Domain-Zuordnung – neue Benutzer im Standardmandanten */
+let moduleActive = false;
+
+export function setTenantsModuleActive(active: boolean) {
+  moduleActive = active;
+}
+
+export function tenantsModuleActive(): boolean {
+  return moduleActive;
+}
+
 /** Höchstzahl Mandanten und Domains je Mandant (Datenbank nicht beliebig füllbar) */
 export const MAX_TENANTS = 1000;
 export const MAX_DOMAINS = 50;
@@ -161,6 +172,8 @@ export const tenants = {
 
   /** Mandant zur E-Mail-Domain (exakt, sonst übergeordnete Domain: a.firma.de → firma.de) */
   forEmail(email: string): string | null {
+    // Ohne Modul gibt es keine Domain-Zuordnung
+    if (!moduleActive) return null;
     let d = domainOf(email);
     if (!d) return null;
     const byDomain = new Map<string, string>();
@@ -190,9 +203,16 @@ export const tenants = {
     return (input.emailConfirmed ? this.forEmail(input.email) : null) ?? inviterTenant ?? DEFAULT_TENANT_ID;
   },
 
+  /** Anzahl Benutzer außerhalb des Standardmandanten (Abschalten des Moduls nur ohne solche) */
+  usersOutsideDefault(): number {
+    return (db().prepare('SELECT COUNT(*) AS n FROM users WHERE tenant_id != ?').get(DEFAULT_TENANT_ID) as { n: number }).n;
+  },
+
   /** Benutzer in einen anderen Mandanten verschieben (Gruppen des alten Mandanten werden gelöst, direkte Rollen bleiben) */
   moveUser(userId: string, tenantId: string): { from: string; to: string } {
     if (!this.exists(tenantId)) throw new BadRequestError('Unbekannter Mandant');
+    // Ohne Modul nur noch zurück in den Standardmandanten
+    if (!moduleActive && tenantId !== DEFAULT_TENANT_ID) throw new AppError(409, 'module_disabled', 'Das Modul „Mandanten“ ist abgeschaltet');
     const from = tenantOf(userId);
     if (!from) throw new NotFoundError('Benutzer');
     if (from === tenantId) return { from, to: tenantId };

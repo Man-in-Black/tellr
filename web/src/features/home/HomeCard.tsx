@@ -1,9 +1,9 @@
 /**
  * Bausteine für Kacheln der Startseite „Mein Tag“ (Erweiterungspunkt `homeWidgets`):
  * <HomeCard> als Rahmen mit Kopf (Symbol, Titel, Zähler, Link „Alle“) und <HomeRow> für Einträge.
- * Breite (eine oder zwei Spalten) kommt aus der Kachel-Definition über den Kontext.
+ * Breite (eine oder zwei Spalten) kommt aus der Kachel-Definition (die Startseite setzt sie am Rasterplatz).
  */
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronRight } from 'lucide-react';
 import { Skeleton } from '@/components/ui';
@@ -41,7 +41,6 @@ export function HomeCard({
   children?: ReactNode;
   className?: string;
 }) {
-  const { wide } = useContext(HomeSlotContext);
   const tones = {
     primary: 'bg-primary-soft text-primary',
     danger: 'bg-danger/10 text-danger',
@@ -49,7 +48,7 @@ export function HomeCard({
     warning: 'bg-warning/10 text-warning',
   };
   return (
-    <section className={cn('flex min-w-0 flex-col rounded-2xl border border-border bg-surface shadow-card', wide && 'sm:col-span-2', className)}>
+    <section className={cn('flex min-w-0 flex-col rounded-2xl border border-border bg-surface shadow-card', className)}>
       <header className="flex items-center gap-2.5 px-4 pb-2 pt-3.5">
         <span className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg [&_svg]:h-4 [&_svg]:w-4', tones[tone])}>{icon}</span>
         <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">

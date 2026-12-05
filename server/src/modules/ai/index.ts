@@ -5,7 +5,7 @@
  */
 import type { FastifyBaseLogger, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { AiChatEvent, AiChatRequest, AiKnowledgeSourceInfo, AiReplyContextRequest, AiReplyContextResult, AiRequest, AiStatus } from '@tellr/shared';
+import type { AiChatEvent, AiChatRequest, AiKnowledgeSourceInfo, AiReviewSourceInfo, AiReplyContextRequest, AiReplyContextResult, AiRequest, AiStatus } from '@tellr/shared';
 import { config } from '../../config.js';
 import { byNet } from '../../core/ip.js';
 import { defineModule } from '../../core/module.js';
@@ -17,7 +17,7 @@ import { getBackend } from './backends.js';
 import { buildMessages, createFenceFilter } from './prompts.js';
 import { safeTimeZone } from '../../core/knowledge.js';
 import { buildChatSystem, formatSources, planSearch, searchMailbox, trimHistory } from './chat.js';
-import { collectReview, formatKnowledge, formatReview, pickSources, planKnowledgeSearch, registerCoreSources, reviewLabel, searchSources, sourceInfos, toKnowledgeItems } from './knowledge.js';
+import { collectReview, formatKnowledge, formatReview, pickSources, planKnowledgeSearch, registerCoreSources, reviewLabel, reviewSourceInfos, searchSources, sourceInfos, toKnowledgeItems } from './knowledge.js';
 import { BACKGROUND_MAX, buildReplyContext } from './reply-context.js';
 import { chatStore, migrations } from './store.js';
 
@@ -43,7 +43,15 @@ const timeZoneSchema = z.string().max(64).optional();
 
 /** Wochenrückblick: Zeitraum vom Browser (lokale Woche), höchstens 31 Tage */
 const reviewSchema = z
-  .object({ start: z.string().datetime({ offset: true }), end: z.string().datetime({ offset: true }) })
+  .object({
+    start: z.string().datetime({ offset: true }),
+    end: z.string().datetime({ offset: true }),
+    sources: sourceIds.optional(),
+    sourceAccounts: z
+      .record(z.string().max(64), z.array(z.string().max(200)).max(50))
+      .refine((r) => Object.keys(r).length <= 30, 'Zu viele Quellen')
+      .optional(),
+  })
   .refine((r) => Date.parse(r.end) > Date.parse(r.start) && Date.parse(r.end) - Date.parse(r.start) <= 31 * 86_400_000, 'Ungültiger Zeitraum');
 
 const replyContextSchema = z.object({
@@ -232,6 +240,7 @@ export default defineModule({
 
     /** Für den Benutzer verfügbare Wissensquellen (Schalter im Chat und im Dialog „Antwort vorschlagen“) */
     app.get('/knowledge-sources', async (req): Promise<AiKnowledgeSourceInfo[]> => sourceInfos(ctx, req.user.id));
+    app.get('/review-sources', async (req): Promise<AiReviewSourceInfo[]> => reviewSourceInfos(ctx, req.user.id));
 
     /**
      * Hintergrund für „Antwort vorschlagen“: frühere eigene Antworten auf ähnliche Mails und Treffer aus den
@@ -325,7 +334,7 @@ export default defineModule({
           // Wochenrückblick: Daten der Woche statt Suche
           send({ t: 'status', text: 'Sammle die Daten der Woche …' });
           const range = { start: new Date(body.review.start).toISOString(), end: new Date(body.review.end).toISOString() };
-          const collected = await collectReview(ctx, req.user.id, range, timeZone, controller.signal);
+          const collected = await collectReview(ctx, req.user.id, range, timeZone, controller.signal, { sources: body.review.sources, sourceAccounts: body.review.sourceAccounts });
           const formatted = formatReview(collected.sections, timeZone);
           review = formatted.text;
           reviewTitle = reviewLabel(range, timeZone);

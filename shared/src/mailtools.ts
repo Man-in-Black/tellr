@@ -116,9 +116,11 @@ export interface MailRule {
   /** Weitere Regeln nicht anwenden */
   stop: boolean;
   sort: number;
+  /** Regel gilt nur für dieses Konto (null = alle Konten) */
+  accountId: string | null;
 }
 
-export type MailRuleInput = Omit<MailRule, 'id' | 'sort'>;
+export type MailRuleInput = Omit<MailRule, 'id' | 'sort' | 'accountId'> & { accountId?: string | null };
 
 export interface MailRuleApplyResult {
   checked: number;

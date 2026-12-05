@@ -27,7 +27,7 @@ Läuft als ein Docker-Container.
 | **Signaturen** | **HTML** (im Editor bearbeitbar) und **RAW** (Quelltext wird byte-genau angehängt) – pro Konto/Absender, Standard für Neu/Antwort |
 | **S/MIME** | Signieren, Verschlüsseln, Prüfen, Entschlüsseln; .p12/.pfx-Import; Empfängerzertifikate werden automatisch gesammelt |
 | **KI (Ollama)** | Umschreiben, formeller/freundlicher, kürzen/erweitern, Rechtschreibung, Übersetzen, Betreff vorschlagen, Zusammenfassen, Antwort vorschlagen, freie Anweisung – alles lokal; Zusammenfassen, Antwort und Aufgaben auch für ganze Unterhaltungen; **KI-Chat** für freie Fragen – global (auf Wunsch mit Postfach-Suche und Quellen), zu einer Mail oder zu einem ganzen Verlauf |
-| **Frag Tellr** | Der KI-Chat durchsucht auf Wunsch neben Postfach und Wiki auch Notizen, Team-Chat, Aufgaben aller Quellen und den Kalender – Quellen im Chat wählbar, jede Aussage mit klickbarem Treffer (Hook `knowledgeSources`); **Antwortvorschläge mit Wissen** aus früheren eigenen Antworten und Wissensquellen; **Wochenrückblick** „Was war diese Woche?“ (Hook `reviewSources`) |
+| **Frag Tellr** | Der KI-Chat durchsucht auf Wunsch neben Postfach und Wiki auch Notizen, Team-Chat, Aufgaben aller Quellen und den Kalender – Quellen im Chat wählbar, jede Aussage mit klickbarem Treffer (Hook `knowledgeSources`); **Antwortvorschläge mit Wissen** aus früheren eigenen Antworten und Wissensquellen; **Wochenrückblick** „Was war diese Woche?“ mit wählbarem Zeitraum, Quellen und Postfächern (Hook `reviewSources`) |
 | **KI-Triage** | Neue Mails automatisch nach **Priorität** (hoch/normal/niedrig) und **Kategorie** einordnen: Etikett in der Liste, Filter „Wichtig“, nach Priorität sortieren/filtern, Begründung in der Leseansicht, Korrektur per Klick, als erledigt markieren, eigene Kategorien und Regeln, Webhook `mail.triage` – *Einstellungen → KI-Triage* |
 | **Cloud-Anhänge** | Aus OneDrive / Google Drive / Nextcloud anhängen oder als Freigabelink einfügen; Mail-Anhänge in der Cloud speichern |
 | **Benachrichtigungen** | Echtzeit (SSE), Desktop-Benachrichtigungen, Web Push (auch bei geschlossenem Tab), Terminerinnerungen |
@@ -44,13 +44,13 @@ Läuft als ein Docker-Container.
 | **Zeiterfassung** | **Tag abschließen** (Lücken, Vorschläge aus Terminen, 3CX-Anrufen und gesendeten Mails mit einem Klick übernehmen, Projekt aus früheren Buchungen), **Termin als Zeit buchen**; Timer mit Start/Stopp – auch mehrere gleichzeitig, laufende Timer links im Menü sichtbar (links als Bereich **Zeiterfassung**, rechts als Panel in der Seitenleiste), Aufrunden auf 15 Minuten (einstellbar), Projektsuche auch nach Kunden, Zeiten nachtragen und bearbeiten (Dauer direkt, ±15 min, Zeitleiste), Wochen-/Monats-/Jahresansicht mit Tagessummen, gemeinsame Kunden → Projekte → Tätigkeiten mit Stundensätzen, Schlagworte, Auswertung mit Beträgen und CSV-Export; **Import aus Kimai 2** (API-Token oder API-Passwort, wiederholbar ohne Dubletten) |
 | **Mein Tag** | Startseite mit Terminen, fälligen Aufgaben, wichtigen Mails, Wiedervorlagen, Chats, laufenden Timern und verpassten Anrufen auf einen Blick – unter *Einstellungen → Allgemein* als Startseite wählbar; Module steuern eigene Kacheln bei (`homeWidgets`) |
 | **Wiedervorlage & Nachfassen** | Mails und Unterhaltungen auf später verschieben (Leseansicht, Rechtsklick, Taste `b`) – bis dahin verschwinden sie aus dem Posteingang und kommen dann als ungelesen mit Benachrichtigung zurück; beim Senden „Erinnern, wenn keine Antwort kommt“ (auch nachträglich), auf Wunsch mit Aufgabe – eine Antwort erledigt die Erinnerung von selbst |
-| **Mailregeln & Newsletter** | Anbieterunabhängige Regeln unter *Einstellungen → Regeln* (Absender, Empfänger, Betreff, Anhang, Konto → verschieben, gelesen, markieren, Aufgabe, Benachrichtigung erzwingen/unterdrücken), Regel direkt aus einer Mail, Teil von „Sichern & Übertragen“; **Newsletter aufräumen**: Absender mit Abmeldelink oder vielen Mails, Abbestellen mit einem Klick (RFC 8058, per Mail oder Link), alle Mails eines Absenders archivieren oder in den Papierkorb |
+| **Mailregeln & Newsletter** | Anbieterunabhängige Regeln unter *Einstellungen → Regeln* (Absender, Empfänger, Betreff, Anhang, Konto → verschieben, optional nur für ein Konto, gelesen, markieren, Aufgabe, Benachrichtigung erzwingen/unterdrücken), Regel direkt aus einer Mail, Teil von „Sichern & Übertragen“; **Newsletter aufräumen**: Absender mit Abmeldelink oder vielen Mails in allen oder ausgewählten Konten, Abbestellen mit einem Klick (RFC 8058, per Mail oder Link), alle Mails eines Absenders archivieren oder in den Papierkorb |
 | **Team-Posteingang** | Gemeinsame Postfächer im Team bearbeiten: zuweisen bzw. übernehmen, Status (offen, in Arbeit, wartet, erledigt), interne Kommentare mit @-Erwähnung, Verlauf, Hinweis „sieht sich das gerade an / antwortet gerade“, Kennzeichen und Filter in der Mailliste, Webhook `teaminbox.changed` – siehe [Team-Posteingang](#team-posteingang) |
 | **Kontakt-Verlauf** | Reiter „Verlauf“ bei jedem Kontakt und „Verlauf anzeigen“ per Klick auf den Absender: Mails, Termine, Anrufe, Aufgaben, Notizen, Archiv, Paperless-Dokumente und Zeiten zu einer Person oder ihrer ganzen Firma, chronologisch und filterbar (Hook `timelineSources`); **Besprechungsvorbereitung** im Termin und per „Vorbereiten“ in der Agenda; **Anruf mit Kontext**: eingehende 3CX-Anrufe zeigen letzte Mail, nächsten Termin und offene Vorgänge, „Zeit buchen“ startet einen Timer |
 | **Terminbuchung** | Öffentliche Buchungsseiten (wie Calendly): Dauer, Ort (Tellr-Anruf, Teams/Google Meet, Telefon, vor Ort), Verfügbarkeit, Puffer, Vorlauf und Kalender festlegen – Besucher buchen ohne Anmeldung einen freien Termin, der direkt im Kalender landet, mit Einladung bzw. Bestätigungsmail und Storno-Link – siehe [Terminbuchung](#terminbuchung) |
 | **Aufgaben-Board** | Aufgabenlisten als Kanban-Board; Tellr-eigene Listen mit Offen / In Arbeit / Erledigt, Drag & Drop und eigener Reihenfolge, Ansicht je Liste gemerkt |
 | **Server-Sicherung** | Automatische, verschlüsselte Sicherung der ganzen Installation (Datenbank, Uploads, Chat-Dateien, Schlüssel) nach Zeitplan oder auf Knopfdruck – lokal, per WebDAV (z. B. Nextcloud) oder auf S3-kompatiblen Speicher, mit Aufbewahrung, Verlauf und Push bei Fehlern; Wiederherstellung offline per Skript – siehe [Server-Sicherung](#server-sicherung) |
-| **Mandanten** | Mehrere abgeschottete Firmen oder Teams in einer Instanz: Benutzer sehen und erreichen im Chat, bei Anrufen, in Gruppen, Team-Postfächern und in der Zeiterfassung nur ihren Mandanten; Zuordnung neuer Benutzer über die (bestätigte) E-Mail-Domain; **Mandanten-Admins** verwalten die Benutzer ihres Mandanten – siehe [Mandanten](#mandanten) |
+| **Mandanten** | Mehrere abgeschottete Firmen oder Teams in einer Instanz: Benutzer sehen und erreichen im Chat, bei Anrufen, in Gruppen, Team-Postfächern und in der Zeiterfassung nur ihren Mandanten; Zuordnung neuer Benutzer über die (bestätigte) E-Mail-Domain; **Mandanten-Admins** verwalten die Benutzer ihres Mandanten; als Modul abschaltbar – siehe [Mandanten](#mandanten) |
 | **Oberfläche** | Modernes, responsives Design (Desktop, Tablet, Smartphone mit eigener Mobil-Navigation), Hell/Dunkel/System, Befehlspalette (Strg/⌘+K), einklappbare Seitenleiste, installierbar als PWA oder als [Desktop-App](#desktop-app) |
 | **Suche** | Lokaler Volltext-Index (Meilisearch) über alle Konten: Treffer in wenigen Millisekunden, Suche beim Tippen, tippfehlertolerant, Hervorhebung, Suchbefehle (`from:`, `to:`, `has:attachment`, `is:unread`, `in:sent`, `after:`/`before:` …), Mail-Treffer direkt in der Befehlspalette |
 | **Komfort** | Senden rückgängig machen, später senden, Entwürfe automatisch speichern, Tastaturkürzel, Dunkelmodus, PWA, Tracking-Schutz (externe Inhalte blockiert), Vorlagen/Textbausteine, Mehrbenutzer, mailto:-Links öffnen den Tellr-Editor (auch als Standard-Mailprogramm im Browser festlegbar) |
@@ -344,6 +344,10 @@ verwalten – anlegen und einladen, sperren, Passwort und 2FA zurücksetzen, Rol
 hat – und das Audit-Log des Mandanten zu lesen. Super-Admins und Benutzer mit weitergehenden Rechten bleiben tabu.
 Richtlinien und Modul-Anbindungen (in der Rollenverwaltung als „instanzweit“ gekennzeichnet) gelten weiterhin für alle.
 
+Die Mandanten sind ein eigenes Modul (`tenants`). Wer sie nicht braucht, schaltet es unter *Admin → Module* ab (wirkt
+nach einem Neustart) – das geht nur, wenn alle Benutzer im Mandanten „Standard“ sind. Ohne Modul gibt es keine
+Mandanten-Verwaltung und keine Domain-Zuordnung mehr; die Berechtigung heißt dann „Benutzer-Admin“.
+
 ## REST-API & Webhooks
 
 ```bash
@@ -562,6 +566,21 @@ Sprache und Höchstgröße eintragen – oder per `TRANSCRIBE_URL`, `TRANSCRIBE_
 Aufnahmen transkribieren; an Aufnahmen erstellt der KI-Assistent zusätzlich Zusammenfassung und Aufgabenliste. Die
 eingetragene Adresse darf intern liegen – freigegeben wird nur genau dieser Host und Port.
 
+**Mit Ollama:** Als Anbieter „Ollama“ wählen (`TRANSCRIBE_PROVIDER=ollama`), die Ollama-Adresse eintragen (leer = die
+des KI-Assistenten) und ein Modell mit Audio-Eingang, das vorher per `ollama pull` geladen wurde – „Verbindung testen“
+schlägt passende Modelle vor. Ollama nimmt laut Dokumentation nur WAV an; Tellr wandelt Sprachnachrichten und
+Aufnahmen deshalb vorher mit **ffmpeg** um. Das Tellr-Image enthält ffmpeg nicht – bei Bedarf ein eigenes Image bauen:
+
+```dockerfile
+# bzw. das Image aus der eigenen docker-compose.yml
+FROM ghcr.io/man-in-black/tellr:latest
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+USER node
+```
+
+Ohne Docker genügt ffmpeg im `PATH` (oder `TRANSCRIBE_FFMPEG=/pfad/zu/ffmpeg`).
+
 ## Team-Posteingang
 
 Gemeinsame Postfächer – etwa ein freigegebenes Microsoft-Postfach oder dasselbe IMAP-Postfach bei mehreren
@@ -754,7 +773,7 @@ Alle Variablen mit Erklärung: [`.env.example`](.env.example). Die wichtigsten:
 | `TELLR_MODULES` / `TELLR_DISABLED_MODULES` | Module ein-/ausschalten (haben Vorrang vor *Admin → Module*) |
 | `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | Anrufe im Chat über LiveKit (Vorgabe, auch unter *Admin → Anrufe*); `LIVEKIT_PUBLIC_URL` optional; `LIVEKIT_TURN_ENABLED` / `LIVEKIT_TURN_DOMAIN` / `LIVEKIT_TURN_CERT_DIR` / `LIVEKIT_TURN_TLS_PORT` / `LIVEKIT_TURN_PUBLISH` = eingebauter TURN-Server (mit `docker-compose.turn.yml`); `LIVEKIT_PROXY_MAX_PER_IP` / `LIVEKIT_PROXY_MAX_PER_IP_VALID` = gleichzeitige Signalisierungs-Verbindungen je Client-Adresse ohne bzw. mit gültigem Token (Vorgabe 20 bzw. 500, `0` = unbegrenzt) |
 | `LIVEKIT_EGRESS_ENABLED` / `LIVEKIT_REDIS_ADDRESS` | Aufzeichnung von Anrufen (mit `docker-compose.egress.yml`); `MEET_RECORDINGS_DIR`, `MEET_RECORDING_RETENTION_DAYS` (Vorgabe 30), `MEET_RECORDING_MAX_HOURS` (Vorgabe 4) |
-| `TRANSCRIBE_URL` / `TRANSCRIBE_MODEL` / `TRANSCRIBE_API_KEY` | Spracherkennung über eine OpenAI-kompatible Schnittstelle (auch im Admin-Bereich); `TRANSCRIBE_LANGUAGE`, `TRANSCRIBE_MAX_MB`, `TRANSCRIBE_CONCURRENCY` |
+| `TRANSCRIBE_URL` / `TRANSCRIBE_MODEL` / `TRANSCRIBE_API_KEY` | Spracherkennung über eine OpenAI-kompatible Schnittstelle (auch im Admin-Bereich); `TRANSCRIBE_PROVIDER` (`openai`/`ollama`), `TRANSCRIBE_LANGUAGE`, `TRANSCRIBE_MAX_MB`, `TRANSCRIBE_CONCURRENCY`, `TRANSCRIBE_FFMPEG` |
 | `BACKUP_DIR` | Ziel der lokalen Server-Sicherung (Vorgabe `DATA_DIR/backups`) |
 | `TEAMINBOX_RETENTION_DAYS` | Team-Posteingang: erledigte Einträge ohne Änderung nach so vielen Tagen entfernen (Vorgabe 365) |
 | `CHAT_BRIDGES` | `false` schaltet die Anbindung von Mattermost/Nextcloud Talk/Teams im Chat ab |

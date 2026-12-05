@@ -1,4 +1,4 @@
-import type { AddressSuggestion, Contact, MessageDetail, MessageSummary, OutgoingMessage, TimelineItem, TimelineItemType, TimelineMode } from '@tellr/shared';
+import type { AddressSuggestion, Capability, Contact, MessageDetail, MessageSummary, OutgoingMessage, TimelineItem, TimelineItemType, TimelineMode } from '@tellr/shared';
 import type { BinaryContent, MailProvider, TasksProvider } from './providers.js';
 
 export interface MessageViewContext {
@@ -193,7 +193,13 @@ export interface ReviewSource {
   icon?: string;
   order?: number;
   available(userId: string): boolean;
-  collect(userId: string, range: KnowledgeRange, opts: { signal?: AbortSignal; timeZone: string; limit: number }): Promise<ReviewSection | null>;
+  /** Quelle lässt sich auf Konten mit dieser Fähigkeit einschränken (Auswahl im Dialog, opts.accounts) */
+  accountCapability?: Capability;
+  collect(
+    userId: string,
+    range: KnowledgeRange,
+    opts: { signal?: AbortSignal; timeZone: string; limit: number; /** Nur diese Konten (leer/fehlt = alle) */ accounts?: string[] },
+  ): Promise<ReviewSection | null>;
 }
 
 /**

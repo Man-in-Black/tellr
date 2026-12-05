@@ -31,6 +31,7 @@ import booking from '@/features/booking/module';
 import timeline from '@/features/timeline/module';
 import teaminbox from '@/features/teaminbox/module';
 import serverbackup from '@/features/serverbackup/module';
+import tenants from '@/features/tenants/module';
 import mailtools from '@/features/mailtools/module';
 
 export const allModules: WebModule[] = [
@@ -70,6 +71,7 @@ export const allModules: WebModule[] = [
   teaminbox,
   serverbackup,
   mailtools,
+  tenants,
 ];
 
 /** Gäste (per Einladung): nur Chat, Anrufe, Benachrichtigungen und die passenden Einstellungen */

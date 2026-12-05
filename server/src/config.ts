@@ -97,6 +97,8 @@ export interface ServiceConfig {
   /** Spracherkennung über eine OpenAI-kompatible Schnittstelle (/v1/audio/transcriptions, z. B. Speaches/faster-whisper) */
   transcription: {
     enabled: boolean;
+    /** openai = OpenAI-kompatibel (Speaches, faster-whisper, LocalAI, OpenAI), ollama = Ollama mit Audio-Modell */
+    provider: 'openai' | 'ollama';
     /** Basisadresse, z. B. http://speaches:8000 (mit oder ohne /v1) */
     url: string;
     model: string;
@@ -157,6 +159,7 @@ const envDefaults: ServiceConfig = {
   },
   transcription: {
     enabled: env('TRANSCRIBE_ENABLED', env('TRANSCRIBE_URL') ? 'true' : 'false') === 'true',
+    provider: env('TRANSCRIBE_PROVIDER', 'openai') === 'ollama' ? 'ollama' : 'openai',
     url: env('TRANSCRIBE_URL').replace(/(?<!\/)\/+$/, ''),
     model: env('TRANSCRIBE_MODEL', 'Systran/faster-whisper-small'),
     apiKey: env('TRANSCRIBE_API_KEY'),

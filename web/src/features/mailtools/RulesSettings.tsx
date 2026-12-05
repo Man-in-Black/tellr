@@ -17,6 +17,7 @@ import { RuleEditorDialog } from './RuleEditor';
 function useRuleSummary() {
   const accounts = useAccountMap();
   return (r: MailRule) => {
+    const scope = r.accountId ? (accounts.get(r.accountId)?.name ?? '(Konto nicht mehr vorhanden)') : null;
     const conds = r.conditions
       .map((c) =>
         c.field === 'hasAttachment'
@@ -29,7 +30,7 @@ function useRuleSummary() {
     const acts = r.actions
       .map((a) => (a.type === 'move' ? `verschieben nach „${a.folderName || 'Ordner'}“${accounts.size > 1 ? ` (${accounts.get(a.accountId)?.name ?? '?'})` : ''}` : MAIL_RULE_ACTION_LABELS[a.type]))
       .join(', ');
-    return { conds, acts };
+    return { conds, acts, scope };
   };
 }
 
@@ -122,7 +123,8 @@ export function RulesSettings() {
                     {r.stop && <span className="ml-2 rounded bg-surface-2 px-1.5 py-0.5 text-[11px] font-normal text-muted">Stopp</span>}
                   </div>
                   <div className="text-xs text-muted">
-                    <span className="text-fg/70">Wenn</span> {s.conds} <span className="text-fg/70">→</span> {s.acts}
+                    {s.scope && <span className="text-fg/70">Nur {s.scope} · </span>}
+                    <span className="text-fg/70">{s.scope ? 'wenn' : 'Wenn'}</span> {s.conds} <span className="text-fg/70">→</span> {s.acts}
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center">

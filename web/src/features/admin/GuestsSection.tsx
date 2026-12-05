@@ -28,7 +28,8 @@ export function GuestsSection() {
   const { data: groups, isLoading } = useQuery({ queryKey: groupsKey, queryFn: () => api<UserGroup[]>('/admin/groups') });
   const { data: users } = useQuery({ queryKey: usersKey, queryFn: () => api<AdminUser[]>('/admin/users') });
   const { data: invites } = useQuery({ queryKey: invitesKey, queryFn: () => chatApi.invites(true), enabled: chatOn });
-  const { data: tenants } = useQuery({ queryKey: tenantsKey, queryFn: () => api<Tenant[]>('/admin/tenants') });
+  const tenantsOn = useFeature('tenants');
+  const { data: tenants } = useQuery({ queryKey: tenantsKey, queryFn: () => api<Tenant[]>('/admin/tenants'), enabled: tenantsOn });
   const tenantName = useMemo(() => new Map((tenants ?? []).map((t) => [t.id, t.name])), [tenants]);
   const multiTenant = (tenants?.length ?? 0) > 1;
   // Gäste gehören zum Mandanten der einladenden Person – nur Gruppen des eigenen Mandanten zur Auswahl

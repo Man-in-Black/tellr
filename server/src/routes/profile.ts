@@ -11,6 +11,8 @@ import { apiTokens } from '../core/tokens.js';
 import { confirmCurrentPassword, reauthGuard, sessions, users } from '../core/users.js';
 import { webhooks } from '../core/webhooks.js';
 import { chatStore } from '../modules/chat/store.js';
+import { sameTenant } from '../core/tenants.js';
+import { isAdminReq } from './admin.js';
 import { parse } from './util.js';
 
 export const profileSchema = z.object({
@@ -87,7 +89,9 @@ export async function profileRoutes(app: FastifyInstance, ctx: ModuleContext) {
   app.get<{ Params: { id: string } }>('/api/users/:id/avatar', async (req, reply) => {
     // Gäste sehen nur Personen, die sie auch im Chat sehen dürfen (gemeinsame Unterhaltungen, Einladende …) –
     // sonst ließen sich über die Benutzer-ID Profilbilder aller internen Benutzer abrufen. Gleiche 404 wie ohne Bild.
-    if (req.user.isGuest && req.params.id !== req.user.id && !guestCanSee(req.user.id, req.params.id)) throw new NotFoundError('Avatar');
+    // Ebenso Personen anderer Mandanten (außer Mitgliedern gemeinsamer Unterhaltungen); Super-Admins sehen alle.
+    const restricted = req.user.isGuest || (!sameTenant(req.user.id, req.params.id) && !isAdminReq(req));
+    if (restricted && req.params.id !== req.user.id && !guestCanSee(req.user.id, req.params.id)) throw new NotFoundError('Avatar');
     const a = users.getAvatar(req.params.id);
     if (!a) throw new NotFoundError('Avatar');
     return reply.header('Content-Type', a.type).header('Cache-Control', 'private, max-age=604800, immutable').header('X-Content-Type-Options', 'nosniff').send(a.data);

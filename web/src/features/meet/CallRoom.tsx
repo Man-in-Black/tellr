@@ -95,6 +95,7 @@ import { FramingContext, FramingSync, useFraming } from './framing';
 import { CallChatPanel } from './CallChat';
 import { lobbyWaiting, PeoplePanel, useMeetCallState } from './People';
 import { GUEST_PREFIX, isGuestParticipant, ParticipantLabel, plainName } from './names';
+import { RecordButton, RecordingIndicator } from './Recording';
 
 const Whiteboard = lazy(() => import('./Whiteboard'));
 
@@ -581,6 +582,7 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
             <span className="font-medium">{title}</span>
             <span className="text-white/60"> · {waiting ? 'Klingelt …' : elapsed}</span>
           </span>
+          <RecordingIndicator small />
           {canCapture() && <MicToggle small />}
           {chatAvailable && unread > 0 && (
             <RoundButton small label={`Chat – ${unread} neu`} badge={unread} onClick={openChat}>
@@ -672,6 +674,7 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
             {connecting ? 'Verbinde …' : waiting ? (call.conversationId ? 'Klingelt … warte auf die anderen' : 'Warte auf die anderen …') : elapsed}
           </span>
         </span>
+        <RecordingIndicator />
         {raised.length > 0 && <HandsChip raised={raised} nameOf={nameOf} />}
         <span className="flex items-center gap-1 text-xs text-white/70" title="Im Anruf">
           <Users className="h-4 w-4" />
@@ -790,6 +793,7 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
             <UserPlus className="h-5 w-5" />
           </RoundButton>
         )}
+        {call.canRecord && <RecordButton callId={call.callId} />}
         <HangUp canEndForAll={call.canEndForAll} />
         <StartAudio label="Ton aktivieren" className="ml-2 rounded-full bg-warning px-4 py-2 text-sm font-medium text-black" />
       </footer>

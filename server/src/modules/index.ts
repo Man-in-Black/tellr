@@ -22,5 +22,11 @@ import paperless from './paperless/index.js';
 import localtasks from './localtasks/index.js';
 import bookstack from './bookstack/index.js';
 import notes from './notes/index.js';
+import booking from './booking/index.js';
+import timeline from './timeline/index.js';
+import teaminbox from './teaminbox/index.js';
+import backup from './backup/index.js';
+import transcribe from './transcribe/index.js';
+import mailtools from './mailtools/index.js';
 
-export const allModules: ServerModule[] = [microsoft, google, imap, dav, smime, ai, notifications, mailcow, mailarchiver, search, chat, triage, threecx, timetrack, meet, paperless, localtasks, bookstack, notes];
+export const allModules: ServerModule[] = [microsoft, google, imap, dav, smime, ai, notifications, mailcow, mailarchiver, search, chat, triage, threecx, timetrack, meet, paperless, localtasks, bookstack, notes, booking, timeline, teaminbox, backup, transcribe, mailtools];

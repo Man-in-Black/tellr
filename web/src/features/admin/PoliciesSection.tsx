@@ -109,6 +109,9 @@ export function PoliciesSection() {
         <SettingRow label="Benutzer dürfen Gäste in Chats einladen" hint="Per Einladungslink; Gäste sehen nur gemeinsame Kontakte. Administratoren können immer einladen.">
           <Switch checked={draft.usersCanInviteGuests} onChange={(v) => set('usersCanInviteGuests', v)} />
         </SettingRow>
+        <SettingRow label="Buchungsseiten erlauben" hint="Benutzer können öffentliche Seiten zur Terminbuchung ohne Anmeldung anbieten (Einstellungen → Terminbuchung). Aus: bestehende Seiten sind nicht mehr erreichbar.">
+          <Switch checked={draft.bookingPagesAllowed} onChange={(v) => set('bookingPagesAllowed', v)} />
+        </SettingRow>
       </Card>
 
       <Card icon={<Plug />} title="Konten" description="Welche Anbieter Benutzer verbinden dürfen und wie viele Konten erlaubt sind.">

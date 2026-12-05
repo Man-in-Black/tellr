@@ -9,6 +9,7 @@ import type { AiChatContext, AiChatEvent, AiChatRecord, AiChatRequest, AiChatSou
 import { ApiError, api, apiUrl, errorMessage } from '@/lib/api';
 import { pathId, type MessageRef } from '@/features/mail/api';
 import { closeSidePanelIf, openSidePanel } from '@/layout/side-panel-store';
+import { browserTimeZone } from './sources';
 
 /** ID des KI-Chats in der Seitenleiste rechts */
 export const AI_PANEL_ID = 'ai-chat';
@@ -24,8 +25,12 @@ export interface AiChatMessage {
   /** Treffer aus Wissensquellen (Wiki) */
   knowledge?: AiKnowledgeSource[];
   knowledgeQuery?: string;
+  /** Quellen, die nicht durchsucht werden konnten (nur im Browser) */
+  knowledgeFailed?: string[];
   error?: string;
   streaming?: boolean;
+  /** Nur im Browser: Frage war ein Wochenrückblick (für „Neu generieren“) */
+  review?: { start: string; end: string };
 }
 
 /** Womit der Chat geöffnet wird: ohne Kontext = globaler Chat */
@@ -45,8 +50,8 @@ export interface AiChatSession {
   target: AiChatTarget | null;
   messages: AiChatMessage[];
   searchMailbox: boolean;
-  /** Wissensquellen (z. B. BookStack-Wiki) einbeziehen */
-  searchKnowledge: boolean;
+  /** Eingeschaltete Wissensquellen (IDs: Wiki, Notizen, Team-Chat, Aufgaben, Kalender …) */
+  knowledgeSources: string[];
 }
 
 interface State {
@@ -68,13 +73,20 @@ function chatId(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** Zuletzt gewählter Wiki-Schalter (gilt für neue Chats) */
-const KNOWLEDGE_KEY = 'tellr.ai.searchKnowledge';
-let knowledgeDefault = (() => {
+/** Zuletzt gewählte Wissensquellen (gelten für neue Chats) */
+const SOURCES_KEY = 'tellr.ai.knowledgeSources';
+/** Früherer Wiki-Schalter (vor der Quellen-Auswahl) */
+const LEGACY_KNOWLEDGE_KEY = 'tellr.ai.searchKnowledge';
+let sourcesDefault: string[] = (() => {
   try {
-    return localStorage.getItem(KNOWLEDGE_KEY) === '1';
+    const raw = localStorage.getItem(SOURCES_KEY);
+    if (raw) {
+      const v = JSON.parse(raw) as unknown;
+      if (Array.isArray(v)) return v.filter((x): x is string => typeof x === 'string').slice(0, 30);
+    }
+    return localStorage.getItem(LEGACY_KNOWLEDGE_KEY) === '1' ? ['bookstack'] : [];
   } catch {
-    return false;
+    return [];
   }
 })();
 
@@ -86,7 +98,7 @@ const newSession = (target: AiChatTarget | null): AiChatSession => ({
   messages: [],
   // Global: Postfach standardmäßig einbeziehen; mit geöffneter Mail reicht meist der Kontext
   searchMailbox: !target,
-  searchKnowledge: knowledgeDefault,
+  knowledgeSources: sourcesDefault,
 });
 
 
@@ -132,7 +144,9 @@ function toPayload(s: AiChatSession) {
     context: s.target?.context ?? null,
     replyRef: s.target?.replyTo?.ref ?? null,
     searchMailbox: s.searchMailbox,
-    searchKnowledge: s.searchKnowledge,
+    // Für ältere Server bzw. Clients: Wiki-Schalter weiterhin mitschreiben
+    searchKnowledge: s.knowledgeSources.includes('bookstack'),
+    knowledgeSources: s.knowledgeSources,
     model: state.model,
     messages: s.messages.map(({ id, role, content, sources, searchQuery, knowledge, knowledgeQuery, error }) => ({
       id,
@@ -197,7 +211,7 @@ function fromRecord(r: AiChatRecord, target?: AiChatTarget): AiChatSession {
     ? { context: r.context, key: r.contextKey ?? `chat|${r.id}`, replyTo: r.replyRef ? { ref: r.replyRef } : undefined }
     : null;
   const messages = r.messages.map((m) => ({ ...m }));
-  lastSaved.set(r.id, JSON.stringify(toPayload({ id: r.id, title: r.title, titleManual: !!r.titleManual, target: stored, messages, searchMailbox: r.searchMailbox, searchKnowledge: !!r.searchKnowledge })));
+  lastSaved.set(r.id, JSON.stringify(toPayload({ id: r.id, title: r.title, titleManual: !!r.titleManual, target: stored, messages, searchMailbox: r.searchMailbox, knowledgeSources: recordSources(r) })));
   return {
     id: r.id,
     title: r.title,
@@ -206,8 +220,13 @@ function fromRecord(r: AiChatRecord, target?: AiChatTarget): AiChatSession {
     target: target ?? stored,
     messages,
     searchMailbox: r.searchMailbox,
-    searchKnowledge: !!r.searchKnowledge,
+    knowledgeSources: recordSources(r),
   };
+}
+
+/** Quellen eines gespeicherten Chats (ältere Chats kennen nur den Wiki-Schalter) */
+function recordSources(r: AiChatRecord): string[] {
+  return r.knowledgeSources ?? (r.searchKnowledge ? ['bookstack'] : []);
 }
 
 /* ───────────────────────────── Öffnen / Wechseln ───────────────────────────── */
@@ -328,14 +347,17 @@ export function setAiChatSearch(on: boolean) {
   set({ session: { ...state.session, searchMailbox: on } });
 }
 
-export function setAiChatKnowledge(on: boolean) {
-  knowledgeDefault = on;
+/** Wissensquelle ein- oder ausschalten (die Auswahl gilt auch für neue Chats) */
+export function toggleAiChatSource(id: string, on: boolean) {
+  const current = state.session.knowledgeSources;
+  const next = on ? [...new Set([...current, id])] : current.filter((x) => x !== id);
+  sourcesDefault = next;
   try {
-    localStorage.setItem(KNOWLEDGE_KEY, on ? '1' : '0');
+    localStorage.setItem(SOURCES_KEY, JSON.stringify(next));
   } catch {
     /* privater Modus */
   }
-  set({ session: { ...state.session, searchKnowledge: on } });
+  set({ session: { ...state.session, knowledgeSources: next } });
 }
 
 export function setAiChatModel(model: string | null) {
@@ -390,17 +412,19 @@ async function streamEvents(body: AiChatRequest, onEvent: (e: AiChatEvent) => vo
 }
 
 /** Frage senden (oder mit text=undefined die letzte Antwort neu erzeugen) */
-export async function sendAiChat(text: string | undefined, opts: { model?: string; search: boolean; knowledge?: boolean }) {
+export async function sendAiChat(text: string | undefined, opts: { model?: string; search: boolean; knowledgeSources?: string[]; review?: { start: string; end: string } }) {
   if (state.session.messages.some((m) => m.streaming)) return;
   let messages = state.session.messages;
   if (text === undefined) {
     // Neu generieren: letzte Antwort verwerfen
     while (messages.length && messages[messages.length - 1]!.role === 'assistant') messages = messages.slice(0, -1);
     if (!messages.length) return;
+    const review = messages[messages.length - 1]!.review;
+    if (review) opts = { ...opts, review };
   } else {
     const trimmed = text.trim();
     if (!trimmed) return;
-    messages = [...messages, { id: nextId(), role: 'user', content: trimmed }];
+    messages = [...messages, { id: nextId(), role: 'user', content: trimmed, ...(opts.review ? { review: opts.review } : {}) }];
   }
   const answer: AiChatMessage = { id: nextId(), role: 'assistant', content: '', streaming: true, status: 'Verbinde …' };
   const session = { ...state.session, messages: [...messages, answer] };
@@ -414,7 +438,9 @@ export async function sendAiChat(text: string | undefined, opts: { model?: strin
     messages: messages.filter((m) => !m.error && m.content).map((m) => ({ role: m.role, content: m.content })),
     context: session.target?.context,
     searchMailbox: opts.search,
-    searchKnowledge: opts.knowledge,
+    knowledgeSources: opts.knowledgeSources ?? [],
+    review: opts.review,
+    timeZone: browserTimeZone(),
     model: state.model || opts.model,
   };
 
@@ -430,7 +456,7 @@ export async function sendAiChat(text: string | undefined, opts: { model?: strin
             patchMessage(sid, answer.id, (m) => ({ ...m, sources: e.items, searchQuery: e.query }));
             break;
           case 'knowledge':
-            patchMessage(sid, answer.id, (m) => ({ ...m, knowledge: e.items, knowledgeQuery: e.query }));
+            patchMessage(sid, answer.id, (m) => ({ ...m, knowledge: e.items, knowledgeQuery: e.query, knowledgeFailed: e.failed }));
             break;
           case 'delta':
             patchMessage(sid, answer.id, (m) => ({ ...m, content: m.content + e.v, status: undefined }));
@@ -454,4 +480,25 @@ export async function sendAiChat(text: string | undefined, opts: { model?: strin
     });
     if (abort === ctrl) abort = null;
   }
+}
+
+/** Beginn der laufenden Woche (Montag 00:00, lokale Zeit) bis jetzt */
+function currentWeek(): { start: string; end: string } {
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+  // Am Montagmorgen ist die Woche noch leer → die vergangene Woche zusammenfassen
+  if (now.getTime() - start.getTime() < 12 * 3600_000) start.setDate(start.getDate() - 7);
+  return { start: start.toISOString(), end: now.toISOString() };
+}
+
+/** „Was war diese Woche?“ – in einem neuen allgemeinen Chat (der bisherige bleibt im Verlauf) */
+export function startWeeklyReview(opts: { model?: string }) {
+  if (state.session.messages.some((m) => m.streaming)) return;
+  if (state.session.messages.length || state.session.target) {
+    leaveSession();
+    set({ session: newSession(null) });
+  }
+  openSidePanel(AI_PANEL_ID);
+  void sendAiChat('Was war diese Woche?', { model: opts.model, search: false, review: currentWeek() });
 }

@@ -5,8 +5,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Bot, ExternalLink, Fingerprint, KeyRound, Link2, MapPin, RotateCcw, RotateCw, Search, Sparkles, Wifi } from 'lucide-react';
-import type { AiModelInfo, SearchAdminStatus, ServiceFieldState, ServiceKey, ServiceSettingsPatch, ServiceSettingsView } from '@tellr/shared';
+import { AudioLines, Bot, ExternalLink, Fingerprint, KeyRound, Link2, MapPin, RotateCcw, RotateCw, Search, Sparkles, Wifi } from 'lucide-react';
+import type { AiModelInfo, SearchAdminStatus, ServiceFieldState, ServiceKey, ServiceSettingsPatch, ServiceSettingsView, TranscriptionTestResult } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { qk, useFeature } from '@/lib/queries';
 import { cn, formatSize } from '@/lib/utils';
@@ -35,6 +35,7 @@ function initialDraft(view: ServiceSettingsView): Draft {
     search: pick(view.search),
     places: pick(view.places),
     sso: pick(view.sso),
+    transcription: pick(view.transcription),
   };
 }
 
@@ -56,7 +57,7 @@ export function ServicesSection() {
   const patch = useMemo<ServiceSettingsPatch>(() => {
     if (!view || !draft) return {};
     const out: ServiceSettingsPatch = {};
-    for (const key of ['microsoft', 'google', 'ai', 'search', 'places', 'sso'] as ServiceKey[]) {
+    for (const key of ['microsoft', 'google', 'ai', 'search', 'places', 'sso', 'transcription'] as ServiceKey[]) {
       const section = view[key] as Record<string, ServiceFieldState>;
       const changes: Record<string, Value | null> = {};
       for (const [field, state] of Object.entries(section)) {
@@ -232,6 +233,7 @@ export function ServicesSection() {
 
       {/* ───────────── KI ───────────── */}
       <AiCard view={view} draft={draft.ai} field={(n) => field('ai', n)} />
+      <TranscriptionCard draft={draft.transcription} field={(n) => field('transcription', n)} />
 
       {/* ───────────── Suchindex ───────────── */}
       <SearchCard draft={draft.search} field={(n) => field('search', n)} saved={view.search} />
@@ -666,6 +668,49 @@ function PlacesCard({ draft, field, googleKey }: { draft: Record<string, Value>;
         }
       />
       {googleKey && <p className="pt-2 text-xs text-muted">Ein Google-Places-API-Schlüssel ist hinterlegt – die Ortssuche nutzt Google, OpenStreetMap ist nur Ersatz.</p>}
+    </Card>
+  );
+}
+
+/* ═════════════════════════════ Spracherkennung ═════════════════════════════ */
+
+function TranscriptionCard({ draft, field }: { draft: Record<string, Value>; field: (name: string) => FieldProps }) {
+  const enabled = field('enabled');
+  const [test, setTest] = useState<TranscriptionTestResult | null>(null);
+  const run = useMutation({
+    mutationFn: () =>
+      api<TranscriptionTestResult>('/transcribe/admin/test', {
+        method: 'POST',
+        body: { url: String(draft.url ?? ''), ...(String(draft.apiKey ?? '').trim() ? { apiKey: String(draft.apiKey) } : {}) },
+      }),
+    onSuccess: setTest,
+    onError: (err) => setTest({ ok: false, models: [], error: errorMessage(err) }),
+  });
+  return (
+    <Card
+      icon={<AudioLines />}
+      title="Spracherkennung (Transkription)"
+      description="Wandelt Sprachnachrichten, Audio-Anhänge und Anrufaufnahmen in Text um – über eine OpenAI-kompatible Schnittstelle (/v1/audio/transcriptions), z. B. Speaches/faster-whisper lokal. Zusammenfassung und Aufgaben übernimmt danach der KI-Assistent."
+      actions={draft.enabled && draft.url ? <Badge tone="success">Aktiv</Badge> : <Badge>Aus</Badge>}
+    >
+      <SettingRow label={<Label text="Spracherkennung aktivieren" {...enabled} />} hint="Blendet „Transkribieren“ im Chat und an Aufnahmen ein.">
+        <Switch checked={!!draft.enabled} onChange={(v) => enabled.onChange(v)} />
+      </SettingRow>
+      <FieldRow label="Server-URL" {...field('url')} placeholder="http://speaches:8000" hint="Mit oder ohne /v1. Interne Adressen sind erlaubt (nur genau dieser Host und Port)." />
+      <FieldRow label="Modell" {...field('model')} placeholder="Systran/faster-whisper-small" />
+      <FieldRow label="API-Schlüssel (optional)" {...field('apiKey')} />
+      <FieldRow label="Sprache" {...field('language')} placeholder="de" hint="ISO-Code wie de oder en – auto = automatisch erkennen." />
+      <FieldRow label="Höchstgröße je Datei (MB)" {...field('maxMb')} placeholder="100" />
+      <div className="flex flex-wrap items-center gap-3 pt-3">
+        <Button size="sm" icon={<Wifi className="h-4 w-4" />} loading={run.isPending} disabled={!draft.url} onClick={() => run.mutate()}>
+          Verbindung testen
+        </Button>
+        {test && (
+          <span className={cn('text-xs', test.ok ? 'text-success' : 'text-danger')}>
+            {test.ok ? `Verbunden${test.models.length ? ` – Modelle: ${test.models.slice(0, 8).join(', ')}${test.models.length > 8 ? ' …' : ''}` : ''}` : test.error}
+          </span>
+        )}
+      </div>
     </Card>
   );
 }

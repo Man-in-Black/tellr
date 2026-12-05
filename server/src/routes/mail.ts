@@ -52,6 +52,11 @@ const outgoingSchema = z.object({
   draftFolderId: z.string().optional(),
   // Nur Client-Information (verschlüsselte Herkunft) – wird beim geplanten Versand unverändert mitgespeichert
   encryptedSource: z.boolean().optional(),
+  // Nachfassen (Modul mailtools): erinnern, wenn bis dahin keine Antwort kommt
+  followUp: z
+    .object({ days: z.number().int().min(1).max(365).optional(), at: z.string().max(40).optional(), task: z.boolean().optional() })
+    .nullable()
+    .optional(),
 });
 
 const idsSchema = z.object({ folderId: z.string(), ids: z.array(z.string()).min(1) });
@@ -117,7 +122,7 @@ export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
       if (!q.folderId) throw new BadRequestError('folderId fehlt');
       const idx = ctx.hooks.searchIndex;
       const limit = Math.min(Number(q.limit ?? 50) || 50, 200);
-      const hookCtx = { userId: req.user.id, accountId: req.params.accountId, folderId: q.folderId };
+      const hookCtx = { userId: req.user.id, accountId: req.params.accountId, folderId: q.folderId, kind: q.search ? ('search' as const) : ('folder' as const) };
       if (q.search && idx && (!q.cursor || q.cursor.startsWith('idx:')) && (await idx.readyAccounts(req.user.id)).has(req.params.accountId)) {
         const offset = q.cursor ? Number(q.cursor.slice(4)) || 0 : 0;
         const filters = [q.unreadOnly === 'true' ? 'is:unread' : '', q.flaggedOnly === 'true' ? 'is:flagged' : ''].filter(Boolean).join(' ');
@@ -229,7 +234,7 @@ export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
       for (const e of errors) next[e.source] = { ...(state[e.source] ?? { s: 0 }) };
 
       const hasMore = Object.values(next).some((v) => !v.d);
-      return { items: await ctx.hooks.runMessageList({ userId: req.user.id }, items), nextCursor: hasMore && items.length > 0 ? encodeCursor(next) : null, errors } satisfies Paged<MessageSummary> & {
+      return { items: await ctx.hooks.runMessageList({ userId: req.user.id, kind: 'unified' }, items), nextCursor: hasMore && items.length > 0 ? encodeCursor(next) : null, errors } satisfies Paged<MessageSummary> & {
         errors: unknown[];
       };
     },
@@ -267,7 +272,7 @@ export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
     const items = [...(indexed?.items ?? []), ...results.flatMap((r) => r.value)].sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, limit);
     const total = (indexed?.total ?? 0) + results.reduce((n, r) => n + r.value.length, 0);
     return {
-      items: await ctx.hooks.runMessageList({ userId: req.user.id }, items),
+      items: await ctx.hooks.runMessageList({ userId: req.user.id, kind: 'search' }, items),
       errors,
       total,
       indexed: !!indexed,
@@ -294,7 +299,7 @@ export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
     const m = mail(req.user.id, req.params.accountId);
     if (!m.getThread) return { items: [], supported: false };
     const items = await m.getThread(body);
-    return { items: await ctx.hooks.runMessageList({ userId: req.user.id, accountId: req.params.accountId }, items), supported: true };
+    return { items: await ctx.hooks.runMessageList({ userId: req.user.id, accountId: req.params.accountId, kind: 'thread' }, items), supported: true };
   });
 
   /* ───────────── Einzelne Nachricht ───────────── */

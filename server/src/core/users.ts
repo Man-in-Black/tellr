@@ -18,6 +18,7 @@ import { AppError, BadRequestError, NotFoundError } from './errors.js';
 import { policies } from './policies.js';
 import { uploads } from './uploads.js';
 import { hashCode } from './totp.js';
+import { tenants } from './tenants.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -60,6 +61,8 @@ export interface UserRow {
   invited_by: string | null;
   /** 1 = E-Mail-Adresse selbst gewählt (Registrierung/Profil), nicht von der Administration gesetzt */
   email_self_set: number;
+  /** Mandant (Standard "default") */
+  tenant_id: string;
 }
 
 function avatarUrl(r: UserRow): string | null {
@@ -81,6 +84,7 @@ export function toUser(r: UserRow, opts: { sso?: boolean } = {}): User {
     mustChangePassword: !opts.sso && !!r.must_change_password,
     ssoLinked: !!r.sso_subject,
     isGuest: !!r.is_guest || undefined,
+    tenantId: r.tenant_id,
   };
 }
 
@@ -117,24 +121,33 @@ export const users = {
     return r;
   },
 
-  list(): User[] {
-    return (getDb().prepare('SELECT * FROM users ORDER BY created_at').all() as UserRow[]).map((r) => toUser(r));
+  /** Alle Benutzer; mit tenantId nur die dieses Mandanten */
+  list(tenantId?: string | null): User[] {
+    const rows = tenantId
+      ? (getDb().prepare('SELECT * FROM users WHERE tenant_id = ? ORDER BY created_at').all(tenantId) as UserRow[])
+      : (getDb().prepare('SELECT * FROM users ORDER BY created_at').all() as UserRow[]);
+    return rows.map((r) => toUser(r));
   },
 
-  adminList(): AdminUser[] {
+  /** Benutzerverwaltung; mit tenantId nur die Benutzer dieses Mandanten (Mandanten-Admin) */
+  adminList(tenantId?: string | null): AdminUser[] {
     const rows = getDb()
       .prepare(
         `SELECT u.*,
            (SELECT COUNT(*) FROM accounts a WHERE a.user_id = u.id) AS account_count,
            (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')) AS session_count,
            (SELECT MAX(f.locked_until) FROM auth_failures f WHERE f.key IN ('user:' || u.id, 'reauth:' || u.id)) AS locked_until
-         FROM users u ORDER BY u.created_at`,
+         FROM users u ${tenantId ? 'WHERE u.tenant_id = ?' : ''} ORDER BY u.created_at`,
       )
-      .all() as (UserRow & { account_count: number; session_count: number; locked_until: number | null })[];
+      .all(...(tenantId ? [tenantId] : [])) as (UserRow & { account_count: number; session_count: number; locked_until: number | null })[];
     const now = Date.now();
     const groups = new Map<string, string[]>();
     for (const g of getDb().prepare('SELECT group_id, user_id FROM user_group_members').all() as { group_id: string; user_id: string }[]) {
       groups.set(g.user_id, [...(groups.get(g.user_id) ?? []), g.group_id]);
+    }
+    const roleIds = new Map<string, string[]>();
+    for (const g of getDb().prepare('SELECT role_id, user_id FROM role_users').all() as { role_id: string; user_id: string }[]) {
+      roleIds.set(g.user_id, [...(roleIds.get(g.user_id) ?? []), g.role_id]);
     }
     return rows.map((r) => ({
       ...toUser(r),
@@ -148,6 +161,7 @@ export const users = {
       profile: JSON.parse(r.profile_json || '{}') as UserProfile,
       emailSelfSet: !!r.email_self_set,
       loginLockedUntil: r.locked_until && r.locked_until > now ? new Date(r.locked_until).toISOString() : null,
+      roleIds: roleIds.get(r.id) ?? [],
     }));
   },
 
@@ -168,6 +182,13 @@ export const users = {
     emailSelfSet?: boolean;
     /** Nur anlegen, solange es noch gar keinen Benutzer gibt (Ersteinrichtung) */
     firstUser?: boolean;
+    /**
+     * Mandant ausdrücklich (Mandanten-Admin: eigener, Super-Admin: gewählter). Sonst automatisch: Gast → Mandant des
+     * Einladenden, sonst Mandant der E-Mail-Domain, sonst Mandant des Einladenden (inviterId), sonst Standardmandant
+     */
+    tenantId?: string | null;
+    /** Wer den Benutzer anlegt bzw. einlädt (nur für die Mandanten-Zuordnung; invitedBy gilt nur für Gäste) */
+    inviterId?: string | null;
   }): Promise<User> {
     if (!input.email || !input.password) throw new BadRequestError('E-Mail und Passwort erforderlich');
     if (input.password.length < 8) throw new BadRequestError('Das Passwort muss mindestens 8 Zeichen haben');
@@ -176,12 +197,20 @@ export const users = {
     const passwordHash = await hashPassword(input.password);
     const id = uuid();
     const db = getDb();
+    const tenantId = tenants.resolveForNewUser({
+      email: input.email,
+      // Selbst gewählte Adresse (Registrierung, Gast-Beitritt, Anlage durch Nicht-Super-Admins) → keine Domain-Zuordnung
+      emailConfirmed: !input.emailSelfSet,
+      tenantId: input.tenantId,
+      invitedBy: input.inviterId ?? input.invitedBy ?? null,
+      isGuest: input.isGuest,
+    });
     db.transaction(() => {
       if (input.firstUser && this.count() > 0) throw new AppError(409, 'already_setup', 'Tellr ist bereits eingerichtet');
       const exists = db.prepare('SELECT 1 FROM users WHERE email = ?').get(input.email.trim());
       if (exists) throw new AppError(409, 'exists', 'Ein Benutzer mit dieser E-Mail existiert bereits');
       db.prepare(
-        'INSERT INTO users (id, email, name, password_hash, is_admin, must_change_password, is_guest, invited_by, email_self_set) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO users (id, email, name, password_hash, is_admin, must_change_password, is_guest, invited_by, email_self_set, tenant_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       ).run(
         id,
         input.email.trim(),
@@ -192,6 +221,7 @@ export const users = {
         input.isGuest ? 1 : 0,
         input.isGuest ? (input.invitedBy ?? null) : null,
         input.emailSelfSet ? 1 : 0,
+        tenantId,
       );
     })();
     return this.get(id)!;
@@ -239,6 +269,9 @@ export const users = {
     const passwordHash = await hashPassword(randomId(32));
     const id = uuid();
     const db = getDb();
+    // SSO-Erstanmeldung: Mandant der E-Mail-Domain nur bei vom Anbieter bestätigter Adresse (email_verified = true,
+    // dann emailSelfSet = false), sonst Standardmandant
+    const tenantId = tenants.resolveForNewUser({ email, emailConfirmed: !input.emailSelfSet });
     let released: { userId: string; email: string; placeholder: string } | undefined;
     db.transaction(() => {
       if (input.releaseFrom) {
@@ -256,8 +289,8 @@ export const users = {
         throw new AppError(409, 'exists', 'Ein Benutzer mit dieser E-Mail existiert bereits');
       }
       db.prepare(
-        'INSERT INTO users (id, email, name, password_hash, is_admin, must_change_password, is_guest, invited_by, email_self_set, sso_subject) VALUES (?, ?, ?, ?, ?, 0, 0, NULL, ?, ?)',
-      ).run(id, email, cleanDisplayName(input.name ?? '') || email, passwordHash, input.isAdmin ? 1 : 0, input.emailSelfSet ? 1 : 0, input.subject);
+        'INSERT INTO users (id, email, name, password_hash, is_admin, must_change_password, is_guest, invited_by, email_self_set, sso_subject, tenant_id) VALUES (?, ?, ?, ?, ?, 0, 0, NULL, ?, ?, ?)',
+      ).run(id, email, cleanDisplayName(input.name ?? '') || email, passwordHash, input.isAdmin ? 1 : 0, input.emailSelfSet ? 1 : 0, input.subject, tenantId);
     })();
     return { row: this.require(id), released };
   },

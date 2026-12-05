@@ -247,6 +247,36 @@ const coreMigrations: { id: string; sql: string; run?: (d: DB) => void }[] = [
       CREATE INDEX role_groups_group ON role_groups(group_id);
     `,
   },
+  {
+    id: 'tenants-001',
+    sql: `
+      -- Mandanten: voneinander abgeschottete Firmen/Teams in einer Instanz. Bestandsbenutzer und -gruppen landen im
+      -- Standardmandanten "default", der sich nicht löschen lässt. (Kein Fremdschlüssel: ALTER TABLE ADD COLUMN
+      -- mit REFERENCES verlangt in SQLite den Standardwert NULL – Löschen nur leerer Mandanten prüft der Code.)
+      CREATE TABLE tenants (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        domains_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      );
+      INSERT INTO tenants (id, name) VALUES ('default', 'Standard');
+      ALTER TABLE users ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default';
+      CREATE INDEX users_tenant ON users(tenant_id);
+      ALTER TABLE user_groups ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default';
+    `,
+  },
+  {
+    // Audit-Log: Mandant am Eintrag (betroffene Person zum Zeitpunkt; Super-Admins als Ziel → NULL, nur für
+    // Super-Admins sichtbar). Mandanten-Admins filtern danach – die Historie wandert beim Verschieben nicht mit.
+    id: 'tenants-002-audit',
+    sql: `
+      ALTER TABLE audit_log ADD COLUMN tenant_id TEXT;
+      UPDATE audit_log SET tenant_id = (
+        SELECT CASE WHEN u.is_admin = 1 THEN NULL ELSE u.tenant_id END FROM users u WHERE u.id = COALESCE(audit_log.user_id, audit_log.actor_id)
+      );
+      CREATE INDEX audit_log_tenant ON audit_log(tenant_id, id);
+    `,
+  },
 ];
 
 /** SHA-256 als Hex (Sitzungs-IDs in der Datenbank) */

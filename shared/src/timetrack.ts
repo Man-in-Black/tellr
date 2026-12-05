@@ -149,6 +149,8 @@ export interface TtEntryInput {
   fixedRate?: number | null;
   /** Eigener Stundensatz; null/fehlend = automatisch aus Tätigkeit → Projekt → Kunde */
   hourlyRate?: number | null;
+  /** Nur beim Anlegen: Verknüpfungen (z. B. mit dem Termin, aus dem der Eintrag stammt) */
+  links?: TtLink[];
 }
 
 export interface TtStartInput {
@@ -300,3 +302,65 @@ export interface TtAdminSettings {
 }
 
 export const TT_DEFAULT_QUICK_TAGS = ['gebucht', 'Rechnung', 'fakturiert'];
+
+/* ───────────────────────────── Tagesabschluss ───────────────────────────── */
+
+/** Verknüpfungsart für Einträge aus einem Termin (id = Serien-Schlüssel.Termin-Schlüssel) */
+export const TT_EVENT_LINK = 'event';
+
+/** Vorschlag für einen Zeiteintrag aus Terminen, Anrufen, gesendeten Mails … */
+export interface TtSuggestion {
+  /** Quelle, z. B. „calendar“, „threecx“, „mail“ */
+  source: string;
+  /** Anzeigename der Quelle */
+  sourceLabel: string;
+  /** Eindeutig innerhalb der Quelle */
+  id: string;
+  title: string;
+  /** Vorschlag für die Beschreibung */
+  description: string;
+  begin: string;
+  end: string;
+  /** Sekunden */
+  duration: number;
+  hint?: string;
+  /** Verknüpfung, die der übernommene Eintrag bekommt */
+  link: TtLink | null;
+  /** Vorgeschlagenes Projekt (gleicher Termin bzw. gleiche Beschreibung früher), sonst null */
+  projectId: string | null;
+  activityId: string | null;
+  /** Bereits als Zeiteintrag übernommen (ID des Eintrags) */
+  bookedEntryId: string | null;
+}
+
+export interface TtSuggestionList {
+  items: TtSuggestion[];
+  /** Quellen, deren Abfrage fehlschlug */
+  errors: { source: string; label: string; message: string }[];
+  /** Verfügbare optionale Quellen (Schalter im Tagesabschluss), z. B. gesendete Mails */
+  optional: { source: string; label: string }[];
+}
+
+/** Termin, der als Zeiteintrag gebucht werden soll (POST /timetrack/suggestions/event) */
+export interface TtEventBookingInput {
+  accountId: string;
+  calendarId: string;
+  eventId: string;
+  recurringEventId?: string | null;
+  title: string;
+  start: string;
+  end: string;
+}
+
+/** Persönliche Einstellungen zum Tagesabschluss (liegen unter `UserSettings.modules.timetrack`) */
+export interface TtDayCloseSettings {
+  /** Kernzeit „HH:MM“ – Lücken davor/danach zählen mit; null = nur zwischen erstem und letztem Eintrag */
+  coreStart: string | null;
+  coreEnd: string | null;
+  /** Gesendete Mails als Vorschläge zeigen */
+  suggestMails: boolean;
+  /** Nach Terminende fragen „Zeit buchen?“ */
+  bookAfterEvent: boolean;
+}
+
+export const DEFAULT_TT_DAY_CLOSE: TtDayCloseSettings = { coreStart: null, coreEnd: null, suggestMails: false, bookAfterEvent: false };

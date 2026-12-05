@@ -135,6 +135,22 @@ export function registerTrustedHosts(source: () => TrustedTarget[]): void {
   trustedHostSources.push(source);
 }
 
+/**
+ * Ziel, das genau EIN Abruf intern erreichen darf (Option `trustedTarget` bzw. trustedAgentFor): für Dienste, deren
+ * Adresse ein Super-Admin einträgt und die nur von ihrem eigenen Modul angesprochen werden (Spracherkennung,
+ * Sicherungsziel). Anders als registerTrustedHosts gilt die Freigabe nicht für Abrufe anderer Module bzw. Benutzer.
+ */
+export interface ConnectTarget {
+  host: string;
+  port: number;
+}
+
+const normHost = (h: string) => h.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+
+function matchesConnectTarget(host: string, port: number | undefined, t: ConnectTarget | undefined): boolean {
+  return !!t && !!port && t.port === port && normHost(t.host) === normHost(host);
+}
+
 function adminTrustedHost(host: string, port: number | undefined): boolean {
   if (!port) return false; // Ohne bekannten Ziel-Port kein Vertrauen (z. B. WebSocket-Dispatcher)
   for (const src of trustedHostSources) {
@@ -148,8 +164,9 @@ function adminTrustedHost(host: string, port: number | undefined): boolean {
 }
 
 /** Passt Host bzw. IP auf einen Eintrag der Freigabeliste? */
-function allowedByPolicy(host: string, ip: string | undefined, port?: number): boolean {
+function allowedByPolicy(host: string, ip: string | undefined, port?: number, extra?: ConnectTarget): boolean {
   const h0 = host.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (matchesConnectTarget(h0, port, extra)) return true;
   if (adminTrustedHost(h0, port)) return true;
   const entries = policies.get().internalTargets ?? [];
   const h = host.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
@@ -178,8 +195,8 @@ function allowedByPolicy(host: string, ip: string | undefined, port?: number): b
 }
 
 /** Wirft BlockedTargetError, wenn die (aufgelöste) Adresse intern ist und nicht freigegeben wurde. */
-export function assertAddressAllowed(host: string, ip: string, port?: number): void {
-  if (isInternalIp(ip) && !allowedByPolicy(host, ip, port)) throw new BlockedTargetError(host);
+export function assertAddressAllowed(host: string, ip: string, port?: number, extra?: ConnectTarget): void {
+  if (isInternalIp(ip) && !allowedByPolicy(host, ip, port, extra)) throw new BlockedTargetError(host);
 }
 
 /**
@@ -236,19 +253,19 @@ export function sameTarget(a: string, b: string): boolean {
 }
 
 /** DNS-Auflösung, die interne Ziele ablehnt (für net/tls/http-Agents); mit Port gelten auch Admin-Ziele */
-export function lookupFor(port?: number): LookupFunction {
-  return (hostname, options, callback) => safeLookupImpl(hostname, options, callback, port);
+export function lookupFor(port?: number, extra?: ConnectTarget): LookupFunction {
+  return (hostname, options, callback) => safeLookupImpl(hostname, options, callback, port, extra);
 }
 
 /** Wie lookupFor() ohne Port (Admin-Ziele gelten dann nicht) */
-export const safeLookup: LookupFunction = (hostname, options, callback) => safeLookupImpl(hostname, options, callback, undefined);
+export const safeLookup: LookupFunction = (hostname, options, callback) => safeLookupImpl(hostname, options, callback, undefined, undefined);
 
-function safeLookupImpl(hostname: string, options: dns.LookupOptions, callback: Parameters<LookupFunction>[2], port: number | undefined) {
+function safeLookupImpl(hostname: string, options: dns.LookupOptions, callback: Parameters<LookupFunction>[2], port: number | undefined, extra: ConnectTarget | undefined) {
   dns.lookup(hostname, { ...options, all: true, verbatim: true }, (err, addresses) => {
     if (err) return (callback as (e: Error | null, a: string | dns.LookupAddress[], f?: number) => void)(err, '', 0);
     const list = addresses as dns.LookupAddress[];
     try {
-      for (const a of list) assertAddressAllowed(hostname, a.address, port);
+      for (const a of list) assertAddressAllowed(hostname, a.address, port, extra);
     } catch (e) {
       return (callback as (e: Error | null, a: string, f?: number) => void)(e as Error, '', 0);
     }
@@ -260,26 +277,29 @@ function safeLookupImpl(hostname: string, options: dns.LookupOptions, callback: 
 }
 
 /** IP-Literale umgehen `lookup` – deshalb prüft der Agent den Host zusätzlich selbst. */
-function guardConnection(options: { host?: string | null; hostname?: string | null; port?: number | string | null }, defaultPort: number): number {
+function guardConnection(options: { host?: string | null; hostname?: string | null; port?: number | string | null }, defaultPort: number, extra?: ConnectTarget): number {
   const host = (options.hostname ?? options.host ?? '').replace(/^\[|\]$/g, '');
   const port = Number(options.port) || defaultPort;
-  if (net.isIP(host)) assertAddressAllowed(host, host, port);
+  if (net.isIP(host)) assertAddressAllowed(host, host, port, extra);
   return port;
 }
 
 class SafeHttpAgent extends http.Agent {
+  /** Nur für diesen Agent zusätzlich erlaubtes internes Ziel (siehe trustedAgentFor) */
+  trusted?: ConnectTarget;
   createConnection(options: http.ClientRequestArgs, cb?: (err: Error | null, socket: net.Socket) => void) {
-    const port = guardConnection(options, 80);
+    const port = guardConnection(options, 80, this.trusted);
     // @ts-expect-error – createConnection ist in den Typen nicht als überschreibbar deklariert
-    return super.createConnection({ ...options, lookup: lookupFor(port) }, cb);
+    return super.createConnection({ ...options, lookup: lookupFor(port, this.trusted) }, cb);
   }
 }
 
 class SafeHttpsAgent extends https.Agent {
+  trusted?: ConnectTarget;
   createConnection(options: http.ClientRequestArgs, cb?: (err: Error | null, socket: net.Socket) => void) {
-    const port = guardConnection(options, 443);
+    const port = guardConnection(options, 443, this.trusted);
     // @ts-expect-error – siehe oben
-    return super.createConnection({ ...options, lookup: lookupFor(port) }, cb);
+    return super.createConnection({ ...options, lookup: lookupFor(port, this.trusted) }, cb);
   }
 }
 
@@ -287,6 +307,18 @@ class SafeHttpsAgent extends https.Agent {
 // Ohne Keep-Alive: Jede Anfrage baut eine neu geprüfte Verbindung auf – widerrufene Freigaben greifen sofort
 export const safeHttpAgent = new SafeHttpAgent({ keepAlive: false });
 export const safeHttpsAgent = new SafeHttpsAgent({ keepAlive: false });
+
+/**
+ * Agent für genau einen Aufruf, der zusätzlich `trusted` (Host + Port) erreichen darf, auch wenn es intern liegt.
+ * Ohne `trusted` die gemeinsamen Agents. Ein eigener Agent je Aufruf (ohne Keep-Alive) – so gilt die Freigabe nie
+ * für Verbindungen anderer Aufrufer.
+ */
+export function trustedAgentFor(protocol: string, trusted?: ConnectTarget): http.Agent {
+  if (!trusted) return protocol === 'https:' ? safeHttpsAgent : safeHttpAgent;
+  const agent = protocol === 'https:' ? new SafeHttpsAgent({ keepAlive: false }) : new SafeHttpAgent({ keepAlive: false });
+  agent.trusted = { host: normHost(trusted.host), port: trusted.port };
+  return agent;
+}
 
 /**
  * TCP-Verbindung zu einem vom Benutzer gewählten Ziel (z. B. SMTP): IP-Literale vorab, Hostnamen über
@@ -349,6 +381,16 @@ export interface SafeFetchInit extends RequestInit {
    * also alles, was in runInBackground() läuft.
    */
   background?: boolean;
+  /**
+   * Abbruch nach so langer Zeit ohne Daten auf der Verbindung (Standard 60 s). Länger nur für Dienste, die vor der
+   * Antwort lange rechnen (z. B. Spracherkennung einer langen Aufnahme) – die Gesamtfrist (deadlineMs) gilt weiter.
+   */
+  idleTimeoutMs?: number;
+  /**
+   * Dieses (vom Super-Admin eingetragene) Ziel darf der Abruf erreichen, auch wenn es intern liegt – nur genau
+   * Host + Port, nur für diesen einen Abruf (Weiterleitungen zu anderen internen Zielen bleiben gesperrt).
+   */
+  trustedTarget?: ConnectTarget;
 }
 
 export const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
@@ -501,9 +543,9 @@ function slotKey(remoteAddress: string | undefined, hostname: string): string {
  * IP-Einträge zählen – „*“ und Netzbereiche (CIDR) geben interne Ziele frei, sagen aber nichts über gemeinsam
  * genutzte Server aus.
  */
-function capacityTrusted(hostname: string, port: number): boolean {
+function capacityTrusted(hostname: string, port: number, extra?: ConnectTarget): boolean {
   const h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (adminTrustedHost(h, port)) return true;
+  if (matchesConnectTarget(h, port, extra) || adminTrustedHost(h, port)) return true;
   try {
     for (const raw of policies.get().internalTargets ?? []) {
       const e = raw.trim().toLowerCase();
@@ -625,6 +667,8 @@ export async function safeFetch(input: string | URL | Request, init: SafeFetchIn
       init.deadlineMs ?? ((init.maxBytes ?? DEFAULT_MAX_BYTES) <= DEFAULT_MAX_BYTES ? 60_000 : DEFAULT_DEADLINE_MS),
       init.owner ?? fetchOwner.getStore(),
       init.background ?? isBackground(),
+      init.idleTimeoutMs ?? 60_000,
+      init.trustedTarget,
     );
     const location = res.headers.get('location');
     if (res.status >= 300 && res.status < 400 && location && redirectMode !== 'manual') {
@@ -661,11 +705,16 @@ function requestOnce(
   deadlineMs: number,
   owner: string | undefined,
   background: boolean,
+  idleTimeoutMs: number,
+  trustedTarget: ConnectTarget | undefined,
 ): Promise<Response> {
   return new Promise((resolve, reject) => {
     const startedAt = Date.now();
     const mod = url.protocol === 'https:' ? https : http;
-    const agent = url.protocol === 'https:' ? safeHttpsAgent : safeHttpAgent;
+    // Freigabe nur, wenn dieser Schritt (auch nach Weiterleitung) genau das freigegebene Ziel trifft
+    const port = Number(url.port) || (url.protocol === 'https:' ? 443 : 80);
+    const trust = matchesConnectTarget(url.hostname, port, trustedTarget) ? trustedTarget : undefined;
+    const agent = trustedAgentFor(url.protocol, trust);
     const h = { ...headers };
     if (body && !Object.keys(h).some((k) => k.toLowerCase() === 'content-length')) h['content-length'] = String(body.length);
     let settled = false;
@@ -692,7 +741,7 @@ function requestOnce(
     deadline.unref?.();
     req.on('error', fail);
     // Ohne eigenes signal (z. B. tsdav, webdav) nicht unbegrenzt hängen: 60 s ohne Daten → Abbruch
-    req.setTimeout(60_000, () => req.destroy(Object.assign(new Error(`Zeitüberschreitung bei ${url.host}`), { code: 'ETIMEDOUT' })));
+    req.setTimeout(idleTimeoutMs, () => req.destroy(Object.assign(new Error(`Zeitüberschreitung bei ${url.host}`), { code: 'ETIMEDOUT' })));
     // 101 Switching Protocols bzw. abgebrochene Verbindungen: nie hängen bleiben
     req.on('upgrade', (_res, socket) => {
       socket.destroy();
@@ -765,7 +814,7 @@ function requestOnce(
             owner,
             long: deadlineMs > MAX_SLOT_MS,
             background,
-            trusted: capacityTrusted(url.hostname, Number(url.port) || (url.protocol === 'https:' ? 443 : 80)),
+            trusted: capacityTrusted(url.hostname, port, trust),
           },
           signal ? AbortSignal.any([gone.signal, signal]) : gone.signal,
         ).then(

@@ -7,14 +7,14 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { Link } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ArrowLeft, ArrowUp, BookOpen, Copy, ExternalLink, History, Mail, MessagesSquare, Mic, PenSquare, Pencil, RefreshCw, Reply, Search, Sparkles, Square, SquarePen, Trash2, X } from 'lucide-react';
+import { ArrowLeft, ArrowUp, CalendarRange, ChevronDown, Copy, ExternalLink, History, Layers, Mail, MessagesSquare, Mic, PenSquare, Pencil, RefreshCw, Reply, Search, Sparkles, Square, SquarePen, Trash2, X } from 'lucide-react';
 import { isToday, isYesterday, subDays } from 'date-fns';
 import type { AiChatContext, AiChatSource, AiChatSummary, AiKnowledgeSource, AiStatus } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { useSettings } from '@/lib/queries';
 import { cn, displayAddress, formatListDate } from '@/lib/utils';
 import { useIsMobile } from '@/lib/useIsMobile';
-import { Spinner, useConfirm } from '@/components/ui';
+import { Dropdown, Spinner, useConfirm, type MenuItem } from '@/components/ui';
 import { markdownToHtml } from '@/features/chat/markdown';
 import { sanitizeAiHtml } from '@/features/mail/sanitize';
 import { useMailActions } from '@/features/mail/actions';
@@ -33,14 +33,16 @@ import {
   dropAiChatContext,
   resetAiChat,
   sendAiChat,
-  setAiChatKnowledge,
   setAiChatModel,
   setAiChatSearch,
+  startWeeklyReview,
   stopAiChat,
+  toggleAiChatSource,
   useAiChat,
   type AiChatMessage,
   type AiChatSession,
 } from './chat-store';
+import { linkTarget, SourceIcon, SourceLink, useKnowledgeSources } from './sources';
 
 const SUGGESTIONS: Record<'search' | 'global' | 'message' | 'conversation' | 'meeting', string[]> = {
   search: [
@@ -76,20 +78,15 @@ export default function AiChatPanel() {
   const busy = session.messages.some((m) => m.streaming);
   const kind = session.target?.context.kind ?? 'global';
   const searching = hasMail && session.searchMailbox;
-  // Eingerichtete Wissensquellen (z. B. BookStack) → Schalter „Wiki durchsuchen“
-  const knowledgeSources = useQuery({
-    queryKey: ['ai', 'knowledge-sources'],
-    queryFn: () => api<{ id: string; name: string }[]>('/ai/knowledge-sources'),
-    staleTime: 5 * 60_000,
-    retry: false,
-  });
-  const hasKnowledge = (knowledgeSources.data?.length ?? 0) > 0;
-  const knowledgeOn = hasKnowledge && session.searchKnowledge;
+  // Verfügbare Wissensquellen („Frag Tellr“: Wiki, Notizen, Team-Chat, Aufgaben, Kalender …)
+  const knowledgeSources = useKnowledgeSources();
+  const available = knowledgeSources.data ?? [];
+  const activeSources = available.filter((k) => session.knowledgeSources.includes(k.id));
 
   const status = useQuery({ queryKey: ['ai', 'status'], queryFn: () => api<AiStatus>('/ai/status'), staleTime: 60_000 });
   const models = status.data?.models ?? [];
   const defaultModel = defaults.model || status.data?.model;
-  const sendOpts = { model: defaults.model, search: searching, knowledge: knowledgeOn };
+  const sendOpts = { model: defaults.model, search: searching, knowledgeSources: activeSources.map((k) => k.id) };
 
   useEffect(() => {
     setView('chat');
@@ -152,6 +149,17 @@ export default function AiChatPanel() {
             <div className="truncate text-xs text-muted">{defaultModel ?? 'Lokales Sprachmodell'}</div>
           )}
         </div>
+        <HeaderButton
+          label="Was war diese Woche? (Wochenrückblick)"
+          onClick={() => {
+            setView('chat');
+            stick.current = true;
+            startWeeklyReview({ model: defaults.model });
+          }}
+          disabled={busy}
+        >
+          <CalendarRange className="h-4 w-4" />
+        </HeaderButton>
         <HeaderButton label={view === 'history' ? 'Zurück zum Chat' : 'Gespeicherte Chats'} onClick={() => setView((v) => (v === 'history' ? 'chat' : 'history'))} active={view === 'history'}>
           <History className="h-4 w-4" />
         </HeaderButton>
@@ -207,21 +215,47 @@ export default function AiChatPanel() {
             Postfach durchsuchen
           </button>
         )}
-        {hasKnowledge && (
-          <button
-            type="button"
-            onClick={() => setAiChatKnowledge(!session.searchKnowledge)}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors',
-              !hasMail && 'ml-auto',
-              session.searchKnowledge ? 'border-primary/40 bg-primary-soft text-primary' : 'border-border text-muted hover:text-fg',
-            )}
-            title={`Für jede Frage passende Seiten im Wiki (${knowledgeSources.data!.map((k) => k.name).join(', ')}) suchen und als Quellen mitgeben`}
-            aria-pressed={session.searchKnowledge}
-          >
-            <BookOpen className="h-3.5 w-3.5" />
-            Wiki
-          </button>
+        {available.length > 0 && (
+          <Dropdown
+            align="right"
+            className={cn(!hasMail && 'ml-auto')}
+            trigger={
+              <button
+                type="button"
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors',
+                  activeSources.length ? 'border-primary/40 bg-primary-soft text-primary' : 'border-border text-muted hover:text-fg',
+                )}
+                title={activeSources.length ? `Für jede Frage durchsuchen: ${activeSources.map((k) => k.name).join(', ')}` : 'Weitere Quellen für die Antworten einbeziehen (Wiki, Notizen, Chat, Aufgaben, Kalender …)'}
+              >
+                {activeSources.length ? (
+                  <span className="flex items-center gap-0.5">
+                    {activeSources.slice(0, 4).map((k) => (
+                      <SourceIcon key={k.id} icon={k.icon} />
+                    ))}
+                  </span>
+                ) : (
+                  <Layers className="h-3.5 w-3.5" />
+                )}
+                {activeSources.length === 1 ? activeSources[0]!.name : activeSources.length ? `${activeSources.length} Quellen` : 'Quellen'}
+                <ChevronDown className="h-3 w-3" />
+              </button>
+            }
+            items={[
+              ...available.map(
+                (k): MenuItem => ({
+                  label: k.name,
+                  icon: <SourceIcon icon={k.icon} />,
+                  checked: session.knowledgeSources.includes(k.id),
+                  onClick: () => toggleAiChatSource(k.id, !session.knowledgeSources.includes(k.id)),
+                }),
+              ),
+              { divider: true, label: '' },
+              activeSources.length < available.length
+                ? { label: 'Alle einschalten', onClick: () => available.forEach((k) => toggleAiChatSource(k.id, true)) }
+                : { label: 'Alle ausschalten', onClick: () => available.forEach((k) => toggleAiChatSource(k.id, false)) },
+            ]}
+          />
         )}
       </div>
 
@@ -242,7 +276,16 @@ export default function AiChatPanel() {
             <Spinner className="h-4 w-4" /> Chat wird geladen …
           </div>
         ) : session.messages.length === 0 ? (
-          <EmptyChat kind={kind} searching={searching} onPick={(s) => send(s)} />
+          <EmptyChat
+            kind={kind}
+            searching={searching}
+            sources={activeSources.map((k) => k.name)}
+            onPick={(s) => send(s)}
+            onReview={() => {
+              stick.current = true;
+              startWeeklyReview({ model: defaults.model });
+            }}
+          />
         ) : (
           <div className="space-y-4">
             {session.messages.map((m, i) =>
@@ -330,8 +373,21 @@ function ContextIcon({ kind }: { kind: AiChatContext['kind'] }) {
   return <Icon className="h-3.5 w-3.5 shrink-0" />;
 }
 
-function EmptyChat({ kind, searching, onPick }: { kind: 'global' | AiChatContext['kind']; searching: boolean; onPick: (s: string) => void }) {
+function EmptyChat({
+  kind,
+  searching,
+  sources,
+  onPick,
+  onReview,
+}: {
+  kind: 'global' | AiChatContext['kind'];
+  searching: boolean;
+  sources: string[];
+  onPick: (s: string) => void;
+  onReview: () => void;
+}) {
   const list = SUGGESTIONS[kind === 'global' && searching ? 'search' : kind];
+  const extra = sources.length ? ` Zusätzlich durchsucht sie: ${sources.join(', ')}.` : '';
   return (
     <div className="flex h-full flex-col items-center justify-center px-4 text-center">
       <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary-soft text-primary">
@@ -341,8 +397,10 @@ function EmptyChat({ kind, searching, onPick }: { kind: 'global' | AiChatContext
       <p className="mt-1 max-w-xs text-xs text-muted">
         {kind === 'global'
           ? searching
-            ? 'Die KI sucht für jede Frage passende Mails in deinem Postfach und antwortet mit Quellen.'
-            : 'Frag die KI alles Mögliche – alles läuft über dein lokales Sprachmodell.'
+            ? `Die KI sucht für jede Frage passende Mails in deinem Postfach und antwortet mit Quellen.${extra}`
+            : sources.length
+              ? `Die KI durchsucht für jede Frage ${sources.join(', ')} und antwortet mit Quellen.`
+              : 'Frag die KI alles Mögliche – alles läuft über dein lokales Sprachmodell.'
           : kind === 'message'
             ? 'Die geöffnete Mail ist der Kontext für deine Fragen.'
             : kind === 'meeting'
@@ -350,6 +408,19 @@ function EmptyChat({ kind, searching, onPick }: { kind: 'global' | AiChatContext
               : 'Der ganze Verlauf ist der Kontext für deine Fragen.'}
       </p>
       <div className="mt-4 flex w-full flex-col gap-1.5">
+        {kind === 'global' && (
+          <button
+            type="button"
+            onClick={onReview}
+            className="flex items-center gap-2 rounded-lg border border-primary/40 bg-primary-soft px-3 py-2 text-left text-sm text-primary transition-colors hover:bg-primary/15"
+          >
+            <CalendarRange className="h-4 w-4 shrink-0" />
+            <span className="min-w-0 flex-1">
+              Was war diese Woche?
+              <span className="block text-xs text-primary/80">Wichtige Mails, erledigte Aufgaben, Termine und Zeiteinträge</span>
+            </span>
+          </button>
+        )}
         {list.map((s) => (
           <button key={s} type="button" onClick={() => onPick(s)} className="rounded-lg border border-border px-3 py-2 text-left text-sm text-fg/90 transition-colors hover:border-primary/40 hover:bg-hover">
             {s}
@@ -394,15 +465,14 @@ function AssistantMessage({
         const k = knowledge.find((x) => x.n === n);
         if (k) {
           return (
-            <a
-              href={k.url}
-              target="_blank"
-              rel="noopener noreferrer"
+            <SourceLink
+              url={k.url}
+              onNavigate={onNavigate}
               title={`${k.title}${k.location ? ` – ${k.location}` : ''} (${k.source})`}
               className="mx-px inline-flex h-4 min-w-4 -translate-y-px items-center justify-center rounded bg-success/15 px-1 align-middle text-[10px] font-semibold text-success no-underline hover:bg-success hover:text-white"
             >
               {n}
-            </a>
+            </SourceLink>
           );
         }
         const s = sources[n - 1];
@@ -432,7 +502,7 @@ function AssistantMessage({
   return (
     <div className="group/msg">
       {message.searchQuery !== undefined && <SourceList sources={sources} query={message.searchQuery} onNavigate={onNavigate} />}
-      {message.knowledgeQuery !== undefined && <KnowledgeList items={knowledge} query={message.knowledgeQuery} />}
+      {message.knowledgeQuery !== undefined && <KnowledgeList items={knowledge} query={message.knowledgeQuery} failed={message.knowledgeFailed} onNavigate={onNavigate} />}
       <div className="text-sm leading-relaxed text-fg">
         {text ? <AiMarkdown text={text} cite={cite} /> : null}
         {message.streaming && (message.status || thinking || !text) && (
@@ -530,40 +600,57 @@ function SourceList({ sources, query, onNavigate }: { sources: AiChatSource[]; q
   );
 }
 
-function KnowledgeList({ items, query }: { items: AiKnowledgeSource[]; query: string }) {
+function KnowledgeList({ items, query, failed, onNavigate }: { items: AiKnowledgeSource[]; query: string; failed?: string[]; onNavigate?: () => void }) {
   const [open, setOpen] = useState(false);
+  const failedNote = failed?.length ? <div className="mb-2 text-xs text-warning">Nicht erreichbar: {failed.join(', ')}</div> : null;
   if (!items.length) {
     return (
-      <div className="mb-2 flex items-center gap-1.5 text-xs text-muted">
-        <BookOpen className="h-3.5 w-3.5" /> Keine Wiki-Seiten gefunden für <code className="rounded bg-surface-2 px-1">{query}</code>
-      </div>
+      <>
+        <div className="mb-2 flex items-center gap-1.5 text-xs text-muted">
+          <Layers className="h-3.5 w-3.5" /> Keine Treffer in den Quellen für <code className="rounded bg-surface-2 px-1">{query}</code>
+        </div>
+        {failedNote}
+      </>
     );
   }
+  // Symbole der beteiligten Quellen (je Quelle einmal)
+  const kinds = [...new Map(items.map((k) => [k.sourceId ?? k.source, k])).values()];
   return (
     <div className="mb-2 rounded-lg border border-border bg-surface-2/60 text-xs">
       <button type="button" onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-muted hover:text-fg">
-        <BookOpen className="h-3.5 w-3.5 shrink-0" />
+        <span className="flex shrink-0 items-center gap-0.5">
+          {kinds.slice(0, 5).map((k) => (
+            <SourceIcon key={k.sourceId ?? k.source} icon={k.icon ?? (k.sourceId === 'bookstack' || !k.sourceId ? 'book-open' : undefined)} />
+          ))}
+        </span>
         <span className="min-w-0 flex-1 truncate">
-          {items.length} {items.length === 1 ? 'Wiki-Seite' : 'Wiki-Seiten'} gefunden · <code className="rounded bg-surface px-1">{query}</code>
+          {items.length} Treffer aus {kinds.map((k) => k.source).join(', ')} · <code className="rounded bg-surface px-1">{query}</code>
         </span>
         <span className="shrink-0">{open ? 'ausblenden' : 'anzeigen'}</span>
       </button>
       {open && (
         <ol className="space-y-0.5 border-t border-border px-1.5 py-1.5">
-          {items.map((k) => (
-            <li key={k.n}>
-              <a href={k.url} target="_blank" rel="noopener noreferrer" className="flex items-baseline gap-2 rounded-md px-1.5 py-1 hover:bg-hover">
-                <span className="w-4 shrink-0 text-right font-semibold text-success">{k.n}</span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-fg">{k.title}</span>
-                  <span className="block truncate text-muted">{[k.location, k.source].filter(Boolean).join(' · ')}</span>
-                </span>
-                <ExternalLink className="h-3 w-3 shrink-0 self-center text-subtle" />
-              </a>
-            </li>
-          ))}
+          {items.map((k) => {
+            const external = linkTarget(k.url);
+            return (
+              <li key={k.n}>
+                <SourceLink url={k.url} onNavigate={onNavigate} className="flex items-baseline gap-2 rounded-md px-1.5 py-1 hover:bg-hover">
+                  <span className="w-4 shrink-0 text-right font-semibold text-success">{k.n}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-fg">{k.title}</span>
+                    <span className="flex items-center gap-1 truncate text-muted">
+                      <SourceIcon icon={k.icon ?? (k.sourceId ? undefined : 'book-open')} className="h-3 w-3 shrink-0" />
+                      <span className="truncate">{[k.source, k.location].filter(Boolean).join(' · ')}</span>
+                    </span>
+                  </span>
+                  {external && 'external' in external && <ExternalLink className="h-3 w-3 shrink-0 self-center text-subtle" />}
+                </SourceLink>
+              </li>
+            );
+          })}
         </ol>
       )}
+      {failed?.length ? <div className="border-t border-border px-2.5 py-1 text-warning">Nicht erreichbar: {failed.join(', ')}</div> : null}
     </div>
   );
 }

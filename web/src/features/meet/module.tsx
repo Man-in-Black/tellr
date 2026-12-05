@@ -10,6 +10,7 @@ import { Skeleton } from '@/components/ui';
 import { CallHost } from './CallHost';
 import { ComposerMeetingButton } from './ComposerMeetingButton';
 import { startAdhocMeeting } from './store';
+import { RecordingCard } from './RecordingCard';
 import { can } from '@/lib/permissions';
 
 const AdminLazy = lazy(() => import('./MeetAdmin').then((m) => ({ default: m.MeetAdminSection })));
@@ -49,6 +50,16 @@ export const meetAdhocModule: WebModule = {
     },
   ],
   composerToolbar: [ComposerMeetingButton],
+};
+
+/**
+ * Aufnahme-Karten im Chat (Systemnachricht „recording“): unabhängig vom Feature „meet“, damit vorhandene Aufnahmen
+ * auch sichtbar bleiben, wenn die Anbindung (zeitweise) abgeschaltet ist – solange das Server-Modul geladen ist.
+ */
+export const meetRecordingCardModule: WebModule = {
+  id: 'meet-recordings',
+  isActive: ({ app }) => app.modules.some((m) => m.id === 'meet'),
+  chatSystemMessages: [{ action: 'recording', component: RecordingCard }],
 };
 
 /** Klingeln, Anruf-Fenster und Einladungslinks (/join/<token>) nur bei eingerichteter Anbindung */

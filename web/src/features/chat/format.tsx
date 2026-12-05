@@ -5,7 +5,7 @@
 import { Fragment, type ReactNode } from 'react';
 import { format, isSameDay, isToday, isYesterday } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { cardsText, type ChatMessage, type ChatSystemEvent, type ChatUser } from '@tellr/shared';
+import { cardsText, type ChatAttachment, type ChatMessage, type ChatSystemEvent, type ChatUser } from '@tellr/shared';
 import { userName } from './api';
 import { CodeBlock } from './CodeBlock';
 import { parseMarkdown, type Block, type Inline, type Line } from './markdown';
@@ -187,8 +187,9 @@ export function bodyOf(m: Pick<ChatMessage, 'body' | 'cards'>): string {
   return m.body.trim() ? m.body : cardsText(m.cards);
 }
 
-/** Einzeilige Vorschau (Liste, Antwortzitat, Benachrichtigung) */
-export function previewOf(body: string, attachments = 0): string {
+/** Einzeilige Vorschau (Liste, Antwortzitat, Benachrichtigung); attachments: Anzahl oder Liste (erkennt Sprachnachrichten) */
+export function previewOf(body: string, attachments: number | Pick<ChatAttachment, 'voice'>[] = 0): string {
+  const count = typeof attachments === 'number' ? attachments : attachments.length;
   const text = body
     .replace(/```[\s\S]*?```/g, '[Code]')
     // Tabellen: Trennzeilen und Trennlinien weg, Zellen mit · trennen
@@ -206,8 +207,9 @@ export function previewOf(body: string, attachments = 0): string {
     .replace(/\s+/g, ' ')
     .trim();
   if (text) return text;
-  if (attachments === 1) return '📎 Datei';
-  if (attachments > 1) return `📎 ${attachments} Dateien`;
+  if (count === 1 && typeof attachments !== 'number' && attachments[0]?.voice) return '🎤 Sprachnachricht';
+  if (count === 1) return '📎 Datei';
+  if (count > 1) return `📎 ${count} Dateien`;
   return '';
 }
 
@@ -246,6 +248,8 @@ export function systemText(body: string, users: Map<string, ChatUser>, me: strin
       if (!e.call?.endedAt) return '📞 Anruf läuft';
       if (e.call.participantIds.length > 1) return '📞 Anruf';
       return self ? '📞 Nicht angenommen' : '📞 Verpasster Anruf';
+    case 'recording':
+      return e.recording?.mode === 'audio' ? '⏺ Tonaufnahme des Anrufs' : '⏺ Aufnahme des Anrufs';
     default:
       return '';
   }

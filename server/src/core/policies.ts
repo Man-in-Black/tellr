@@ -17,6 +17,7 @@ export const policies = {
       internalTargets: config.internalTargets,
       linkOpenMode: 'browser',
       linkOpenModeEnforced: false,
+      bookingPagesAllowed: true,
       ...stored,
     };
   },

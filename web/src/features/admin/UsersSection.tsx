@@ -20,7 +20,7 @@ import {
   Users,
   UserX,
 } from 'lucide-react';
-import type { AccountInfo, AdminUser, Role, RolesView, SessionInfo, UserGroup } from '@tellr/shared';
+import type { AccountInfo, AdminUser, Role, RolesView, SessionInfo, UserAdminScope, UserGroup } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { useAppInfo } from '@/lib/queries';
 import {
@@ -37,6 +37,7 @@ import {
   Input,
   Modal,
   PageHeader,
+  Select,
   Skeleton,
   Switch,
   Table,
@@ -52,6 +53,15 @@ import { overviewKey } from './OverviewSection';
 const usersKey = ['admin', 'users'] as const;
 const rolesKey = ['admin', 'roles'] as const;
 const groupsKey = ['admin', 'groups'] as const;
+export const userScopeKey = ['admin', 'user-scope'] as const;
+
+/**
+ * Was die Benutzerverwaltung für mich zeigen darf: Super-Admin alles (mandantenübergreifend), Mandanten-Admin nur
+ * den eigenen Mandanten und nur die Rollen, die er selbst vergeben darf
+ */
+export function useUserScope() {
+  return useQuery({ queryKey: userScopeKey, queryFn: () => api<UserAdminScope>('/admin/user-scope'), staleTime: 60_000 });
+}
 
 interface UserRole {
   role: Role;
@@ -61,22 +71,31 @@ interface UserRole {
   groups: string[];
 }
 
-/** Rollen je Benutzer samt Herkunft (direkt oder über Gruppen) und lesbare Berechtigungsnamen */
+/**
+ * Rollen je Benutzer samt Herkunft (direkt oder über Gruppen) und lesbare Berechtigungsnamen. Mandanten-Admins
+ * sehen nur die Rollen, die sie vergeben dürfen (direkte Zuweisungen aus AdminUser.roleIds, ohne Gruppen).
+ */
 function useUserRoles() {
-  const { data: rolesView } = useQuery({ queryKey: rolesKey, queryFn: () => api<RolesView>('/admin/roles') });
-  const { data: groups } = useQuery({ queryKey: groupsKey, queryFn: () => api<UserGroup[]>('/admin/groups') });
+  const { data: scope } = useUserScope();
+  const superAdmin = !!scope?.superAdmin;
+  const { data: rolesView } = useQuery({ queryKey: rolesKey, queryFn: () => api<RolesView>('/admin/roles'), enabled: superAdmin });
+  const { data: groups } = useQuery({ queryKey: groupsKey, queryFn: () => api<UserGroup[]>('/admin/groups'), enabled: superAdmin });
   return useMemo(() => {
     const groupName = new Map((groups ?? []).map((g) => [g.id, g.name]));
-    const roles = rolesView?.roles ?? [];
+    // Vergebbare Rollen (Super-Admin: alle). Für Mandanten-Admins ohne Mitgliederlisten – direkt zugewiesen laut roleIds.
+    const assignable = new Set((scope?.assignableRoles ?? []).map((r) => r.id));
+    const roles: Role[] = superAdmin
+      ? (rolesView?.roles ?? [])
+      : (scope?.assignableRoles ?? []).map((r) => ({ ...r, userIds: [], groupIds: [], createdAt: '' }));
     const rolesFor = (u: AdminUser): UserRole[] =>
       roles.flatMap((role) => {
-        const direct = role.userIds.includes(u.id);
+        const direct = superAdmin ? role.userIds.includes(u.id) : !!u.roleIds?.includes(role.id);
         const via = role.groupIds.filter((g) => u.groupIds.includes(g)).map((g) => groupName.get(g) ?? 'Gruppe');
         return direct || via.length ? [{ role, direct, groups: via }] : [];
       });
     const permLabel = new Map((rolesView?.permissions ?? []).map((p) => [p.id, `${p.moduleName}: ${p.label}`]));
-    return { roles, loaded: !!rolesView, rolesFor, permLabel };
-  }, [rolesView, groups]);
+    return { roles, loaded: superAdmin ? !!rolesView : !!scope, rolesFor, permLabel, assignable, superAdmin };
+  }, [rolesView, groups, scope, superAdmin]);
 }
 
 /** Zufälliges, gut lesbares Startpasswort */
@@ -93,6 +112,12 @@ export function UsersSection() {
   const [params, setParams] = useSearchParams();
   const { confirm, dialog } = useConfirm();
   const { data: users, isLoading } = useQuery({ queryKey: usersKey, queryFn: () => api<AdminUser[]>('/admin/users') });
+  const { data: scope } = useUserScope();
+  // Super-Admin: alles; Mandanten-Admin: nur Benutzer des eigenen Mandanten, ohne Super-Admin-Funktionen
+  const superAdmin = scope ? scope.superAdmin : !!app?.user?.isAdmin;
+  const multiTenant = superAdmin && (scope?.tenants.length ?? 0) > 1;
+  const tenantName = useMemo(() => new Map((scope?.tenants ?? []).map((t) => [t.id, t.name])), [scope]);
+  const [tenantFilter, setTenantFilter] = useState('');
   const { rolesFor } = useUserRoles();
   /** Rollennamen eines Benutzers – direkt oder über eine seiner Gruppen */
   const rolesOf = (u: AdminUser) => rolesFor(u).map((r) => r.role.name);
@@ -125,6 +150,7 @@ export function UsersSection() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return (users ?? []).filter((u) => {
+      if (tenantFilter && u.tenantId !== tenantFilter) return false;
       if (filter === 'admins' && !u.isAdmin) return false;
       if (filter === 'guests' && !u.isGuest) return false;
       if (filter === 'disabled' && !u.disabled) return false;
@@ -133,11 +159,20 @@ export function UsersSection() {
       if (filter === 'nosso' && (u.ssoLinked || u.isGuest)) return false;
       return !q || u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q);
     });
-  }, [users, search, filter]);
+  }, [users, search, filter, tenantFilter]);
 
   const menu = (u: AdminUser): MenuItem[] => {
     const self = u.id === app?.user?.id;
-    return [
+    // Mandanten-Admins: Super-Admins nur ansehen; SSO lösen und Löschen bleiben Super-Admins vorbehalten
+    if (!superAdmin && u.isAdmin) return [{ label: 'Details anzeigen', icon: <Eye />, onClick: () => setDetails(u) }];
+    // Eigenes Konto: Passwort, 2FA, Sperre und Sitzungen unter Profil/Sicherheit – hier nur den Namen
+    if (!superAdmin && self) {
+      return [
+        { label: 'Details anzeigen', icon: <Eye />, onClick: () => setDetails(u) },
+        { label: 'Bearbeiten', icon: <Pencil />, onClick: () => setEditing(u) },
+      ];
+    }
+    const items: MenuItem[] = [
       { label: 'Details anzeigen', icon: <Eye />, onClick: () => setDetails(u) },
       { label: 'Bearbeiten', icon: <Pencil />, onClick: () => setEditing(u) },
       { label: 'Passwort setzen', icon: <KeyRound />, onClick: () => setPwUser(u) },
@@ -222,6 +257,7 @@ export function UsersSection() {
         },
       },
     ];
+    return superAdmin ? items : items.filter((i) => i.label !== 'SSO-Verknüpfung lösen' && i.label !== 'Löschen');
   };
 
   return (
@@ -229,7 +265,11 @@ export function UsersSection() {
       <PageHeader
         icon={<Users />}
         title="Benutzer"
-        description="Benutzer anlegen, Rechte vergeben, Passwörter und Zwei-Faktor-Authentifizierung zurücksetzen."
+        description={
+          superAdmin
+            ? 'Benutzer anlegen, Rechte vergeben, Passwörter und Zwei-Faktor-Authentifizierung zurücksetzen.'
+            : `Benutzer deines Mandanten${scope?.tenants[0] ? ` „${scope.tenants[0].name}“` : ''} anlegen, sperren, Passwörter und 2FA zurücksetzen, Rollen vergeben.`
+        }
         actions={
           <Button variant="primary" icon={<UserPlus className="h-4 w-4" />} onClick={() => setCreating(true)}>
             Benutzer anlegen
@@ -242,6 +282,16 @@ export function UsersSection() {
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle" />
           <Input className="pl-9" placeholder="Name oder E-Mail suchen" value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
+        {multiTenant && (
+          <Select className="w-auto" value={tenantFilter} onChange={(e) => setTenantFilter(e.target.value)} aria-label="Mandant">
+            <option value="">Alle Mandanten</option>
+            {scope!.tenants.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </Select>
+        )}
         <Tabs
           value={filter}
           onChange={setFilter}
@@ -285,7 +335,10 @@ export function UsersSection() {
                         {u.name}
                         {u.id === app?.user?.id && <Badge>Du</Badge>}
                       </span>
-                      <span className="block truncate text-xs text-muted">{u.email}</span>
+                      <span className="block truncate text-xs text-muted">
+                        {u.email}
+                        {multiTenant && u.tenantId && <> · {tenantName.get(u.tenantId) ?? u.tenantId}</>}
+                      </span>
                       {/* Auf schmalen Bildschirmen fehlt die Spalte „Rolle“ */}
                       {(u.isAdmin || rolesOf(u).length > 0) && (
                         <span className="mt-1 flex flex-wrap gap-1 md:hidden">
@@ -348,10 +401,12 @@ export function UsersSection() {
         </Table>
       )}
 
-      {creating && <CreateUserDialog onClose={() => setCreating(false)} onCreated={refresh} />}
-      {editing && <EditUserDialog user={editing} isSelf={editing.id === app?.user?.id} onClose={() => setEditing(null)} onSaved={refresh} />}
+      {creating && <CreateUserDialog scope={scope} superAdmin={superAdmin} onClose={() => setCreating(false)} onCreated={refresh} />}
+      {editing && (
+        <EditUserDialog user={editing} scope={scope} superAdmin={superAdmin} isSelf={editing.id === app?.user?.id} onClose={() => setEditing(null)} onSaved={refresh} />
+      )}
       {pwUser && <PasswordDialog user={pwUser} onClose={() => setPwUser(null)} onSaved={refresh} />}
-      <UserDrawer user={details} onClose={() => setDetails(null)} />
+      <UserDrawer user={details} superAdmin={superAdmin} tenantName={multiTenant && details?.tenantId ? tenantName.get(details.tenantId) : undefined} onClose={() => setDetails(null)} />
       {dialog}
     </div>
   );
@@ -371,14 +426,30 @@ function PasswordField({ value, onChange }: { value: string; onChange: (v: strin
   );
 }
 
-function CreateUserDialog({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+function CreateUserDialog({
+  scope,
+  superAdmin,
+  onClose,
+  onCreated,
+}: {
+  scope: UserAdminScope | undefined;
+  superAdmin: boolean;
+  onClose: () => void;
+  onCreated: () => void;
+}) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState(generatePassword());
   const [isAdmin, setIsAdmin] = useState(false);
   const [mustChange, setMustChange] = useState(true);
+  /** Mandant (nur Super-Admins mit mehreren Mandanten); leer = automatisch nach Domain */
+  const [tenantId, setTenantId] = useState('');
   const m = useMutation({
-    mutationFn: () => api('/admin/users', { method: 'POST', body: { name, email, password, isAdmin, mustChangePassword: mustChange } }),
+    mutationFn: () =>
+      api('/admin/users', {
+        method: 'POST',
+        body: { name, email, password, mustChangePassword: mustChange, ...(superAdmin ? { isAdmin, ...(tenantId ? { tenantId } : {}) } : {}) },
+      }),
     onSuccess: () => {
       toast.success(`Benutzer ${email} angelegt`);
       onCreated();
@@ -413,23 +484,51 @@ function CreateUserDialog({ onClose, onCreated }: { onClose: () => void; onCreat
         <Field label="Startpasswort" hint="Mindestens 8 Zeichen">
           <PasswordField value={password} onChange={setPassword} />
         </Field>
+        {superAdmin && (scope?.tenants.length ?? 0) > 1 && (
+          <Field label="Mandant" hint="Automatisch: nach der Domain der E-Mail-Adresse, sonst dein eigener Mandant">
+            <Select value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
+              <option value="">Automatisch</option>
+              {scope!.tenants.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
         <div className="space-y-3 rounded-xl border border-border p-3">
           <Switch checked={mustChange} onChange={setMustChange} label="Muss Passwort bei der ersten Anmeldung ändern" />
-          <Switch checked={isAdmin} onChange={setIsAdmin} label="Super-Admin (darf alles)" />
+          {superAdmin && <Switch checked={isAdmin} onChange={setIsAdmin} label="Super-Admin (darf alles)" />}
         </div>
       </div>
     </Modal>
   );
 }
 
-function EditUserDialog({ user, isSelf, onClose, onSaved }: { user: AdminUser; isSelf: boolean; onClose: () => void; onSaved: () => void }) {
+function EditUserDialog({
+  user,
+  scope,
+  superAdmin,
+  isSelf,
+  onClose,
+  onSaved,
+}: {
+  user: AdminUser;
+  scope: UserAdminScope | undefined;
+  superAdmin: boolean;
+  isSelf: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
   const qc = useQueryClient();
   const { confirm, dialog } = useConfirm();
-  const { roles, loaded: rolesLoaded, rolesFor } = useUserRoles();
+  const { roles, loaded: rolesLoaded, rolesFor, assignable } = useUserRoles();
   const viaGroups = new Map(rolesFor(user).map((r) => [r.role.id, r.groups]));
+  const directBefore = (r: Role) => (superAdmin ? r.userIds.includes(user.id) : !!user.roleIds?.includes(r.id));
   /** Geänderte direkte Zuweisungen (Rollen-ID → zugewiesen) */
   const [roleChanges, setRoleChanges] = useState<Record<string, boolean>>({});
-  const isDirect = (r: Role) => roleChanges[r.id] ?? r.userIds.includes(user.id);
+  const isDirect = (r: Role) => roleChanges[r.id] ?? directBefore(r);
+  const [tenantId, setTenantId] = useState(user.tenantId ?? '');
   const [emailSelfSet, setEmailSelfSet] = useState(!!user.emailSelfSet);
   const confirmEmail = useMutation({
     mutationFn: () => api(`/admin/users/${user.id}/confirm-email`, { method: 'POST' }),
@@ -447,14 +546,14 @@ function EditUserDialog({ user, isSelf, onClose, onSaved }: { user: AdminUser; i
   const [disabled, setDisabled] = useState(user.disabled);
   const m = useMutation({
     mutationFn: async () => {
-      await api(`/admin/users/${user.id}`, { method: 'PATCH', body: { name, email, isAdmin, isGuest, disabled } });
-      // Direkte Rollenzuweisungen: nur geänderte Rollen speichern
-      for (const r of roles) {
-        const want = roleChanges[r.id];
-        if (want === undefined || want === r.userIds.includes(user.id)) continue;
-        const userIds = want ? [...r.userIds, user.id] : r.userIds.filter((id) => id !== user.id);
-        await api(`/admin/roles/${r.id}`, { method: 'PATCH', body: { userIds } });
-      }
+      // Direkte Rollen nur mitschicken, wenn geändert (der Server ändert nur Rollen, die man vergeben darf)
+      const changed = roles.some((r) => roleChanges[r.id] !== undefined && roleChanges[r.id] !== directBefore(r));
+      const roleIds = changed ? [...new Set([...(user.roleIds ?? []).filter((id) => roleChanges[id] !== false), ...roles.filter(isDirect).map((r) => r.id)])] : undefined;
+      // Mandanten-Admins ändern nur Name, Sperre und Rollen (E-Mail, Admin-/Gaststatus und Mandant nur Super-Admins)
+      const body = superAdmin
+        ? { name, email, isAdmin, isGuest, disabled, ...(roleIds ? { roleIds } : {}), ...(tenantId && tenantId !== user.tenantId ? { tenantId } : {}) }
+        : { name, ...(isSelf ? {} : { disabled }), ...(roleIds && !isSelf ? { roleIds } : {}) };
+      await api(`/admin/users/${user.id}`, { method: 'PATCH', body });
     },
     onSuccess: () => {
       toast.success('Gespeichert');
@@ -483,11 +582,29 @@ function EditUserDialog({ user, isSelf, onClose, onSaved }: { user: AdminUser; i
           <Field label="Name">
             <Input value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
-          <Field label="E-Mail">
-            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+          <Field label="E-Mail" hint={superAdmin ? undefined : 'Nur durch Super-Admins änderbar'}>
+            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} disabled={!superAdmin} />
           </Field>
         </div>
-        {emailSelfSet && !user.ssoLinked && email.trim().toLowerCase() === user.email.toLowerCase() && (
+        {superAdmin && (scope?.tenants.length ?? 0) > 1 && (
+          <Field
+            label="Mandant"
+            hint={
+              tenantId !== (user.tenantId ?? '')
+                ? 'Verschieben: Die Person sieht danach nur noch Benutzer des neuen Mandanten. Gruppen des alten Mandanten werden gelöst, bestehende Unterhaltungen bleiben lesbar.'
+                : undefined
+            }
+          >
+            <Select value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
+              {scope!.tenants.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
+        {superAdmin && emailSelfSet && !user.ssoLinked && email.trim().toLowerCase() === user.email.toLowerCase() && (
           <div className="flex flex-wrap items-center gap-3 rounded-xl border border-warning/40 bg-warning/10 p-3 text-sm">
             <MailCheck className="h-4 w-4 shrink-0 text-warning" />
             <p className="min-w-0 flex-1">
@@ -515,24 +632,28 @@ function EditUserDialog({ user, isSelf, onClose, onSaved }: { user: AdminUser; i
           </div>
         )}
         <div className="space-y-3 rounded-xl border border-border p-3">
-          <Switch
-            checked={isAdmin}
-            onChange={(v) => {
-              setIsAdmin(v);
-              if (v) setIsGuest(false);
-            }}
-            disabled={isSelf}
-            label="Super-Admin (darf alles)"
-          />
-          <Switch
-            checked={isGuest}
-            onChange={(v) => {
-              setIsGuest(v);
-              if (v) setIsAdmin(false);
-            }}
-            disabled={isSelf}
-            label="Gast (nur Chat und Anrufe, sieht nur gemeinsame Kontakte)"
-          />
+          {superAdmin && (
+            <>
+              <Switch
+                checked={isAdmin}
+                onChange={(v) => {
+                  setIsAdmin(v);
+                  if (v) setIsGuest(false);
+                }}
+                disabled={isSelf}
+                label="Super-Admin (darf alles)"
+              />
+              <Switch
+                checked={isGuest}
+                onChange={(v) => {
+                  setIsGuest(v);
+                  if (v) setIsAdmin(false);
+                }}
+                disabled={isSelf}
+                label="Gast (nur Chat und Anrufe, sieht nur gemeinsame Kontakte)"
+              />
+            </>
+          )}
           <Switch checked={disabled} onChange={setDisabled} disabled={isSelf} label="Deaktiviert (keine Anmeldung möglich)" />
           {isGuest !== !!user.isGuest && <p className="text-xs text-muted">Die Person wird dabei abgemeldet und sieht beim nächsten Login die passende Oberfläche.</p>}
           {isSelf && <p className="text-xs text-muted">Rolle und Status des eigenen Kontos können nicht geändert werden.</p>}
@@ -541,7 +662,7 @@ function EditUserDialog({ user, isSelf, onClose, onSaved }: { user: AdminUser; i
           <div className="space-y-3 rounded-xl border border-border p-3">
             <div className="text-xs font-semibold uppercase tracking-wider text-subtle">Rollen</div>
             {roles.length === 0 ? (
-              <p className="text-sm text-muted">Noch keine Rollen angelegt (Admin → Rollen).</p>
+              <p className="text-sm text-muted">{superAdmin ? 'Noch keine Rollen angelegt (Admin → Rollen).' : 'Keine Rollen, die du vergeben darfst.'}</p>
             ) : (
               <div className="grid gap-2.5 sm:grid-cols-2">
                 {roles.map((r) => {
@@ -550,6 +671,7 @@ function EditUserDialog({ user, isSelf, onClose, onSaved }: { user: AdminUser; i
                     <Checkbox
                       key={r.id}
                       checked={isDirect(r)}
+                      disabled={!assignable.has(r.id) || (!superAdmin && isSelf)}
                       onChange={(v) => setRoleChanges((c) => ({ ...c, [r.id]: v }))}
                       label={
                         <span>
@@ -615,17 +737,18 @@ function PasswordDialog({ user, onClose, onSaved }: { user: AdminUser; onClose: 
 
 /* ───────────────────────────── Details ───────────────────────────── */
 
-function UserDrawer({ user, onClose }: { user: AdminUser | null; onClose: () => void }) {
+function UserDrawer({ user, superAdmin, tenantName, onClose }: { user: AdminUser | null; superAdmin: boolean; tenantName?: string; onClose: () => void }) {
   const { rolesFor, permLabel } = useUserRoles();
+  // Konten und Sitzungen sehen nur Super-Admins
   const { data: accounts, isLoading: la } = useQuery({
     queryKey: ['admin', 'users', user?.id, 'accounts'],
     queryFn: () => api<AccountInfo[]>(`/admin/users/${user!.id}/accounts`),
-    enabled: !!user,
+    enabled: !!user && superAdmin,
   });
   const { data: sessions, isLoading: ls } = useQuery({
     queryKey: ['admin', 'users', user?.id, 'sessions'],
     queryFn: () => api<SessionInfo[]>(`/admin/users/${user!.id}/sessions`),
-    enabled: !!user,
+    enabled: !!user && superAdmin,
   });
   if (!user) return null;
   const p = user.profile;
@@ -660,6 +783,12 @@ function UserDrawer({ user, onClose }: { user: AdminUser | null; onClose: () => 
             <dt className="text-xs text-muted">Letzte Anmeldung</dt>
             <dd>{relativeTime(user.lastLoginAt, 'noch nie')}</dd>
           </div>
+          {tenantName && (
+            <div>
+              <dt className="text-xs text-muted">Mandant</dt>
+              <dd className="truncate">{tenantName}</dd>
+            </div>
+          )}
           {profileRows.map(([k, v]) => (
             <div key={k}>
               <dt className="text-xs text-muted">{k}</dt>
@@ -698,55 +827,59 @@ function UserDrawer({ user, onClose }: { user: AdminUser | null; onClose: () => 
           )}
         </section>
 
-        <section>
-          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-subtle">Verbundene Konten</h3>
-          {la ? (
-            <Skeleton className="h-12 w-full" />
-          ) : !accounts?.length ? (
-            <p className="text-sm text-muted">Keine Konten.</p>
-          ) : (
-            <ul className="space-y-1.5">
-              {accounts.map((a) => (
-                <li key={a.id} className="flex items-center gap-2.5 rounded-xl border border-border px-3 py-2 text-sm">
-                  <ColorDot color={a.color} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-medium">{a.name}</span>
-                    <span className="block truncate text-xs text-muted">
-                      {a.type} · {a.email}
-                    </span>
-                  </span>
-                  {a.status !== 'ok' && <Badge tone={a.status === 'reauth' ? 'warning' : 'danger'}>{a.status === 'reauth' ? 'Neu verbinden' : 'Fehler'}</Badge>}
-                  {!a.enabled && <Badge>aus</Badge>}
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+        {superAdmin && (
+          <>
+            <section>
+              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-subtle">Verbundene Konten</h3>
+              {la ? (
+                <Skeleton className="h-12 w-full" />
+              ) : !accounts?.length ? (
+                <p className="text-sm text-muted">Keine Konten.</p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {accounts.map((a) => (
+                    <li key={a.id} className="flex items-center gap-2.5 rounded-xl border border-border px-3 py-2 text-sm">
+                      <ColorDot color={a.color} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-medium">{a.name}</span>
+                        <span className="block truncate text-xs text-muted">
+                          {a.type} · {a.email}
+                        </span>
+                      </span>
+                      {a.status !== 'ok' && <Badge tone={a.status === 'reauth' ? 'warning' : 'danger'}>{a.status === 'reauth' ? 'Neu verbinden' : 'Fehler'}</Badge>}
+                      {!a.enabled && <Badge>aus</Badge>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
 
-        <section>
-          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-subtle">Aktive Sitzungen</h3>
-          {ls ? (
-            <Skeleton className="h-12 w-full" />
-          ) : !sessions?.length ? (
-            <p className="text-sm text-muted">Keine aktiven Sitzungen.</p>
-          ) : (
-            <ul className="space-y-1.5">
-              {sessions.map((s) => {
-                const ua = parseUserAgent(s.userAgent);
-                return (
-                  <li key={s.id} className="rounded-xl border border-border px-3 py-2 text-sm">
-                    <div className="font-medium">
-                      {ua.browser} {ua.os && <span className="font-normal text-muted">auf {ua.os}</span>}
-                    </div>
-                    <div className="text-xs text-muted">
-                      {s.ip ?? '–'} · zuletzt {relativeTime(s.lastSeenAt ?? s.createdAt)}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
+            <section>
+              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-subtle">Aktive Sitzungen</h3>
+              {ls ? (
+                <Skeleton className="h-12 w-full" />
+              ) : !sessions?.length ? (
+                <p className="text-sm text-muted">Keine aktiven Sitzungen.</p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {sessions.map((s) => {
+                    const ua = parseUserAgent(s.userAgent);
+                    return (
+                      <li key={s.id} className="rounded-xl border border-border px-3 py-2 text-sm">
+                        <div className="font-medium">
+                          {ua.browser} {ua.os && <span className="font-normal text-muted">auf {ua.os}</span>}
+                        </div>
+                        <div className="text-xs text-muted">
+                          {s.ip ?? '–'} · zuletzt {relativeTime(s.lastSeenAt ?? s.createdAt)}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+          </>
+        )}
       </div>
     </Drawer>
   );

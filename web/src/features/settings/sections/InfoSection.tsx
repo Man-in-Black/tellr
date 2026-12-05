@@ -15,6 +15,7 @@ const SHORTCUTS: { keys: string[]; label: string }[] = [
   { keys: ['#', 'Entf'], label: 'Löschen' },
   { keys: ['s'], label: 'Markierung umschalten' },
   { keys: ['u'], label: 'Als ungelesen markieren' },
+  { keys: ['b'], label: 'Wiedervorlage (später erinnern)' },
   { keys: ['/'], label: 'Suche fokussieren' },
   { keys: ['Strg', 'Enter'], label: 'Nachricht senden (im Editor)' },
   { keys: ['Esc'], label: 'Dialog schließen' },

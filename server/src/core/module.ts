@@ -150,6 +150,8 @@ export interface ModulePermission {
   kind: 'config' | 'manage';
   label?: string;
   description?: string;
+  /** Wirkt über alle Mandanten (Standard: bei config ja, bei manage nein – manage-Routen begrenzen auf den Mandanten) */
+  instanceWide?: boolean;
 }
 
 export function defineModule(m: ServerModule): ServerModule {

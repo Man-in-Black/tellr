@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { AdminOverview, RolesView } from '@tellr/shared';
+import { DEFAULT_TENANT_ID, TENANT_ADMIN_PERMISSION, type AdminOverview, type RolesView, type UserAdminScope } from '@tellr/shared';
 import { config } from '../config.js';
 import { audit } from '../core/audit.js';
 import { getDb } from '../core/db.js';
@@ -15,7 +15,8 @@ import { policies } from '../core/policies.js';
 import { userGroups } from '../core/groups.js';
 import { roles } from '../core/roles.js';
 import { apiTokens } from '../core/tokens.js';
-import { loginGuard, sessions, users } from '../core/users.js';
+import { loginGuard, sessions, users, type UserRow } from '../core/users.js';
+import { tenantOf, tenants } from '../core/tenants.js';
 import { systemSettings } from '../core/system-settings.js';
 import { testSso } from '../core/sso.js';
 import { webhooks } from '../core/webhooks.js';
@@ -37,6 +38,7 @@ export const policiesSchema = z.object({
   internalTargets: z.array(z.string().trim().min(1).max(255)).max(200).optional(),
   linkOpenMode: z.enum(['ask', 'browser', 'sandbox']).optional(),
   linkOpenModeEnforced: z.boolean().optional(),
+  bookingPagesAllowed: z.boolean().optional(),
 });
 
 /**
@@ -89,6 +91,67 @@ export function requirePermission(req: FastifyRequest, ...perms: string[]) {
   throw new AppError(403, 'forbidden', 'Dafür fehlt die Berechtigung');
 }
 
+/**
+ * Mandant, auf den sich Benutzer-Auswahl und -Verwaltung dieser Anfrage beschränken: null = mandantenübergreifend
+ * (Super-Admin mit Admin-Rechten für die Anfrage), sonst der eigene Mandant. Für alle Stellen, an denen delegierte
+ * Verwalter (Rollen) Benutzer sehen oder auswählen – Super-Admins bleiben mandantenübergreifend.
+ */
+export function tenantScope(req: FastifyRequest): string | null {
+  return isAdminReq(req) ? null : (tenantOf(req.user.id) ?? DEFAULT_TENANT_ID);
+}
+
+/** Benutzer im Mandanten der Anfrage (siehe tenantScope), sonst 404 – die Existenz fremder Benutzer wird nicht verraten */
+export function requireUserInScope(req: FastifyRequest, userId: string): UserRow {
+  const row = users.row(userId);
+  const scope = tenantScope(req);
+  if (!row || (scope && row.tenant_id !== scope)) throw new AppError(404, 'not_found', 'Benutzer nicht gefunden');
+  return row;
+}
+
+/**
+ * Mandant, zu dem eine Adresse gehört: Mandant ihrer Domain, Adressen ohne zugeordnete Domain gehören zum
+ * Standardmandanten (dort landen auch Benutzer ohne Domain-Zuordnung). Mit nur dem Standardmandanten also immer dieser.
+ */
+export function tenantForAddress(address: string): string {
+  return tenants.forEmail(address) ?? DEFAULT_TENANT_ID;
+}
+
+/**
+ * Darf die Anfrage diese Adresse sehen/verwalten (Postfächer, Aliase, Domains, Nebenstellen delegierter Verwalter)?
+ * Super-Admins immer, sonst nur Adressen des eigenen Mandanten (siehe tenantForAddress).
+ */
+export function addressInScope(req: FastifyRequest, address: string): boolean {
+  const scope = tenantScope(req);
+  return !scope || tenantForAddress(address) === scope;
+}
+
+/**
+ * Adresse für einen neuen Benutzer bzw. ein neues Postfach durch einen delegierten Verwalter des Mandanten tenantId:
+ * nie mit der Domain eines anderen Mandanten; hat der eigene Mandant Domains, nur mit diesen (keine Adressen
+ * unzugeordneter Domains vorab belegen). Sonst 403.
+ */
+export function assertTenantAddress(address: string, tenantId: string) {
+  const byDomain = tenants.forEmail(address);
+  if (byDomain && byDomain !== tenantId) throw new AppError(403, 'forbidden', 'Die Domain dieser Adresse gehört zu einem anderen Mandanten');
+  const own = tenants.exists(tenantId) ? tenants.get(tenantId).domains : [];
+  if (own.length && byDomain !== tenantId) {
+    throw new AppError(403, 'forbidden', `Nur Adressen mit den Domains deines Mandanten (${own.join(', ')})`);
+  }
+}
+
+/** Routen unter /api/admin, die auch Mandanten-Admins (Berechtigung users.manage) aufrufen dürfen – alle anderen nur Super-Admins */
+const TENANT_ADMIN_ROUTES = new Set([
+  'GET /api/admin/users',
+  'POST /api/admin/users',
+  'PATCH /api/admin/users/:id',
+  'POST /api/admin/users/:id/password',
+  'POST /api/admin/users/:id/reset-2fa',
+  'POST /api/admin/users/:id/unlock-login',
+  'POST /api/admin/users/:id/logout',
+  'GET /api/admin/user-scope',
+  'GET /api/admin/audit',
+]);
+
 function dirSize(dir: string): number {
   let total = 0;
   try {
@@ -107,7 +170,63 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
   // Body gelesen wird: sonst könnte jeder Angemeldete z. B. den Admin-Import (200 MB) puffern und parsen lassen
   app.addHook('onRequest', async (req) => {
     // Routenmuster statt roher URL (der Router dekodiert /api/%61dmin/… zu /api/admin/…)
-    if ((req.routeOptions.url ?? req.url).startsWith('/api/admin/')) requireAdmin(req);
+    const route = req.routeOptions.url ?? req.url;
+    if (!route.startsWith('/api/admin/')) return;
+    // Benutzerverwaltung des eigenen Mandanten auch für Mandanten-Admins – die Routen prüfen den Mandanten selbst
+    if (req.routeOptions.url && TENANT_ADMIN_ROUTES.has(`${req.method} ${req.routeOptions.url}`)) requirePermission(req, TENANT_ADMIN_PERMISSION);
+    else requireAdmin(req);
+  });
+
+  /** Super-Admin (mit Admin-Rechten für diese Anfrage)? Sonst ist es ein Mandanten-Admin (Hook oben) */
+  const superReq = (req: FastifyRequest) => isAdminReq(req);
+
+  /**
+   * Darf die Anfrage diesen Benutzer verwalten? Super-Admins immer. Mandanten-Admins nur Benutzer des eigenen
+   * Mandanten, keine Super-Admins, keine anderen Mandanten-Admins und niemanden mit Berechtigungen, die sie selbst
+   * nicht haben – gezählt werden alle zugewiesenen Rollen, auch bei gesperrten Konten und Gästen (sonst ließe sich
+   * ein gesperrtes Konto mit höheren Rechten per Passwort setzen + Entsperren übernehmen). Das eigene Konto nur mit
+   * allowSelf (Namen ändern) – Passwort, 2FA, Sperren und Sitzungen des eigenen Kontos über die Verwaltung nur Super-Admins.
+   */
+  const requireManageable = (req: FastifyRequest, targetId: string, opts: { allowSelf?: boolean } = {}): UserRow => {
+    const target = requireUserInScope(req, targetId);
+    if (superReq(req)) return target;
+    if (target.is_admin) throw new AppError(403, 'forbidden', 'Super-Admins kann nur ein Super-Admin verwalten');
+    if (target.id === req.user.id) {
+      if (opts.allowSelf) return target;
+      throw new AppError(403, 'forbidden', 'Das eigene Konto verwaltest du unter Profil bzw. Sicherheit – hier nur ein Super-Admin');
+    }
+    const theirs = roles.assignedPermissionsFor(target.id);
+    if (theirs.includes(TENANT_ADMIN_PERMISSION)) throw new AppError(403, 'forbidden', 'Andere Mandanten-Admins verwaltet nur ein Super-Admin');
+    const mine = new Set(rolePermissions(req));
+    if (theirs.some((p) => !mine.has(p))) {
+      throw new AppError(403, 'forbidden', 'Diese Person hat Berechtigungen, die du selbst nicht hast – das kann nur ein Super-Admin ändern');
+    }
+    return target;
+  };
+
+  /** Rollen, die die Anfrage vergeben darf (Super-Admin: alle) */
+  const assignableRoles = (req: FastifyRequest) => roles.assignable(superReq(req) ? null : rolePermissions(req));
+
+  /** Rollen eines Benutzers setzen (nur vergebbare Rollen werden geändert) */
+  const applyRoles = (req: FastifyRequest, userId: string, roleIds: string[] | undefined) => {
+    if (!roleIds) return undefined;
+    const allowed = superReq(req) ? null : new Set(assignableRoles(req).map((r) => r.id));
+    const res = roles.setUserRoles(userId, roleIds, allowed);
+    return res.added.length || res.removed.length ? res : undefined;
+  };
+
+  /** Was die Benutzerverwaltung anzeigen darf (Super-Admin: alles, Mandanten-Admin: eigener Mandant) */
+  app.get('/api/admin/user-scope', async (req): Promise<UserAdminScope> => {
+    const scope = tenantScope(req);
+    return {
+      superAdmin: superReq(req),
+      tenantId: scope,
+      tenants: tenants
+        .list()
+        .filter((t) => !scope || t.id === scope)
+        .map((t) => ({ id: t.id, name: t.name })),
+      assignableRoles: assignableRoles(req).map((r) => ({ id: r.id, name: r.name, description: r.description, permissions: r.permissions })),
+    };
   });
 
   app.get('/api/admin/overview', async (): Promise<AdminOverview> => {
@@ -141,10 +260,10 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
 
   /* ───────────── Benutzer ───────────── */
 
-  app.get('/api/admin/users', async () => users.adminList());
+  app.get('/api/admin/users', async (req) => users.adminList(tenantScope(req)));
 
   app.post('/api/admin/users', async (req) => {
-    const body = parse(
+    const { roleIds, tenantId, ...body } = parse(
       z.object({
         email: z.string().max(254).email(),
         name: z.string().min(1).max(200),
@@ -152,11 +271,35 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
         isAdmin: z.boolean().optional(),
         mustChangePassword: z.boolean().optional(),
         isGuest: z.boolean().optional(),
+        /** Nur Super-Admins; ohne Angabe automatisch (Domain, sonst Mandant des Anlegenden bzw. Standard) */
+        tenantId: z.string().max(100).nullish(),
+        roleIds: z.array(z.string().max(100)).max(200).optional(),
       }),
       req.body,
     );
-    const user = await users.create({ ...body, invitedBy: body.isGuest ? req.user.id : null });
-    audit.log('admin.user_created', { req, userId: user.id, details: { email: user.email, isAdmin: !!user.isAdmin, isGuest: !!body.isGuest } });
+    let targetTenant: string | null = tenantId ?? null;
+    if (!superReq(req)) {
+      // Mandanten-Admin: nur im eigenen Mandanten, keine Super-Admins, keine Adressen einer fremden Mandanten-Domain
+      if (body.isAdmin) throw new AppError(403, 'forbidden', 'Nur Super-Admins können Super-Admins anlegen');
+      if (tenantId && tenantId !== tenantScope(req)) throw new AppError(403, 'forbidden', 'Benutzer lassen sich nur im eigenen Mandanten anlegen');
+      targetTenant = tenantScope(req);
+      assertTenantAddress(body.email, targetTenant!);
+    }
+    const user = await users.create({
+      ...body,
+      invitedBy: body.isGuest ? req.user.id : null,
+      inviterId: req.user.id,
+      tenantId: targetTenant,
+      // Wie bei mailcow: nur von Super-Admins gesetzte Adressen gelten als bestätigt (automatische SSO-Verknüpfung
+      // per E-Mail, core/sso.ts) – ein Mandanten-Admin bereitet so kein Konto mit bekanntem Passwort für Dritte vor
+      emailSelfSet: !superReq(req),
+    });
+    const rolesChanged = applyRoles(req, user.id, roleIds);
+    audit.log('admin.user_created', {
+      req,
+      userId: user.id,
+      details: { email: user.email, isAdmin: !!user.isAdmin, isGuest: !!body.isGuest, tenantId: users.row(user.id)?.tenant_id, ...(rolesChanged ? { roles: rolesChanged } : {}) },
+    });
     return user;
   });
 
@@ -178,9 +321,21 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
       }),
       req.body,
     );
+    const extra = parse(
+      z.object({ roleIds: z.array(z.string().max(100)).max(200).optional(), tenantId: z.string().max(100).optional() }),
+      req.body,
+    );
+    requireManageable(req, req.params.id, { allowSelf: true });
+    if (!superReq(req)) {
+      // Mandanten-Admin: Name, Sperre und Rollen – E-Mail (SSO-Verknüpfung), Admin-/Gaststatus und Mandant nur Super-Admins
+      if (body.email !== undefined || body.isAdmin !== undefined || body.isGuest !== undefined || extra.tenantId !== undefined) {
+        throw new AppError(403, 'forbidden', 'E-Mail-Adresse, Admin-/Gaststatus und Mandant kann nur ein Super-Admin ändern');
+      }
+    }
     if (req.params.id === req.user.id && (body.disabled || body.isAdmin === false || body.isGuest)) {
       throw new BadRequestError('Eigenes Konto kann nicht deaktiviert oder herabgestuft werden');
     }
+    if (req.params.id === req.user.id && extra.roleIds && !superReq(req)) throw new BadRequestError('Die eigenen Rollen kann nur ein Super-Admin ändern');
     guardLastAdmin(req.params.id, body.isAdmin === false || body.disabled === true || body.isGuest === true);
     // Von der Administration GEÄNDERTE Adresse gilt als bestätigt (SSO-Verknüpfung per E-Mail wieder möglich).
     // users.update setzt das Flag nur zurück, wenn sich die Adresse tatsächlich ändert (ohne Groß-/Kleinschreibung) –
@@ -204,8 +359,18 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
     }
     // Chat-Anbindungen (Mattermost, Talk, Teams): beim Sperren/Herabstufen anhalten, beim Entsperren/Hochstufen wieder starten
     if (body.disabled !== undefined || body.isGuest !== undefined) syncUserBridges(req.params.id);
-    audit.log('admin.user_updated', { req, userId: req.params.id, details: { ...body, ...revoked, ...(demotedToGuest ? { demotedToGuest } : {}) } });
-    return user;
+    const rolesChanged = applyRoles(req, req.params.id, extra.roleIds);
+    let moved: { from: string; to: string } | undefined;
+    if (extra.tenantId !== undefined && extra.tenantId !== before.tenant_id) {
+      moved = tenants.moveUser(req.params.id, extra.tenantId);
+      audit.log('admin.user_moved', { req, userId: req.params.id, details: moved });
+    }
+    audit.log('admin.user_updated', {
+      req,
+      userId: req.params.id,
+      details: { ...body, ...revoked, ...(demotedToGuest ? { demotedToGuest } : {}), ...(rolesChanged ? { roles: rolesChanged } : {}) },
+    });
+    return moved || rolesChanged ? users.get(req.params.id)! : user;
   });
 
   /**
@@ -222,7 +387,7 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
 
   /** Anmeldesperre aufheben (Konto, E-Mail-Limit, Geräte und erneute Passwortprüfung) */
   app.post<{ Params: { id: string } }>('/api/admin/users/:id/unlock-login', async (req) => {
-    const row = users.require(req.params.id);
+    const row = requireManageable(req, req.params.id);
     loginGuard.unlockUser(row.id, row.email);
     audit.log('admin.login_unlocked', { req, userId: row.id });
     return { ok: true };
@@ -245,7 +410,7 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
 
   app.post<{ Params: { id: string } }>('/api/admin/users/:id/password', async (req) => {
     const body = parse(z.object({ password: z.string().min(8).max(1024), mustChange: z.boolean().default(true) }), req.body);
-    users.require(req.params.id);
+    requireManageable(req, req.params.id);
     await users.setPassword(req.params.id, body.password, { mustChange: body.mustChange });
     // Neues Passwort = Zugang neu vergeben: auch API-Tokens des Benutzers widerrufen
     const tokensRevoked = apiTokens.deleteAllForUser(req.params.id);
@@ -255,7 +420,7 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
   });
 
   app.post<{ Params: { id: string } }>('/api/admin/users/:id/reset-2fa', async (req) => {
-    users.require(req.params.id);
+    requireManageable(req, req.params.id);
     users.disableTotp(req.params.id);
     audit.log('admin.2fa_reset', { req, userId: req.params.id });
     return { ok: true };
@@ -280,6 +445,7 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
   });
 
   app.post<{ Params: { id: string } }>('/api/admin/users/:id/logout', async (req) => {
+    requireManageable(req, req.params.id);
     sessions.revokeAll(req.params.id);
     const tokensRevoked = apiTokens.deleteAllForUser(req.params.id);
     const webhooksDeactivated = webhooks.deactivateAllForUser(req.params.id);
@@ -297,6 +463,8 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
     name: z.string().trim().min(1).max(80),
     description: z.string().max(500).nullish(),
     memberIds: z.array(z.string().max(100)).max(2000).optional(),
+    /** Mandant der Gruppe (Standard: Standardmandant) – Mitglieder nur aus diesem Mandanten */
+    tenantId: z.string().max(100).optional(),
   });
 
   app.get('/api/admin/groups', async () => userGroups.list());
@@ -320,6 +488,49 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
     userGroups.delete(req.params.id);
     audit.log('admin.group_deleted', { req, details: { id: group.id, name: group.name } });
     return { ok: true };
+  });
+
+  /* ───────────── Mandanten (nur Super-Admins) ───────────── */
+
+  const domainList = z.array(z.string().trim().max(253)).max(50);
+
+  app.get('/api/admin/tenants', async () => tenants.list());
+
+  app.post('/api/admin/tenants', async (req) => {
+    const body = parse(z.object({ name: z.string().trim().min(1).max(100), domains: domainList.optional() }), req.body);
+    const t = tenants.create(body);
+    audit.log('admin.tenant_created', { req, details: { id: t.id, name: t.name, domains: t.domains } });
+    return t;
+  });
+
+  app.patch<{ Params: { id: string } }>('/api/admin/tenants/:id', async (req) => {
+    const body = parse(z.object({ name: z.string().trim().min(1).max(100).optional(), domains: domainList.optional() }), req.body);
+    const t = tenants.update(req.params.id, body);
+    audit.log('admin.tenant_updated', { req, details: { id: t.id, name: t.name, domains: t.domains } });
+    return t;
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/admin/tenants/:id', async (req) => {
+    const t = tenants.get(req.params.id);
+    tenants.delete(req.params.id);
+    audit.log('admin.tenant_deleted', { req, details: { id: t.id, name: t.name } });
+    return { ok: true };
+  });
+
+  /** Benutzer einem Mandanten zuordnen (verschieben) */
+  app.post<{ Params: { id: string } }>('/api/admin/tenants/:id/users', async (req) => {
+    const { userIds } = parse(z.object({ userIds: z.array(z.string().max(100)).min(1).max(5000) }), req.body);
+    const target = tenants.get(req.params.id);
+    let moved = 0;
+    for (const id of [...new Set(userIds)]) {
+      if (!users.row(id)) continue;
+      const r = tenants.moveUser(id, target.id);
+      if (r.from !== r.to) {
+        moved++;
+        audit.log('admin.user_moved', { req, userId: id, details: r });
+      }
+    }
+    return { ok: true, moved };
   });
 
   /* ───────────── Rollen (Modul-Berechtigungen) ───────────── */
@@ -434,6 +645,7 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
         search: fields.optional(),
         places: fields.optional(),
         sso: fields.optional(),
+        transcription: fields.optional(),
       }),
       req.body,
     );
@@ -489,12 +701,14 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
 
   /* ───────────── Audit-Log ───────────── */
 
+  // Mandanten-Admins sehen nur Einträge zu Benutzern ihres Mandanten
   app.get<{ Querystring: { limit?: string; offset?: string; userId?: string; action?: string } }>('/api/admin/audit', async (req) =>
     audit.list({
       limit: Math.min(1000, Math.max(1, Math.trunc(Number(req.query.limit ?? 100)) || 100)),
       offset: Math.max(0, Math.trunc(Number(req.query.offset ?? 0)) || 0),
       userId: req.query.userId || undefined,
       action: req.query.action || undefined,
+      tenantId: tenantScope(req) ?? undefined,
     }),
   );
 }

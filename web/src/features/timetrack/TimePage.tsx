@@ -7,13 +7,14 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { addMonths, addWeeks, addYears, endOfWeek, format, isSameMonth, startOfMonth, startOfWeek, startOfYear } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { ChevronLeft, ChevronRight, Clock, Download, Plus, Search, Timer, Upload, Wallet } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ClipboardCheck, Clock, Download, Plus, Search, Timer, Upload, Wallet } from 'lucide-react';
 import { Button, Card, ColorDot, EmptyState, IconButton, Input, Modal, PageHeader, Skeleton, StatCard, Tabs } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { exportCsvUrl, formatDuration, formatHours, formatMoney, useEntries, useMasterData, useReport } from './api';
 import { EntryDays, EntryEditor, ProjectSelect, TimerCard } from './components';
 import { MasterDataView } from './MasterDataView';
 import { KimaiImportForm } from './KimaiImport';
+import { DayCloseForDay } from './DayClose';
 
 type Tab = 'entries' | 'report' | 'masterdata';
 type Period = 'week' | 'month' | 'year';
@@ -181,6 +182,7 @@ function EntriesView() {
   }, [input]);
 
   const { data, isLoading, isFetching } = useEntries({ from: range.from.toISOString(), to: range.to.toISOString(), q: s.q || undefined, projectId: s.projectId || undefined, limit: 2000 });
+  const [closing, setClosing] = useState<string | null>(null);
 
   return (
     <div className="space-y-5">
@@ -202,6 +204,9 @@ function EntriesView() {
             <Input value={input} onChange={(e) => setInput(e.target.value)} placeholder="Suchen …" className="h-8 pl-8" />
           </div>
           <ProjectFilter value={s.projectId} onChange={(v) => s.set({ project: v || undefined })} />
+          <Button size="sm" icon={<ClipboardCheck className="h-4 w-4" />} onClick={() => setClosing(format(new Date(), 'yyyy-MM-dd'))} title="Lücken prüfen und Termine, Anrufe oder Mails von heute als Zeiten übernehmen">
+            Heute abschließen
+          </Button>
           <span className={cn('rounded-lg bg-surface-2 px-3 py-1 font-mono text-sm font-semibold tabular-nums', isFetching && 'opacity-60')} title="Summe im Zeitraum">
             {formatDuration(data?.total ?? 0)} h
           </span>
@@ -215,6 +220,7 @@ function EntriesView() {
           {data?.truncated && <p className="text-center text-xs text-muted">Es werden nur die neuesten 2000 Einträge angezeigt – bitte den Zeitraum verkleinern.</p>}
         </>
       )}
+      {closing && <DayCloseForDay day={closing} onClose={() => setClosing(null)} />}
     </div>
   );
 }

@@ -4,14 +4,15 @@
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { Sparkles } from 'lucide-react';
-import type { AiAction, AiRequest } from '@tellr/shared';
+import type { AiAction, AiReplyContextRequest, AiRequest } from '@tellr/shared';
 import { Button, Dropdown, IconButton } from '@/components/ui';
 import type { MessageExtensionProps } from '@/features/mail/extension-types';
 import { useMailActions } from '@/features/mail/actions';
 import { htmlToPlain } from '@/features/mail/sanitize';
 import { isEncryptedMessage } from '@/features/mail/components/MessageBody';
 import { AiResultModal, useAiDefaults } from './AiResultModal';
-import { InstructionDialog } from './InstructionDialog';
+import { ReplyDialog, type ReplyOptions } from './ReplyDialog';
+import { browserTimeZone } from './sources';
 import { openAiChat } from './chat-store';
 import { useEncryptedAiGuard } from './encrypted-guard';
 
@@ -25,6 +26,7 @@ export function AiMessageActions({ accountId, folderId, message }: MessageExtens
   const defaults = useAiDefaults();
   const actions = useMailActions();
   const [request, setRequest] = useState<AiRequest | null>(null);
+  const [contextRequest, setContextRequest] = useState<AiReplyContextRequest | null>(null);
   const [askReply, setAskReply] = useState(false);
   // Entschlüsselte Nachricht: nur nach ausdrücklicher Bestätigung an den KI-Dienst
   const guard = useEncryptedAiGuard();
@@ -35,9 +37,16 @@ export function AiMessageActions({ accountId, folderId, message }: MessageExtens
     return `Von: ${message.from?.name ?? ''} <${message.from?.address ?? ''}>\nBetreff: ${message.subject}\nDatum: ${message.date}\n\n${body}`.slice(0, 16_000);
   };
 
-  const run = async (action: AiAction, instruction?: string) => {
+  const run = async (action: AiAction, instruction?: string, reply?: ReplyOptions) => {
     if (!(await guard.allow(encrypted))) return;
-    setRequest({ action, text: mailText(), instruction, language: defaults.language, model: defaults.model, html: true });
+    const text = mailText();
+    // Antwortvorschlag mit Hintergrund (frühere Antworten, Wissensquellen)
+    setContextRequest(
+      reply && (reply.pastReplies || reply.sources.length)
+        ? { text, from: message.from?.address, subject: message.subject, pastReplies: reply.pastReplies, sources: reply.sources, timeZone: browserTimeZone(), model: defaults.model }
+        : null,
+    );
+    setRequest({ action, text, instruction, language: defaults.language, model: defaults.model, html: true });
   };
 
   const openChat = async () => {
@@ -66,17 +75,11 @@ export function AiMessageActions({ accountId, folderId, message }: MessageExtens
         ]}
       />
       {guard.dialog}
-      <InstructionDialog
-        open={askReply}
-        kind="instruction"
-        title="Antwort vorschlagen"
-        placeholder="Optional: Worauf soll die Antwort hinauslaufen? z. B. „höflich absagen“ oder „Termin bestätigen“"
-        onClose={() => setAskReply(false)}
-        onSubmit={(v) => void run('reply', v || undefined)}
-      />
+      <ReplyDialog open={askReply} title="Antwort vorschlagen" onClose={() => setAskReply(false)} onSubmit={(o) => void run('reply', o.instruction, o)} />
       <AiResultModal
         open={!!request}
         request={request}
+        contextRequest={request?.action === 'reply' ? contextRequest : null}
         title={request ? (TITLES[request.action] ?? 'KI-Assistent') : ''}
         onClose={() => setRequest(null)}
         renderActions={(result, done) =>

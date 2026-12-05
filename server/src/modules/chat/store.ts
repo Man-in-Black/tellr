@@ -6,18 +6,36 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ChatAttachment, ChatCall, ChatConversation, ChatInvite, ChatMember, ChatMessage, ChatReaction, ChatRevokedConversation, ChatSystemEvent, ChatUser } from '@tellr/shared';
-import { mentionHandle } from '@tellr/shared';
+import type {
+  ChatAttachment,
+  ChatCall,
+  ChatConversation,
+  ChatInvite,
+  ChatMember,
+  ChatMessage,
+  ChatPollInput,
+  ChatReaction,
+  ChatRevokedConversation,
+  ChatSystemEvent,
+  ChatThreadPage,
+  ChatThreadSummary,
+  ChatUser,
+  ChatVoiceInfo,
+} from '@tellr/shared';
+import { CHAT_VOICE_MAX_MS, CHAT_VOICE_WAVEFORM, MENTION_ALL_HANDLES, mentionHandle, mentionsHandle } from '@tellr/shared';
 import { config } from '../../config.js';
 import { randomId, uuid } from '../../core/crypto.js';
 import { getDb } from '../../core/db.js';
 import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
 import { uploads } from '../../core/uploads.js';
 import { userGroups } from '../../core/groups.js';
+import { sameTenant, tenantOf } from '../../core/tenants.js';
 import { policies } from '../../core/policies.js';
 import { toUser, type UserRow } from '../../core/users.js';
 import { tellrCalls } from './calls.js';
 import { chatMarks } from './marks.js';
+import { chatPolls, normalizePollInput } from './polls.js';
+import { chatStatus } from './status.js';
 
 const ISO_NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
 
@@ -118,7 +136,35 @@ export const migrations = [
     id: 'chat-005-files-user',
     sql: `CREATE INDEX IF NOT EXISTS chat_files_user ON chat_files(user_id);`,
   },
+  {
+    // Threads: Antworten verweisen auf ihre Ausgangsnachricht; wer folgt, hat einen eigenen Lesestand je Thread
+    id: 'chat-007-threads',
+    sql: `
+      ALTER TABLE chat_messages ADD COLUMN thread_root TEXT;
+      ALTER TABLE chat_messages ADD COLUMN thread_broadcast INTEGER NOT NULL DEFAULT 0;
+      CREATE INDEX chat_messages_thread ON chat_messages(thread_root, seq);
+      CREATE TABLE chat_thread_members (
+        root_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+        conversation_id TEXT NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        last_read_seq INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (root_id, user_id)
+      );
+      CREATE INDEX chat_thread_members_user ON chat_thread_members(user_id, conversation_id);
+    `,
+  },
+  {
+    // Sprachnachrichten: Audio-Anhang mit Dauer und Wellenform (JSON)
+    id: 'chat-008-voice',
+    sql: `ALTER TABLE chat_files ADD COLUMN voice_json TEXT;`,
+  },
 ];
+
+/** Nachricht steht im Verlauf der Unterhaltung (keine reine Thread-Antwort) – SQL-Bedingung für Tabellen-Alias */
+const inMain = (alias: string) => `(${alias}.thread_root IS NULL OR ${alias}.thread_broadcast = 1)`;
+
+/** Höchstzahl Antworten, die ein Thread auf einmal liefert */
+const THREAD_LIMIT = 500;
 
 const fileDir = path.join(config.dataDir, 'chat-files');
 
@@ -186,9 +232,34 @@ interface MsgRow {
   created_at: string;
   edited_at: string | null;
   deleted_at: string | null;
+  thread_root: string | null;
+  thread_broadcast: number;
 }
 
 const db = () => getDb();
+
+/** Gespeicherte Sprachnachricht-Angaben lesen (fehlerhafte ignorieren) */
+function parseVoice(json: string | null): ChatVoiceInfo | null {
+  if (!json) return null;
+  try {
+    const v = JSON.parse(json) as ChatVoiceInfo;
+    return typeof v?.durationMs === 'number' ? { durationMs: v.durationMs, ...(Array.isArray(v.waveform) ? { waveform: v.waveform } : {}) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Personen, die die Nachricht namentlich erwähnt (ohne @all & Co.) */
+function personallyMentioned(body: string, memberIds: string[]): string[] {
+  if (!body.includes('@')) return [];
+  const stripped = body.replace(new RegExp(`(?<![\\w@.])@(${MENTION_ALL_HANDLES.join('|')})(?![\\w-])`, 'gi'), '');
+  if (!stripped.includes('@') || !memberIds.length) return [];
+  const rows = db().prepare(`SELECT id, email FROM users WHERE id IN (${memberIds.map(() => '?').join(',')})`).all(...memberIds) as { id: string; email: string }[];
+  return rows.filter((r) => {
+    const h = mentionHandle(r.email);
+    return !!h && mentionsHandle(stripped, h);
+  }).map((r) => r.id);
+}
 const now = () => new Date().toISOString();
 const placeholders = (n: number) => Array.from({ length: n }, () => '?').join(',');
 
@@ -202,10 +273,11 @@ function hydrate(rows: MsgRow[]): ChatMessage[] {
   const files = new Map<string, ChatAttachment[]>();
   for (const f of db()
     // rowid = Einfügereihenfolge → Anhänge erscheinen in der Reihenfolge des Hochladens
-    .prepare(`SELECT id, message_id, filename, content_type, size FROM chat_files WHERE message_id IN (${ph}) ORDER BY rowid`)
-    .all(...ids) as { id: string; message_id: string; filename: string; content_type: string; size: number }[]) {
+    .prepare(`SELECT id, message_id, filename, content_type, size, voice_json FROM chat_files WHERE message_id IN (${ph}) ORDER BY rowid`)
+    .all(...ids) as { id: string; message_id: string; filename: string; content_type: string; size: number; voice_json: string | null }[]) {
     const list = files.get(f.message_id) ?? [];
-    list.push({ id: f.id, filename: f.filename, contentType: f.content_type, size: f.size });
+    const voice = parseVoice(f.voice_json);
+    list.push({ id: f.id, filename: f.filename, contentType: f.content_type, size: f.size, ...(voice ? { voice } : {}) });
     files.set(f.message_id, list);
   }
 
@@ -242,8 +314,40 @@ function hydrate(rows: MsgRow[]): ChatMessage[] {
     }
   }
 
+  const polls = chatPolls.forMessages(rows.filter((r) => r.kind === 'text' && !r.deleted_at).map((r) => r.id));
+
+  // Threads: Zusammenfassung an jeder Ausgangsnachricht (nur Nachrichten im Verlauf können eine sein)
+  const threads = new Map<string, ChatThreadSummary>();
+  const roots = rows.filter((r) => !r.thread_root && r.kind === 'text').map((r) => r.id);
+  if (roots.length) {
+    const rph = placeholders(roots.length);
+    for (const t of db()
+      .prepare(
+        `SELECT thread_root, COUNT(*) AS n, MAX(created_at) AS last_at FROM chat_messages
+         WHERE thread_root IN (${rph}) AND deleted_at IS NULL GROUP BY thread_root`,
+      )
+      .all(...roots) as { thread_root: string; n: number; last_at: string | null }[]) {
+      threads.set(t.thread_root, { count: t.n, lastAt: t.last_at, participantIds: [] });
+    }
+    if (threads.size) {
+      const tids = [...threads.keys()];
+      for (const p of db()
+        .prepare(
+          `SELECT thread_root, user_id, MAX(seq) AS last FROM chat_messages
+           WHERE thread_root IN (${placeholders(tids.length)}) AND deleted_at IS NULL AND user_id IS NOT NULL
+           GROUP BY thread_root, user_id ORDER BY last DESC`,
+        )
+        .all(...tids) as { thread_root: string; user_id: string }[]) {
+        const t = threads.get(p.thread_root)!;
+        if (t.participantIds.length < 5) t.participantIds.push(p.user_id);
+      }
+    }
+  }
+
   return rows.map((r) => {
     const deleted = !!r.deleted_at;
+    const poll = deleted ? null : (polls.get(r.id) ?? null);
+    const thread = threads.get(r.id) ?? null;
     return {
       id: r.id,
       seq: r.seq,
@@ -257,6 +361,9 @@ function hydrate(rows: MsgRow[]): ChatMessage[] {
       replyTo: r.reply_to ? (replies.get(r.reply_to) ?? { id: r.reply_to, senderId: null, body: '', deleted: true, hasAttachments: false }) : null,
       attachments: deleted ? [] : (files.get(r.id) ?? []),
       reactions: deleted ? [] : (reactions.get(r.id) ?? []),
+      ...(poll ? { poll } : {}),
+      ...(thread ? { thread } : {}),
+      ...(r.thread_root ? { threadRootId: r.thread_root, threadBroadcast: !!r.thread_broadcast } : {}),
     };
   });
 }
@@ -283,55 +390,78 @@ export const chatStore = {
    * - immer sich selbst, Personen aus gemeinsamen Unterhaltungen und Gruppen (Admin) sowie
    *   die einladende bzw. selbst eingeladene Personen
    * - interne Benutzer zusätzlich alle anderen internen Benutzer (Gäste nur über die Punkte oben)
+   * Mandanten: alles nur im eigenen Mandanten. Einzige Ausnahme sind Mitglieder bestehender gemeinsamer
+   * Unterhaltungen (z. B. nach dem Verschieben in einen anderen Mandanten) – sie bleiben für Namen sichtbar.
+   * Mit reach (neue Chats, Mitglieder, Anrufe) gilt auch für sie der eigene Mandant: über Mandantengrenzen
+   * hinweg lässt sich niemand neu erreichen.
    */
-  visibleUserIds(viewerId: string): Set<string> {
-    const me = db().prepare('SELECT is_guest, invited_by FROM users WHERE id = ?').get(viewerId) as { is_guest: number; invited_by: string | null } | undefined;
+  visibleUserIds(viewerId: string, opts: { reach?: boolean } = {}): Set<string> {
+    const me = db().prepare('SELECT is_guest, invited_by, tenant_id FROM users WHERE id = ?').get(viewerId) as
+      | { is_guest: number; invited_by: string | null; tenant_id: string }
+      | undefined;
     if (!me) return new Set();
     const rows = db()
       .prepare(
         `SELECT u.id FROM users u
          WHERE u.id = @me
-            OR (@guest = 0 AND u.is_guest = 0)
-            OR u.id = @invitedBy
-            OR u.invited_by = @me
-            OR EXISTS (SELECT 1 FROM user_group_members a JOIN user_group_members b ON b.group_id = a.group_id
-                       WHERE a.user_id = @me AND b.user_id = u.id)
-            OR EXISTS (SELECT 1 FROM chat_members a JOIN chat_members b ON b.conversation_id = a.conversation_id
-                       WHERE a.user_id = @me AND b.user_id = u.id)`,
+            OR (u.tenant_id = @tenant AND (
+                 (@guest = 0 AND u.is_guest = 0)
+              OR u.id = @invitedBy
+              OR u.invited_by = @me
+              OR EXISTS (SELECT 1 FROM user_group_members a JOIN user_group_members b ON b.group_id = a.group_id
+                         WHERE a.user_id = @me AND b.user_id = u.id)))
+            OR ((@reach = 0 OR u.tenant_id = @tenant)
+                AND EXISTS (SELECT 1 FROM chat_members a JOIN chat_members b ON b.conversation_id = a.conversation_id
+                            WHERE a.user_id = @me AND b.user_id = u.id))`,
       )
-      .all({ me: viewerId, guest: me.is_guest ? 1 : 0, invitedBy: me.invited_by }) as { id: string }[];
+      .all({ me: viewerId, guest: me.is_guest ? 1 : 0, invitedBy: me.invited_by, tenant: me.tenant_id, reach: opts.reach ? 1 : 0 }) as { id: string }[];
     return new Set(rows.map((r) => r.id));
   },
 
-  /** Benutzerverzeichnis; mit viewerId nur die für diese Person sichtbaren Benutzer */
-  directory(online: Set<string>, viewerId?: string): ChatUser[] {
+  /**
+   * Benutzerverzeichnis; mit viewerId nur die für diese Person sichtbaren Benutzer. Personen aus anderen Mandanten
+   * (nur noch als Mitglied bestehender Unterhaltungen sichtbar) erscheinen ohne Online-Status und Statusnachricht
+   * und als „foreign“ (nicht auswählbar). Ohne viewerId (Mitgliederliste einer Unterhaltung): viewerTenant = Mandant,
+   * aus dessen Sicht „foreign“ markiert wird.
+   */
+  directory(online: Set<string>, viewerId?: string, opts: { viewerTenant?: string } = {}): ChatUser[] {
     const visible = viewerId ? this.visibleUserIds(viewerId) : null;
+    const viewerTenant =
+      opts.viewerTenant ?? (viewerId ? (db().prepare('SELECT tenant_id FROM users WHERE id = ?').get(viewerId) as { tenant_id: string } | undefined)?.tenant_id : undefined);
     const rows = (db().prepare('SELECT * FROM users ORDER BY name COLLATE NOCASE').all() as UserRow[]).filter((r) => !visible || visible.has(r.id));
+    const statuses = chatStatus.effectiveMap();
     return rows.map((r) => {
       const u = toUser(r);
       const profile = JSON.parse(r.profile_json || '{}') as { jobTitle?: string; department?: string };
+      const foreign = !!viewerTenant && r.tenant_id !== viewerTenant;
       return {
         id: u.id,
         name: u.name,
         email: u.email,
         avatarUrl: u.avatarUrl,
-        online: online.has(u.id),
+        online: !foreign && online.has(u.id),
         jobTitle: profile.jobTitle || undefined,
         department: profile.department || undefined,
         disabled: !!r.disabled || undefined,
-        mention: mentionHandle(u.email),
+        mention: foreign ? undefined : mentionHandle(u.email),
         guest: !!r.is_guest || undefined,
+        // Gesperrte Konten und Personen anderer Mandanten zeigen keinen Status
+        status: r.disabled || foreign ? null : (statuses.get(u.id) ?? null),
+        ...(foreign ? { foreign: true } : {}),
       };
     });
   },
 
-  /** Aktive (nicht gesperrte) Benutzer-IDs aus einer Liste; mit viewerId nur die für diese Person sichtbaren */
+  /**
+   * Aktive (nicht gesperrte) Benutzer-IDs aus einer Liste; mit viewerId nur die für diese Person erreichbaren
+   * (sichtbar und im eigenen Mandanten – neue Chats, Mitglieder, Anrufe)
+   */
   activeUserIds(ids: string[], viewerId?: string): string[] {
     if (!ids.length) return [];
     const rows = db()
       .prepare(`SELECT id FROM users WHERE disabled = 0 AND id IN (${placeholders(ids.length)})`)
       .all(...ids) as { id: string }[];
-    const visible = viewerId ? this.visibleUserIds(viewerId) : null;
+    const visible = viewerId ? this.visibleUserIds(viewerId, { reach: true }) : null;
     return rows.map((r) => r.id).filter((id) => !visible || visible.has(id));
   },
 
@@ -348,6 +478,23 @@ export const chatStore = {
   requireNotGuest(userId: string, message = 'Gäste können Gruppen nicht verwalten') {
     const u = db().prepare('SELECT is_guest FROM users WHERE id = ?').get(userId) as { is_guest: number } | undefined;
     if (!u || u.is_guest) throw new AppError(403, 'guest_forbidden', message);
+  },
+
+  /**
+   * Schreiben (Nachrichten, Umfragen, neuer Anruf): Direktnachrichten mit einer Person, die inzwischen zu einem
+   * anderen Mandanten gehört, bleiben lesbar, nehmen aber nichts Neues mehr an. Gruppen bleiben für ihre
+   * bestehenden Mitglieder nutzbar (neue Mitglieder nur aus dem eigenen Mandanten, siehe activeUserIds).
+   */
+  requireWritable(conversationId: string, userId: string) {
+    const conv = this.conversationRow(conversationId);
+    if (conv.kind !== 'direct') return;
+    const foreign = db()
+      .prepare(
+        `SELECT 1 FROM chat_members m JOIN users u ON u.id = m.user_id
+         WHERE m.conversation_id = ? AND m.user_id != ? AND u.tenant_id != (SELECT tenant_id FROM users WHERE id = ?) LIMIT 1`,
+      )
+      .get(conversationId, userId, userId);
+    if (foreign) throw new AppError(403, 'tenant_readonly', 'Diese Person gehört zu einem anderen Mandanten – die Unterhaltung ist nur noch lesbar');
   },
 
   /** Wirft 404, wenn der Benutzer kein Mitglied ist (Existenz wird nicht verraten) */
@@ -373,10 +520,14 @@ export const chatStore = {
     const rows = db()
       .prepare(
         `SELECT c.*, m.role, m.last_read_seq, m.muted, m.pinned,
-           (SELECT MAX(x.seq) FROM chat_messages x WHERE x.conversation_id = c.id) AS last_seq,
+           (SELECT MAX(x.seq) FROM chat_messages x WHERE x.conversation_id = c.id AND ${inMain('x')}) AS last_seq,
            (SELECT COUNT(*) FROM chat_messages x
               WHERE x.conversation_id = c.id AND x.seq > m.last_read_seq AND x.kind = 'text'
-                AND x.deleted_at IS NULL AND x.user_id IS NOT m.user_id) AS unread
+                AND x.deleted_at IS NULL AND x.user_id IS NOT m.user_id AND ${inMain('x')}) AS unread,
+           (SELECT COUNT(*) FROM chat_thread_members t
+              JOIN chat_messages x ON x.thread_root = t.root_id AND x.seq > t.last_read_seq
+              WHERE t.user_id = m.user_id AND t.conversation_id = c.id AND x.deleted_at IS NULL
+                AND x.user_id IS NOT m.user_id AND x.thread_broadcast = 0) AS thread_unread
          FROM chat_conversations c
          JOIN chat_members m ON m.conversation_id = c.id AND m.user_id = ?
          ${onlyId ? 'WHERE c.id = ?' : ''}
@@ -389,6 +540,7 @@ export const chatStore = {
       pinned: number;
       last_seq: number | null;
       unread: number;
+      thread_unread: number;
     })[];
     // Leere Direktnachrichten nur beim Ersteller anzeigen (sonst erscheint jede angeklickte Person beim Gegenüber)
     const visible = rows.filter((r) => onlyId || r.kind !== 'direct' || r.last_seq !== null || r.created_by === userId);
@@ -435,6 +587,7 @@ export const chatStore = {
           pinned: !!r.pinned,
           myRole: r.role,
           call: callView(r.id),
+          ...(r.thread_unread ? { threadUnread: r.thread_unread } : {}),
         },
         marks,
       ),
@@ -458,6 +611,51 @@ export const chatStore = {
    * Alle anderen Nachrichten (und alle für interne Benutzer) bleiben unverändert.
    */
   messagesFor(items: ChatMessage[], viewerId: string): ChatMessage[] {
+    return this.personalize(this.callCardsFor(items, viewerId), viewerId);
+  },
+
+  /**
+   * Persönliche Angaben je Person: eigene Stimmen in Umfragen, ungelesene Antworten in Threads,
+   * denen man folgt, und bei Thread-Antworten, ob man dem Thread folgt (Benachrichtigungen).
+   */
+  personalize(items: ChatMessage[], viewerId: string): ChatMessage[] {
+    const pollIds = items.filter((m) => m.poll).map((m) => m.id);
+    const rootIds = [...new Set(items.flatMap((m) => [...(m.thread ? [m.id] : []), ...(m.threadRootId ? [m.threadRootId] : [])]))];
+    if (!pollIds.length && !rootIds.length) return items;
+    const votes = chatPolls.myVotesFor(pollIds, viewerId);
+    const follow = new Map<string, number>();
+    const unread = new Map<string, number>();
+    if (rootIds.length) {
+      const ph = placeholders(rootIds.length);
+      for (const r of db().prepare(`SELECT root_id, last_read_seq FROM chat_thread_members WHERE user_id = ? AND root_id IN (${ph})`).all(viewerId, ...rootIds) as {
+        root_id: string;
+        last_read_seq: number;
+      }[])
+        follow.set(r.root_id, r.last_read_seq);
+      if (follow.size) {
+        const fids = [...follow.keys()];
+        for (const r of db()
+          .prepare(
+            `SELECT x.thread_root, COUNT(*) AS n FROM chat_messages x JOIN chat_thread_members t ON t.root_id = x.thread_root AND t.user_id = ?
+             WHERE x.thread_root IN (${placeholders(fids.length)}) AND x.seq > t.last_read_seq AND x.deleted_at IS NULL
+               AND x.user_id IS NOT ? AND x.thread_broadcast = 0
+             GROUP BY x.thread_root`,
+          )
+          .all(viewerId, ...fids, viewerId) as { thread_root: string; n: number }[])
+          unread.set(r.thread_root, r.n);
+      }
+    }
+    return items.map((m) => {
+      let out = m;
+      if (m.poll) out = { ...out, poll: { ...m.poll, myVotes: votes.get(m.id) ?? [] } };
+      if (m.thread) out = { ...out, thread: { ...m.thread, following: follow.has(m.id), unread: unread.get(m.id) ?? 0 } };
+      if (m.threadRootId) out = { ...out, threadFollowing: follow.has(m.threadRootId) };
+      return out;
+    });
+  },
+
+  /** Anruf-Karten für Gastkonten auf sichtbare Teilnehmende beschränken (siehe messagesFor) */
+  callCardsFor(items: ChatMessage[], viewerId: string): ChatMessage[] {
     if (!items.some((m) => m.kind === 'system' && m.body.includes('"call"'))) return items;
     const me = db().prepare('SELECT is_guest FROM users WHERE id = ?').get(viewerId) as { is_guest: number } | undefined;
     if (me && !me.is_guest) return items;
@@ -684,7 +882,7 @@ export const chatStore = {
     const limit = Math.min(Math.max(opts.limit ?? PAGE_SIZE, 1), 200);
     const rows = db()
       .prepare(
-        `SELECT * FROM chat_messages WHERE conversation_id = ? ${opts.before ? 'AND seq < ?' : ''} ORDER BY seq DESC LIMIT ?`,
+        `SELECT * FROM chat_messages m WHERE conversation_id = ? AND ${inMain('m')} ${opts.before ? 'AND seq < ?' : ''} ORDER BY seq DESC LIMIT ?`,
       )
       .all(...(opts.before ? [conversationId, opts.before, limit + 1] : [conversationId, limit + 1])) as MsgRow[];
     const hasMore = rows.length > limit;
@@ -713,8 +911,13 @@ export const chatStore = {
     return this.message(id);
   },
 
-  send(conversationId: string, userId: string, input: { body: string; replyToId?: string | null; uploadIds?: string[] }): ChatMessage {
+  send(
+    conversationId: string,
+    userId: string,
+    input: { body: string; replyToId?: string | null; uploadIds?: string[]; threadRootId?: string | null; threadBroadcast?: boolean; voice?: ChatVoiceInfo | null },
+  ): ChatMessage {
     this.requireMember(conversationId, userId);
+    this.requireWritable(conversationId, userId);
     const body = input.body.replace(/(?<!\s)\s+$/, '').replace(/^\s*\n/, '');
     const uploadIds = [...new Set(input.uploadIds ?? [])];
     if (!body.trim() && !uploadIds.length) throw new BadRequestError('Leere Nachricht');
@@ -726,8 +929,28 @@ export const chatStore = {
       if (!target || target.conversation_id !== conversationId) throw new BadRequestError('Bezugsnachricht nicht gefunden');
       replyTo = target.id;
     }
+    // Thread: Antwort auf eine Antwort landet im Thread der Ausgangsnachricht
+    let threadRoot: string | null = null;
+    if (input.threadRootId) {
+      let root = messageRow(input.threadRootId);
+      if (root?.thread_root) root = messageRow(root.thread_root);
+      if (!root || root.conversation_id !== conversationId || root.kind !== 'text') throw new BadRequestError('Ausgangsnachricht des Threads nicht gefunden');
+      threadRoot = root.id;
+    }
+    const broadcast = !!threadRoot && !!input.threadBroadcast;
+    const inMainView = !threadRoot || broadcast;
     // Uploads vorab lesen (wirft 404 bei fremden/abgelaufenen IDs, bevor etwas gespeichert wird)
     const files = uploadIds.map((id) => ({ uploadId: id, ...uploads.get(userId, id) }));
+    // Sprachnachricht: genau eine Audio-Aufnahme mit plausibler Dauer
+    let voiceJson: string | null = null;
+    if (input.voice) {
+      const f = files[0];
+      if (files.length !== 1 || !f || !/^(audio\/|video\/(webm|mp4|ogg)\b)/i.test(f.contentType)) throw new BadRequestError('Eine Sprachnachricht besteht aus genau einer Audio-Aufnahme');
+      const durationMs = Math.round(input.voice.durationMs);
+      if (!Number.isFinite(durationMs) || durationMs < 0 || durationMs > CHAT_VOICE_MAX_MS + 5_000) throw new BadRequestError('Sprachnachrichten dürfen höchstens 5 Minuten lang sein');
+      const waveform = (input.voice.waveform ?? []).slice(0, CHAT_VOICE_WAVEFORM).map((v) => Math.max(0, Math.min(100, Math.round(Number(v) || 0))));
+      voiceJson = JSON.stringify({ durationMs, ...(waveform.length ? { waveform } : {}) });
+    }
     if (files.length) assertChatFileSpace(userId, files.reduce((n, f) => n + f.data.length, 0));
 
     const id = uuid();
@@ -736,20 +959,39 @@ export const chatStore = {
     try {
       db().transaction(() => {
         const res = db()
-          .prepare(`INSERT INTO chat_messages (id, conversation_id, user_id, kind, body, reply_to, created_at) VALUES (?, ?, ?, 'text', ?, ?, ?)`)
-          .run(id, conversationId, userId, body, replyTo, ts);
+          .prepare(
+            `INSERT INTO chat_messages (id, conversation_id, user_id, kind, body, reply_to, created_at, thread_root, thread_broadcast) VALUES (?, ?, ?, 'text', ?, ?, ?, ?, ?)`,
+          )
+          .run(id, conversationId, userId, body, replyTo, ts, threadRoot, broadcast ? 1 : 0);
         const seq = Number(res.lastInsertRowid);
         for (const f of files) {
           const fileId = uuid();
           fs.writeFileSync(path.join(fileDir, fileId), f.data);
           written.push(fileId);
           db()
-            .prepare('INSERT INTO chat_files (id, conversation_id, message_id, user_id, filename, content_type, size) VALUES (?, ?, ?, ?, ?, ?, ?)')
-            .run(fileId, conversationId, id, userId, f.filename, f.contentType, f.data.length);
+            .prepare('INSERT INTO chat_files (id, conversation_id, message_id, user_id, filename, content_type, size, voice_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+            .run(fileId, conversationId, id, userId, f.filename, f.contentType, f.data.length, voiceJson);
         }
-        db().prepare('UPDATE chat_conversations SET last_message_at = ? WHERE id = ?').run(ts, conversationId);
-        // Eigene Nachricht gilt als gelesen
-        db().prepare('UPDATE chat_members SET last_read_seq = MAX(last_read_seq, ?) WHERE conversation_id = ? AND user_id = ?').run(seq, conversationId, userId);
+        if (inMainView) {
+          db().prepare('UPDATE chat_conversations SET last_message_at = ? WHERE id = ?').run(ts, conversationId);
+          // Eigene Nachricht gilt als gelesen
+          db().prepare('UPDATE chat_members SET last_read_seq = MAX(last_read_seq, ?) WHERE conversation_id = ? AND user_id = ?').run(seq, conversationId, userId);
+        }
+        if (threadRoot) {
+          // Wer folgt: Verfasser der Ausgangsnachricht, alle Antwortenden und namentlich Erwähnte (sofern Mitglied)
+          const members = this.memberIds(conversationId);
+          const rootAuthor = messageRow(threadRoot)?.user_id;
+          const follow = db().prepare('INSERT OR IGNORE INTO chat_thread_members (root_id, conversation_id, user_id, last_read_seq) VALUES (?, ?, ?, 0)');
+          for (const uid of new Set([...(rootAuthor ? [rootAuthor] : []), ...personallyMentioned(body, members)])) {
+            if (uid !== userId && members.includes(uid)) follow.run(threadRoot, conversationId, uid);
+          }
+          db()
+            .prepare(
+              `INSERT INTO chat_thread_members (root_id, conversation_id, user_id, last_read_seq) VALUES (?, ?, ?, ?)
+               ON CONFLICT(root_id, user_id) DO UPDATE SET last_read_seq = MAX(last_read_seq, excluded.last_read_seq)`,
+            )
+            .run(threadRoot, conversationId, userId, seq);
+        }
       })();
     } catch (err) {
       for (const f of written) fs.rmSync(path.join(fileDir, f), { force: true });
@@ -765,6 +1007,7 @@ export const chatStore = {
     if (!r) throw new NotFoundError('Nachricht');
     const member = this.requireMember(r.conversation_id, userId);
     if (r.kind !== 'text' || r.deleted_at) throw new BadRequestError('Diese Nachricht kann nicht geändert werden');
+    if (mode === 'edit' && chatPolls.isPoll(r.id)) throw new BadRequestError('Umfragen können nicht bearbeitet werden');
     const own = r.user_id === userId;
     // Gruppen-Admins dürfen fremde Nachrichten löschen (Moderation), aber nicht bearbeiten
     if (!own && !(mode === 'delete' && member.role === 'owner')) throw new AppError(403, 'forbidden', 'Nur eigene Nachrichten können geändert werden');
@@ -775,6 +1018,8 @@ export const chatStore = {
 
   edit(messageId: string, userId: string, body: string): ChatMessage {
     const r = this.editable(messageId, userId, 'edit');
+    // Nur-lesbare Direktnachricht (anderer Mandant): auch nicht nachträglich ändern (Löschen eigener bleibt möglich)
+    this.requireWritable(r.conversation_id, userId);
     const text = body.replace(/(?<!\s)\s+$/, '');
     if (text.length > MAX_BODY) throw new BadRequestError(`Nachricht zu lang (max. ${MAX_BODY} Zeichen)`);
     const hasFiles = !!db().prepare('SELECT 1 FROM chat_files WHERE message_id = ?').get(r.id);
@@ -788,6 +1033,7 @@ export const chatStore = {
     db().transaction(() => {
       removeFiles('message_id = ?', r.id);
       db().prepare('DELETE FROM chat_reactions WHERE message_id = ?').run(r.id);
+      chatPolls.remove(r.id);
       db().prepare(`UPDATE chat_messages SET body = '', deleted_at = ? WHERE id = ?`).run(now(), r.id);
     })();
     return this.message(r.id);
@@ -797,6 +1043,7 @@ export const chatStore = {
     const r = messageRow(messageId);
     if (!r) throw new NotFoundError('Nachricht');
     this.requireMember(r.conversation_id, userId);
+    this.requireWritable(r.conversation_id, userId);
     if (r.deleted_at || r.kind !== 'text') throw new BadRequestError('Auf diese Nachricht kann nicht reagiert werden');
     const exists = db().prepare('SELECT 1 FROM chat_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?').get(r.id, userId, emoji);
     if (exists) db().prepare('DELETE FROM chat_reactions WHERE message_id = ? AND user_id = ? AND emoji = ?').run(r.id, userId, emoji);
@@ -818,6 +1065,88 @@ export const chatStore = {
     return target;
   },
 
+  /* ─────────── Threads ─────────── */
+
+  /** Thread einer Nachricht (auch über eine Antwort darin aufrufbar): Ausgangsnachricht + Antworten */
+  thread(messageId: string, userId: string): ChatThreadPage {
+    let root = messageRow(messageId);
+    if (root?.thread_root) root = messageRow(root.thread_root);
+    if (!root || !this.member(root.conversation_id, userId)) throw new NotFoundError('Nachricht');
+    const rows = db()
+      .prepare('SELECT * FROM chat_messages WHERE thread_root = ? ORDER BY seq DESC LIMIT ?')
+      .all(root.id, THREAD_LIMIT) as MsgRow[];
+    const [rootMsg, ...items] = this.messagesFor(hydrate([root, ...rows.reverse()]), userId);
+    return { root: rootMsg!, items };
+  },
+
+  /** Ausgangsnachricht eines Threads, zu dem die Nachricht gehört (sie selbst, falls keine Antwort) */
+  threadRootOf(messageId: string): string | null {
+    const r = messageRow(messageId);
+    return r ? (r.thread_root ?? r.id) : null;
+  },
+
+  /** Folgende eines Threads (Benachrichtigungen) */
+  threadFollowerIds(rootId: string): string[] {
+    return (db().prepare('SELECT user_id FROM chat_thread_members WHERE root_id = ?').all(rootId) as { user_id: string }[]).map((r) => r.user_id);
+  },
+
+  /** Lesestand im Thread setzen (nur für Folgende, nur vorwärts). Liefert true bei Änderung. */
+  markThreadRead(rootId: string, userId: string, seq?: number): boolean {
+    const root = messageRow(rootId);
+    if (!root || !this.member(root.conversation_id, userId)) throw new NotFoundError('Nachricht');
+    const max = (db().prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM chat_messages WHERE thread_root = ?').get(root.id) as { s: number }).s;
+    const target = Math.min(seq ?? max, max);
+    return (
+      db().prepare('UPDATE chat_thread_members SET last_read_seq = ? WHERE root_id = ? AND user_id = ? AND last_read_seq < ?').run(target, root.id, userId, target).changes > 0
+    );
+  },
+
+  /** Thread folgen bzw. nicht mehr folgen */
+  setThreadFollow(rootId: string, userId: string, follow: boolean) {
+    const root = messageRow(rootId);
+    if (!root || root.thread_root || !this.member(root.conversation_id, userId)) throw new NotFoundError('Nachricht');
+    if (follow) {
+      const max = (db().prepare('SELECT COALESCE(MAX(seq), 0) AS s FROM chat_messages WHERE thread_root = ?').get(root.id) as { s: number }).s;
+      db().prepare('INSERT OR IGNORE INTO chat_thread_members (root_id, conversation_id, user_id, last_read_seq) VALUES (?, ?, ?, ?)').run(root.id, root.conversation_id, userId, max);
+    } else db().prepare('DELETE FROM chat_thread_members WHERE root_id = ? AND user_id = ?').run(root.id, userId);
+  },
+
+  /* ─────────── Umfragen ─────────── */
+
+  /** Umfrage als Nachricht anlegen (Text = Frage mit Symbol, für Vorschau, Suche und Benachrichtigungen) */
+  createPoll(conversationId: string, userId: string, input: ChatPollInput): ChatMessage {
+    this.requireMember(conversationId, userId);
+    this.requireWritable(conversationId, userId);
+    const n = normalizePollInput(input);
+    const id = uuid();
+    const ts = now();
+    db().transaction(() => {
+      const res = db()
+        .prepare(`INSERT INTO chat_messages (id, conversation_id, user_id, kind, body, created_at) VALUES (?, ?, ?, 'text', ?, ?)`)
+        .run(id, conversationId, userId, `${input.kind === 'schedule' ? '📅' : '📊'} ${n.question}`, ts);
+      chatPolls.insert(id, conversationId, userId, input, n);
+      db().prepare('UPDATE chat_conversations SET last_message_at = ? WHERE id = ?').run(ts, conversationId);
+      db().prepare('UPDATE chat_members SET last_read_seq = MAX(last_read_seq, ?) WHERE conversation_id = ? AND user_id = ?').run(Number(res.lastInsertRowid), conversationId, userId);
+    })();
+    return this.message(id);
+  },
+
+  /** Abstimmen (nur Mitglieder) */
+  votePoll(messageId: string, userId: string, optionIds: string[]): ChatMessage {
+    const r = messageRow(messageId);
+    if (!r || !this.member(r.conversation_id, userId) || r.deleted_at) throw new NotFoundError('Umfrage');
+    this.requireWritable(r.conversation_id, userId);
+    chatPolls.vote(r.id, userId, optionIds);
+    return this.message(r.id);
+  },
+
+  closePoll(messageId: string, userId: string): ChatMessage {
+    const r = messageRow(messageId);
+    if (!r || !this.member(r.conversation_id, userId) || r.deleted_at) throw new NotFoundError('Umfrage');
+    chatPolls.close(r.id, userId);
+    return this.message(r.id);
+  },
+
   search(userId: string, q: string, limit = 40): ChatMessage[] {
     const term = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
     const rows = db()
@@ -828,7 +1157,7 @@ export const chatStore = {
          ORDER BY x.seq DESC LIMIT ?`,
       )
       .all(userId, term, limit) as MsgRow[];
-    return hydrate(rows);
+    return this.messagesFor(hydrate(rows), userId);
   },
 
   /* ─────────── Dateien ─────────── */
@@ -841,6 +1170,22 @@ export const chatStore = {
     const file = path.join(fileDir, f.id);
     if (!fs.existsSync(file)) throw new NotFoundError('Datei');
     return { filename: f.filename, contentType: f.content_type, data: fs.readFileSync(file) };
+  },
+
+  /** Wie file(), aber ohne den Inhalt zu lesen (Pfad und Größe, z. B. für die Spracherkennung) */
+  filePath(fileId: string, userId: string): { filename: string; contentType: string; path: string; size: number; userId: string | null } {
+    const f = db().prepare('SELECT id, conversation_id, user_id, filename, content_type FROM chat_files WHERE id = ?').get(fileId) as
+      | { id: string; conversation_id: string; user_id: string | null; filename: string; content_type: string }
+      | undefined;
+    if (!f || !this.member(f.conversation_id, userId)) throw new NotFoundError('Datei');
+    const file = path.join(fileDir, f.id);
+    let size: number;
+    try {
+      size = fs.statSync(file).size;
+    } catch {
+      throw new NotFoundError('Datei');
+    }
+    return { filename: f.filename, contentType: f.content_type, path: file, size, userId: f.user_id };
   },
 };
 
@@ -878,7 +1223,17 @@ export const chatInvites = {
       .prepare(
         'INSERT INTO chat_invites (id, token_hash, created_by, conversation_id, direct, group_ids_json, note, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       )
-      .run(id, hashToken(token), input.createdBy, input.conversationId, input.direct ? 1 : 0, JSON.stringify(userGroups.existingIds(input.groupIds)), input.note?.trim() || null, expires);
+      .run(
+        id,
+        hashToken(token),
+        input.createdBy,
+        input.conversationId,
+        input.direct ? 1 : 0,
+        // Nur Gruppen aus dem Mandanten der einladenden Person (Gäste gehören zu deren Mandanten)
+        JSON.stringify(userGroups.existingIds(input.groupIds, tenantOf(input.createdBy))),
+        input.note?.trim() || null,
+        expires,
+      );
     return { invite: this.get(id), token };
   },
 
@@ -960,6 +1315,8 @@ export const chatInvites = {
     const messages: ChatMessage[] = [];
     let conversationId: string | null = null;
     let directCreated: string | null = null;
+    // Mandanten: nur Konten aus dem Mandanten der einladenden Person (neue Gäste werden dort angelegt)
+    if (!sameTenant(userId, r.created_by)) throw new AppError(403, 'tenant_mismatch', 'Diese Einladung stammt aus einem anderen Mandanten');
     db().transaction(() => {
       const res = db().prepare(`UPDATE chat_invites SET used_at = ?, used_by = ? WHERE id = ? AND used_at IS NULL`).run(now(), userId, r.id);
       if (res.changes !== 1) throw inviteGone();

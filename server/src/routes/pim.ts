@@ -126,6 +126,8 @@ const taskInput = z.object({
     })
     .nullable()
     .optional(),
+  stage: z.enum(['open', 'doing', 'done']).optional(),
+  sort: z.number().finite().min(-1e15).max(1e15).nullable().optional(),
 });
 
 const DAY_MS = 86_400_000;

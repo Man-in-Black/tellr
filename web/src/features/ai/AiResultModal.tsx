@@ -3,11 +3,12 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { RefreshCw, Sparkles } from 'lucide-react';
-import type { AiRequest } from '@tellr/shared';
-import { errorMessage, streamText } from '@/lib/api';
+import type { AiReplyContextRequest, AiReplyContextResult, AiRequest } from '@tellr/shared';
+import { api, errorMessage, streamText } from '@/lib/api';
 import { useSettings } from '@/lib/queries';
 import { Button, Modal, Spinner } from '@/components/ui';
 import { sanitizeAiHtml } from '@/features/mail/sanitize';
+import { SourceIcon, SourceLink } from './sources';
 
 /** Entfernt Markdown-Codezäune, die manche Modelle um HTML legen */
 export function cleanAiOutput(s: string, html: boolean): string {
@@ -33,12 +34,15 @@ export function AiResultModal({
   open,
   title,
   request,
+  contextRequest,
   onClose,
   renderActions,
 }: {
   open: boolean;
   title: string;
   request: AiRequest | null;
+  /** Antwortvorschlag mit Hintergrund: zuerst POST /ai/reply-context, Ergebnis geht als `background` mit */
+  contextRequest?: AiReplyContextRequest | null;
   onClose: () => void;
   /** Buttons im Fuß, erhalten das fertige Ergebnis (bereinigt) */
   renderActions: (result: string, done: boolean) => ReactNode;
@@ -47,6 +51,10 @@ export function AiResultModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [run, setRun] = useState(0);
+  const [phase, setPhase] = useState<'context' | 'write'>('write');
+  const [context, setContext] = useState<AiReplyContextResult | null>(null);
+  /** Gesammelter Hintergrund je Anfrage – „Neu generieren“ sucht nicht erneut */
+  const contextCache = useRef<{ for: AiReplyContextRequest; result: AiReplyContextResult } | null>(null);
   const abort = useRef<AbortController | null>(null);
   const html = request?.html !== false;
 
@@ -57,7 +65,24 @@ export function AiResultModal({
     setText('');
     setError(null);
     setBusy(true);
-    streamText('/ai/run', request, (full) => setText(full), ctrl.signal)
+    (async () => {
+      let background: string | undefined;
+      if (contextRequest) {
+        let result = contextCache.current?.for === contextRequest ? contextCache.current.result : null;
+        if (!result) {
+          setPhase('context');
+          setContext(null);
+          result = await api<AiReplyContextResult>('/ai/reply-context', { method: 'POST', body: contextRequest, signal: ctrl.signal });
+          contextCache.current = { for: contextRequest, result };
+        }
+        setContext(result);
+        background = result.background || undefined;
+      } else {
+        setContext(null);
+      }
+      setPhase('write');
+      await streamText('/ai/run', background ? { ...request, background } : request, (full) => setText(full), ctrl.signal);
+    })()
       .catch((err) => {
         if (!ctrl.signal.aborted) setError(errorMessage(err));
       })
@@ -65,7 +90,7 @@ export function AiResultModal({
         if (!ctrl.signal.aborted) setBusy(false);
       });
     return () => ctrl.abort();
-  }, [open, request, run]);
+  }, [open, request, contextRequest, run]);
 
   const close = () => {
     abort.current?.abort();
@@ -98,7 +123,7 @@ export function AiResultModal({
         <div className="rounded-md bg-danger/10 px-3 py-2 text-sm text-danger">KI-Anfrage fehlgeschlagen: {error}</div>
       ) : !text && busy ? (
         <div className="flex items-center gap-2 py-6 text-sm text-muted">
-          <Spinner className="h-4 w-4" /> Die KI denkt nach …
+          <Spinner className="h-4 w-4" /> {phase === 'context' ? 'Suche passende frühere Antworten und Quellen …' : 'Die KI denkt nach …'}
         </div>
       ) : html ? (
         <div
@@ -113,6 +138,36 @@ export function AiResultModal({
           <Spinner className="h-3 w-3" /> wird geschrieben …
         </div>
       )}
+      {contextRequest && context && !error && <UsedSources result={context} />}
     </Modal>
+  );
+}
+
+/** Quellen, die in den Antwortvorschlag eingeflossen sind */
+function UsedSources({ result }: { result: AiReplyContextResult }) {
+  return (
+    <div className="mt-3 text-xs text-muted">
+      {result.sources.length ? (
+        <>
+          <div className="mb-1 font-medium text-fg/80">Verwendete Quellen</div>
+          <ul className="space-y-0.5">
+            {result.sources.map((s, i) => (
+              <li key={i}>
+                <SourceLink url={s.url} className="flex items-center gap-1.5 rounded px-1 py-0.5 hover:bg-hover">
+                  <SourceIcon icon={s.icon} className="h-3.5 w-3.5 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">
+                    <span className="text-fg">{s.title}</span> · {s.kind === 'reply' ? 'frühere Antwort' : s.source}
+                    {s.date ? ` · ${new Date(s.date).toLocaleDateString('de-DE')}` : ''}
+                  </span>
+                </SourceLink>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <div>Keine passenden früheren Antworten oder Quellen gefunden – der Vorschlag beruht nur auf der Mail.</div>
+      )}
+      {!!result.failed?.length && <div className="mt-1 text-warning">Nicht erreichbar: {result.failed.join(', ')}</div>}
+    </div>
   );
 }

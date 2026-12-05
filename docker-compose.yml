@@ -87,6 +87,10 @@ services:
           api_key: ${LIVEKIT_API_KEY:-tellr}
           urls:
             - http://tellr:8080/api/meet/livekit/webhook
+        # Redis nur für Aufzeichnungen (LiveKit Egress, optional): über docker-compose.egress.yml und in der .env
+        # LIVEKIT_REDIS_ADDRESS=redis:6379 – leer = ohne Redis (ein einzelner LiveKit-Server braucht es sonst nicht)
+        redis:
+          address: "${LIVEKIT_REDIS_ADDRESS:-}"
         # Eingebauter TURN-Server (optional) für Netze, die nur HTTPS nach außen erlauben. Einschalten über
         # docker-compose.turn.yml (Ports + Zertifikat) und LIVEKIT_TURN_ENABLED/LIVEKIT_TURN_DOMAIN in der .env.
         # LiveKit gibt den Browsern die TURN-Zugangsdaten beim Beitritt selbst mit.

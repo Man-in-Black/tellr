@@ -2,11 +2,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Search, Users } from 'lucide-react';
-import type { ChatConversation, ChatPresence, ChatUser } from '@tellr/shared';
+import { statusActive, statusLabel, type ChatConversation, type ChatPresence, type ChatUser } from '@tellr/shared';
 import { Avatar, Input } from '@/components/ui';
 import { cn, colorFromString } from '@/lib/utils';
 import { GuestBadge } from '@/components/GuestBadge';
 import { otherMember } from './api';
+import { timeOf } from './format';
 
 /* ───────────────────────────── Avatare ───────────────────────────── */
 
@@ -32,9 +33,16 @@ export function PresenceDot({ presence, size = 10 }: { presence: ChatPresence; s
   );
 }
 
+/** Hinweis beim Darüberfahren: Name und Statusnachricht */
+export function userHint(user: ChatUser | undefined): string | undefined {
+  if (!user) return undefined;
+  const s = statusActive(user.status) ? user.status : null;
+  return s ? `${user.name} – ${[s.emoji, statusLabel(s, timeOf)].filter(Boolean).join(' ')}` : user.name;
+}
+
 export function UserAvatar({ user, size = 36, presence = true }: { user?: ChatUser; size?: number; presence?: boolean }) {
   return (
-    <span className="relative inline-flex shrink-0">
+    <span className="relative inline-flex shrink-0" title={userHint(user)}>
       <Avatar name={user?.name ?? '?'} email={user?.email} src={user?.avatarUrl} size={size} />
       {presence && user && !user.disabled && <PresenceDot presence={presenceOf(user)} size={Math.max(8, Math.round(size * 0.28))} />}
     </span>
@@ -212,7 +220,8 @@ export function UserPicker({
   const list = useMemo(() => {
     const term = q.trim().toLocaleLowerCase('de');
     return users
-      .filter((u) => !u.disabled && !exclude.includes(u.id))
+      // Gesperrte und Personen anderer Mandanten (nur aus bestehenden Unterhaltungen bekannt) sind nicht auswählbar
+      .filter((u) => !u.disabled && !u.foreign && !exclude.includes(u.id))
       .filter((u) => !term || `${u.name} ${u.email} ${u.department ?? ''} ${u.jobTitle ?? ''}`.toLocaleLowerCase('de').includes(term))
       .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name, 'de'));
   }, [users, exclude, q]);
@@ -246,6 +255,11 @@ export function UserPicker({
                   <span className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
                     {u.guest && <GuestBadge />}
                     <span className="min-w-0 truncate">{u.name}</span>
+                    {statusActive(u.status) && (
+                      <span className="shrink-0 text-xs font-normal" title={statusLabel(u.status, timeOf)}>
+                        {u.status.emoji ?? '💬'}
+                      </span>
+                    )}
                   </span>
                   <span className="block truncate text-xs text-muted">{[u.jobTitle, u.department].filter(Boolean).join(' · ') || u.email}</span>
                 </span>

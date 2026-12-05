@@ -221,7 +221,10 @@ export default defineModule({
   init(ctx) {
     ctx.hooks.knowledgeSources.push({
       id: 'bookstack',
-      name: 'BookStack',
+      name: 'Wiki',
+      icon: 'book-open',
+      description: 'internes Wiki (BookStack): Dokumentation, Anleitungen, Prozesse, Kundeninfos',
+      order: 10,
       available: (userId) => credentials.ready(userId),
       search: (userId, query, opts) => knowledgeSearch(userId, query, opts.limit),
     });

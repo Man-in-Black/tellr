@@ -23,6 +23,7 @@ import { TT_DEFAULT_QUICK_TAGS } from '@tellr/shared';
 import { getDb, kv } from '../../core/db.js';
 import { uuid } from '../../core/crypto.js';
 import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
+import { DEFAULT_TENANT_ID, tenantOf } from '../../core/tenants.js';
 
 const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
 
@@ -138,9 +139,28 @@ export const migrations = [
       CREATE UNIQUE INDEX tt_entries_ext ON tt_entries(user_id, ext_source, ext_id) WHERE ext_source IS NOT NULL;
     `,
   },
+  {
+    // Mandanten: Kunden, Projekte und Tätigkeiten je Mandant (Bestand: Standardmandant). Kimai-Herkunft je Mandant
+    // eindeutig – zwei Mandanten dürfen dieselbe Kimai-Instanz importieren.
+    id: 'timetrack-mandanten-001',
+    sql: `
+      ALTER TABLE tt_customers ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE tt_projects ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default';
+      ALTER TABLE tt_activities ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default';
+      CREATE INDEX tt_customers_tenant ON tt_customers(tenant_id);
+      CREATE INDEX tt_projects_tenant ON tt_projects(tenant_id);
+      CREATE INDEX tt_activities_tenant ON tt_activities(tenant_id);
+      DROP INDEX IF EXISTS tt_customers_ext;
+      DROP INDEX IF EXISTS tt_projects_ext;
+      DROP INDEX IF EXISTS tt_activities_ext;
+      CREATE UNIQUE INDEX tt_customers_ext ON tt_customers(tenant_id, ext_source, ext_id) WHERE ext_source IS NOT NULL;
+      CREATE UNIQUE INDEX tt_projects_ext ON tt_projects(tenant_id, ext_source, ext_id) WHERE ext_source IS NOT NULL;
+      CREATE UNIQUE INDEX tt_activities_ext ON tt_activities(tenant_id, ext_source, ext_id) WHERE ext_source IS NOT NULL;
+    `,
+  },
 ];
 
-/* Obergrenzen (Datenbank nicht beliebig füllbar): Stammdaten sind global, Einträge je Benutzer */
+/* Obergrenzen (Datenbank nicht beliebig füllbar): Stammdaten instanzweit gezählt (über alle Mandanten), Einträge je Benutzer */
 export const MAX_MASTER_ROWS = 20_000;
 export const MAX_ENTRIES_PER_USER = 200_000;
 
@@ -255,55 +275,65 @@ const toActivity = (r: ActivityRow): TtActivity => ({
 
 const db = () => getDb();
 
+/** Mandant eines Benutzers für die Stammdaten (unbekannt → Standardmandant, ohne Zugriff auf fremde Daten) */
+export function ttTenant(userId: string): string {
+  return tenantOf(userId) ?? DEFAULT_TENANT_ID;
+}
+
+/**
+ * Stammdaten (Kunden, Projekte, Tätigkeiten) gehören je zu einem Mandanten. tenantId ist bei allen Zugriffen aus
+ * Benutzerrouten Pflicht: Datensätze anderer Mandanten gelten als nicht vorhanden (404).
+ */
 export const masterData = {
-  all(): TtMasterData {
+  all(tenantId: string): TtMasterData {
     return {
-      customers: (db().prepare('SELECT * FROM tt_customers ORDER BY name COLLATE NOCASE').all() as CustomerRow[]).map(toCustomer),
-      projects: (db().prepare('SELECT * FROM tt_projects ORDER BY name COLLATE NOCASE').all() as ProjectRow[]).map(toProject),
-      activities: (db().prepare('SELECT * FROM tt_activities ORDER BY name COLLATE NOCASE').all() as ActivityRow[]).map(toActivity),
+      customers: (db().prepare('SELECT * FROM tt_customers WHERE tenant_id = ? ORDER BY name COLLATE NOCASE').all(tenantId) as CustomerRow[]).map(toCustomer),
+      projects: (db().prepare('SELECT * FROM tt_projects WHERE tenant_id = ? ORDER BY name COLLATE NOCASE').all(tenantId) as ProjectRow[]).map(toProject),
+      activities: (db().prepare('SELECT * FROM tt_activities WHERE tenant_id = ? ORDER BY name COLLATE NOCASE').all(tenantId) as ActivityRow[]).map(toActivity),
     };
   },
 
-  customer(id: string): CustomerRow {
-    const r = db().prepare('SELECT * FROM tt_customers WHERE id = ?').get(id) as CustomerRow | undefined;
-    if (!r) throw new NotFoundError('Kunde');
+  /** tenantId null = ohne Mandantenprüfung (nur intern, z. B. für bestehende Einträge) */
+  customer(id: string, tenantId: string | null): CustomerRow {
+    const r = db().prepare('SELECT * FROM tt_customers WHERE id = ?').get(id) as (CustomerRow & { tenant_id: string }) | undefined;
+    if (!r || (tenantId && r.tenant_id !== tenantId)) throw new NotFoundError('Kunde');
     return r;
   },
-  project(id: string): ProjectRow {
-    const r = db().prepare('SELECT * FROM tt_projects WHERE id = ?').get(id) as ProjectRow | undefined;
-    if (!r) throw new NotFoundError('Projekt');
+  project(id: string, tenantId: string | null): ProjectRow {
+    const r = db().prepare('SELECT * FROM tt_projects WHERE id = ?').get(id) as (ProjectRow & { tenant_id: string }) | undefined;
+    if (!r || (tenantId && r.tenant_id !== tenantId)) throw new NotFoundError('Projekt');
     return r;
   },
-  activity(id: string): ActivityRow {
-    const r = db().prepare('SELECT * FROM tt_activities WHERE id = ?').get(id) as ActivityRow | undefined;
-    if (!r) throw new NotFoundError('Tätigkeit');
+  activity(id: string, tenantId: string | null): ActivityRow {
+    const r = db().prepare('SELECT * FROM tt_activities WHERE id = ?').get(id) as (ActivityRow & { tenant_id: string }) | undefined;
+    if (!r || (tenantId && r.tenant_id !== tenantId)) throw new NotFoundError('Tätigkeit');
     return r;
   },
 
-  saveCustomer(id: string | null, b: TtCustomerInput): TtCustomer {
+  saveCustomer(tenantId: string, id: string | null, b: TtCustomerInput): TtCustomer {
     const name = nn(b.name);
     if (!name) throw new BadRequestError('Name fehlt');
     const vals = [name, nn(b.number), nn(b.comment), nn(b.color), (nn(b.currency) ?? ttAdmin.get().defaultCurrency).toUpperCase(), b.hourlyRate ?? null, b.visible === false ? 0 : 1];
     if (id) {
-      this.customer(id);
+      this.customer(id, tenantId);
       db()
-        .prepare(`UPDATE tt_customers SET name=?, number=?, comment=?, color=?, currency=?, hourly_rate=?, visible=?, updated_at=${NOW} WHERE id=?`)
-        .run(...vals, id);
+        .prepare(`UPDATE tt_customers SET name=?, number=?, comment=?, color=?, currency=?, hourly_rate=?, visible=?, updated_at=${NOW} WHERE id=? AND tenant_id=?`)
+        .run(...vals, id, tenantId);
     } else {
       assertMasterRoom('tt_customers');
       id = uuid();
-      db().prepare('INSERT INTO tt_customers (name, number, comment, color, currency, hourly_rate, visible, id) VALUES (?,?,?,?,?,?,?,?)').run(...vals, id);
+      db().prepare('INSERT INTO tt_customers (name, number, comment, color, currency, hourly_rate, visible, id, tenant_id) VALUES (?,?,?,?,?,?,?,?,?)').run(...vals, id, tenantId);
     }
-    return toCustomer(this.customer(id));
+    return toCustomer(this.customer(id, tenantId));
   },
 
-  saveProject(id: string | null, b: TtProjectInput): TtProject {
+  saveProject(tenantId: string, id: string | null, b: TtProjectInput): TtProject {
     const name = nn(b.name);
     if (!name) throw new BadRequestError('Name fehlt');
-    this.customer(b.customerId);
+    this.customer(b.customerId, tenantId);
     const vals = [b.customerId, name, nn(b.number), nn(b.orderNumber), nn(b.comment), nn(b.color), b.hourlyRate ?? null, b.billable === false ? 0 : 1, b.visible === false ? 0 : 1];
     if (id) {
-      this.project(id);
+      this.project(id, tenantId);
       db()
         .prepare(
           `UPDATE tt_projects SET customer_id=?, name=?, number=?, order_number=?, comment=?, color=?, hourly_rate=?, billable=?, visible=?, updated_at=${NOW} WHERE id=?`,
@@ -313,19 +343,19 @@ export const masterData = {
       assertMasterRoom('tt_projects');
       id = uuid();
       db()
-        .prepare('INSERT INTO tt_projects (customer_id, name, number, order_number, comment, color, hourly_rate, billable, visible, id) VALUES (?,?,?,?,?,?,?,?,?,?)')
-        .run(...vals, id);
+        .prepare('INSERT INTO tt_projects (customer_id, name, number, order_number, comment, color, hourly_rate, billable, visible, id, tenant_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+        .run(...vals, id, tenantId);
     }
-    return toProject(this.project(id));
+    return toProject(this.project(id, tenantId));
   },
 
-  saveActivity(id: string | null, b: TtActivityInput): TtActivity {
+  saveActivity(tenantId: string, id: string | null, b: TtActivityInput): TtActivity {
     const name = nn(b.name);
     if (!name) throw new BadRequestError('Name fehlt');
-    if (b.projectId) this.project(b.projectId);
+    if (b.projectId) this.project(b.projectId, tenantId);
     const vals = [b.projectId || null, name, nn(b.comment), nn(b.color), b.hourlyRate ?? null, b.billable === false ? 0 : 1, b.visible === false ? 0 : 1];
     if (id) {
-      const prev = this.activity(id);
+      const prev = this.activity(id, tenantId);
       // Projektbindung nur ändern, wenn keine Einträge eines anderen Projekts daran hängen
       if (b.projectId && prev.project_id !== b.projectId) {
         const other = db().prepare('SELECT 1 FROM tt_entries WHERE activity_id = ? AND project_id != ? LIMIT 1').get(id, b.projectId);
@@ -337,21 +367,21 @@ export const masterData = {
     } else {
       assertMasterRoom('tt_activities');
       id = uuid();
-      db().prepare('INSERT INTO tt_activities (project_id, name, comment, color, hourly_rate, billable, visible, id) VALUES (?,?,?,?,?,?,?,?)').run(...vals, id);
+      db().prepare('INSERT INTO tt_activities (project_id, name, comment, color, hourly_rate, billable, visible, id, tenant_id) VALUES (?,?,?,?,?,?,?,?,?)').run(...vals, id, tenantId);
     }
-    return toActivity(this.activity(id));
+    return toActivity(this.activity(id, tenantId));
   },
 
   /** Löschen nur, solange nichts daran hängt – sonst archivieren (ausblenden) */
-  deleteCustomer(id: string) {
-    this.customer(id);
+  deleteCustomer(tenantId: string, id: string) {
+    this.customer(id, tenantId);
     const n = (db().prepare('SELECT COUNT(*) AS n FROM tt_projects WHERE customer_id = ?').get(id) as { n: number }).n;
     if (n) throw new AppError(409, 'tt_in_use', `Der Kunde hat noch ${n} Projekt${n === 1 ? '' : 'e'} – stattdessen ausblenden oder zuerst die Projekte löschen`);
     db().prepare('DELETE FROM tt_customers WHERE id = ?').run(id);
   },
 
-  deleteProject(id: string) {
-    this.project(id);
+  deleteProject(tenantId: string, id: string) {
+    this.project(id, tenantId);
     const n = (db().prepare('SELECT COUNT(*) AS n FROM tt_entries WHERE project_id = ?').get(id) as { n: number }).n;
     if (n) throw new AppError(409, 'tt_in_use', `Am Projekt hängen ${n} Zeiteinträge – stattdessen ausblenden`);
     db().transaction(() => {
@@ -360,8 +390,8 @@ export const masterData = {
     })();
   },
 
-  deleteActivity(id: string) {
-    this.activity(id);
+  deleteActivity(tenantId: string, id: string) {
+    this.activity(id, tenantId);
     const n = (db().prepare('SELECT COUNT(*) AS n FROM tt_entries WHERE activity_id = ?').get(id) as { n: number }).n;
     if (n) throw new AppError(409, 'tt_in_use', `An der Tätigkeit hängen ${n} Zeiteinträge – stattdessen ausblenden`);
     db().prepare('DELETE FROM tt_activities WHERE id = ?').run(id);
@@ -460,20 +490,24 @@ export function cleanTagList(tags: string[] | undefined): string[] {
   return out.slice(0, 30);
 }
 
-/** Stundensatz aus Tätigkeit → Projekt → Kunde */
+/** Stundensatz aus Tätigkeit → Projekt → Kunde (Referenzen sind zuvor mit checkRefs geprüft) */
 function hourlyRateFor(projectId: string, activityId: string | null): number | null {
-  const p = masterData.project(projectId);
-  const a = activityId ? masterData.activity(activityId) : null;
+  const p = masterData.project(projectId, null);
+  const a = activityId ? masterData.activity(activityId, null) : null;
   if (a?.hourly_rate != null) return a.hourly_rate;
   if (p.hourly_rate != null) return p.hourly_rate;
-  return masterData.customer(p.customer_id).hourly_rate ?? ttAdmin.get().defaultHourlyRate;
+  return masterData.customer(p.customer_id, null).hourly_rate ?? ttAdmin.get().defaultHourlyRate;
 }
 
-/** Projekt und Tätigkeit prüfen: Tätigkeit muss global sein oder zum Projekt gehören */
-function checkRefs(projectId: string, activityId: string | null) {
-  const p = masterData.project(projectId);
+/**
+ * Projekt und Tätigkeit prüfen: Tätigkeit muss global sein oder zum Projekt gehören; beide aus dem Mandanten
+ * tenantId (null = schon gespeicherte, unveränderte Referenz eines bestehenden Eintrags – z. B. Timer stoppen nach
+ * dem Verschieben in einen anderen Mandanten)
+ */
+function checkRefs(projectId: string, activityId: string | null, tenantId: string | null) {
+  const p = masterData.project(projectId, tenantId);
   if (activityId) {
-    const a = masterData.activity(activityId);
+    const a = masterData.activity(activityId, tenantId);
     if (a.project_id && a.project_id !== p.id) throw new BadRequestError('Die Tätigkeit gehört zu einem anderen Projekt');
   }
   return p;
@@ -677,7 +711,14 @@ export const entries = {
 
   /** Werte prüfen und Dauer/Betrag berechnen */
   prepare(userId: string, w: EntryWrite, selfId: string | null) {
-    const p = checkRefs(w.projectId, w.activityId);
+    // Neue bzw. geänderte Projekt-/Tätigkeitsbezüge nur aus dem eigenen Mandanten
+    const prev = selfId
+      ? (db().prepare('SELECT project_id, activity_id FROM tt_entries WHERE id = ? AND user_id = ?').get(selfId, userId) as
+          | { project_id: string; activity_id: string | null }
+          | undefined)
+      : undefined;
+    const unchanged = !!prev && prev.project_id === w.projectId && (prev.activity_id ?? null) === (w.activityId ?? null);
+    const p = checkRefs(w.projectId, w.activityId, unchanged ? null : ttTenant(userId));
     const begin = toIso(w.begin, 'Beginn');
     let end = w.end ? toIso(w.end, 'Ende') : null;
     if (end && end <= begin) throw new BadRequestError('Das Ende muss nach dem Beginn liegen');

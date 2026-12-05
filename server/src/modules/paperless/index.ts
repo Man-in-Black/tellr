@@ -32,6 +32,7 @@ import { requirePermission } from '../../routes/admin.js';
 import { parse, sendFile } from '../../routes/util.js';
 import { normalizePaperlessUrl, PaperlessClient } from './client.js';
 import { adminConfig, credentials, migrations } from './store.js';
+import { timelineSource } from './timeline.js';
 
 type IdParams = { Params: { id: string } };
 
@@ -173,8 +174,11 @@ export default defineModule({
   permissions: [{ kind: 'config', description: 'Adresse von Paperless-ngx festlegen, Modul ein-/ausschalten, Verbindung testen' }],
   description: 'Dokumente aus Paperless-ngx anhängen und Mail-Anhänge an Paperless übergeben',
   migrations,
-  /** Bestand einmalig an die aktuelle Admin-URL binden (nur nötig, wenn diese aus der Umgebung stammt) */
-  init: () => credentials.bindLegacy(),
+  /** Bestand einmalig an die aktuelle Admin-URL binden (nur nötig, wenn diese aus der Umgebung stammt), Quelle für den Zeitstrahl */
+  init(ctx) {
+    credentials.bindLegacy();
+    ctx.hooks.timelineSources.push(timelineSource());
+  },
   /** Feature-Flag nur, wenn der Admin die Anbindung aktiviert hat */
   get features() {
     try {

@@ -38,6 +38,10 @@ import { decrypt, encrypt, hashPassword, uuid } from './crypto.js';
 import { AppError, BadRequestError } from './errors.js';
 import type { ModuleContext } from './module.js';
 import { users } from './users.js';
+import { tenants } from './tenants.js';
+
+/** Systemabschnitte, die beim Gesamt-Import vor den Benutzern laufen (Benutzer verweisen auf sie) */
+const EARLY_SYSTEM_SECTIONS = ['tenants'];
 
 /* ═════════════════════════════ Abschnitte ═════════════════════════════ */
 
@@ -391,6 +395,7 @@ interface UserRowLite {
   totp_enabled: number;
   recovery_codes_json: string;
   sso_subject: string | null;
+  tenant_id: string;
 }
 
 /* ═════════════════════════════ Ablauf ═════════════════════════════ */
@@ -415,6 +420,7 @@ const fileSchema = z.object({
         disabled: z.boolean(),
         mustChangePassword: z.boolean().optional(),
         emailSelfSet: z.boolean().optional(),
+        tenantId: z.string().max(100).optional(),
         sections: z.record(z.string().max(100), z.unknown()),
       }),
     )
@@ -484,6 +490,7 @@ export class ConfigTransfer {
           disabled: !!r.disabled,
           mustChangePassword: !!r.must_change_password,
           emailSelfSet: !!r.email_self_set,
+          tenantId: r.tenant_id,
           sections: {},
         };
         const userSecrets: Record<string, unknown> = {};
@@ -609,6 +616,13 @@ export class ConfigTransfer {
       return results;
     };
 
+    // Mandanten vor den Benutzern (Zuordnung), danach nicht noch einmal
+    const early = opts.kind === 'system' ? EARLY_SYSTEM_SECTIONS.filter((id) => id in file.sections && (!wanted || wanted.has(id))) : [];
+    const earlyResults = early.length
+      ? await runSections('system', opts.actor.id, Object.fromEntries(early.map((id) => [id, file.sections[id]])), secrets.sections, false, new Set(early))
+      : [];
+    const laterSections = Object.fromEntries(Object.entries(file.sections).filter(([id]) => !early.includes(id)));
+
     // Benutzer zuerst – Systemabschnitte (Gruppen, Verknüpfungen) verweisen per E-Mail auf sie
     let userResults: ConfigImportUserResult[] | undefined;
     if (opts.kind === 'system' && opts.includeUsers && file.users?.length) {
@@ -629,14 +643,10 @@ export class ConfigTransfer {
       }
     }
 
-    const sectionResults = await runSections(
-      opts.kind === 'user' ? 'user' : 'system',
-      opts.actor.id,
-      file.sections,
-      secrets.sections,
-      false,
-      wanted,
-    );
+    const sectionResults = [
+      ...earlyResults,
+      ...(await runSections(opts.kind === 'user' ? 'user' : 'system', opts.actor.id, laterSections, secrets.sections, false, wanted)),
+    ];
 
     return { sections: sectionResults, ...(userResults ? { users: userResults } : {}), secretsApplied: withSecrets, restartRequired: restart };
   }
@@ -664,6 +674,8 @@ export class ConfigTransfer {
           'Ein Konto mit dieser Adresse gibt es hier schon, die Adresse ist aber nicht bestätigt (selbst eingetragen) – nicht abgeglichen. Bitte das Konto prüfen und die Adresse bestätigen, dann erneut importieren.',
         );
       }
+      // Mandant aus der Datei übernehmen, sofern es ihn hier gibt
+      if (u.tenantId && u.tenantId !== existing.tenant_id && tenants.exists(u.tenantId)) tenants.moveUser(existing.id, u.tenantId);
       if (existing.id !== actor.id) {
         const wasDisabled = !!existing.disabled;
         users.update(existing.id, { name: u.name, isAdmin: u.isAdmin, disabled: u.disabled });
@@ -687,10 +699,12 @@ export class ConfigTransfer {
     }
     const totpSecret = login?.totpEnabled && typeof login.totpSecret === 'string' && login.totpSecret ? login.totpSecret : null;
     const recovery = Array.isArray(login?.recoveryCodes) ? login!.recoveryCodes.filter((c) => typeof c === 'string').slice(0, 50) : [];
+    // Mandant aus der Datei (falls hier vorhanden), sonst wie bei neuen Benutzern (Domain, sonst Standardmandant)
+    const tenantId = u.tenantId && tenants.exists(u.tenantId) ? u.tenantId : tenants.resolveForNewUser({ email: u.email, emailConfirmed: !u.emailSelfSet });
     db.prepare(
       `INSERT INTO users (id, email, name, password_hash, is_admin, disabled, must_change_password, email_self_set,
-         totp_secret_enc, totp_enabled, recovery_codes_json, sso_subject)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         totp_secret_enc, totp_enabled, recovery_codes_json, sso_subject, tenant_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       u.email.trim(),
@@ -704,6 +718,7 @@ export class ConfigTransfer {
       totpSecret ? 1 : 0,
       JSON.stringify(totpSecret ? recovery : []),
       ssoSubject,
+      tenantId,
     );
     return { id, created: true, warnings };
   }

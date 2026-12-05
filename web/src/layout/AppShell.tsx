@@ -12,6 +12,7 @@ import { CommandPalette, openCommandPalette } from './CommandPalette';
 import { BottomDock } from './BottomDock';
 import { RightSidebar } from './RightSidebar';
 import { useNavItems, useShellActions, useUserMenuItems } from './shell-helpers';
+import { HOME_PATH, useStartPage } from '@/features/home/start-page';
 
 const COLLAPSE_KEY = 'tellr.sidebar.collapsed';
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -73,7 +74,7 @@ export function AppShell() {
                   }
                 />
               ))}
-              <Route path="/" element={<Navigate to={main[0] ? `/${main[0].path}` : '/settings'} replace />} />
+              <Route path="/" element={<StartRedirect main={main} />} />
               <Route path="*" element={<EmptyState title="Seite nicht gefunden">Die aufgerufene Seite existiert nicht (mehr).</EmptyState>} />
             </Routes>
           </main>
@@ -104,6 +105,18 @@ export function AppShell() {
       ))}
     </div>
   );
+}
+
+/**
+ * Startseite: „Mein Tag“, wenn so eingestellt (Einstellungen → Allgemein), sonst der erste andere Bereich (Mail).
+ * Wartet kurz auf die Einstellungen, damit nicht erst Mail aufblitzt.
+ */
+function StartRedirect({ main }: { main: NavItem[] }) {
+  const { startPage, loaded } = useStartPage();
+  if (!loaded) return null;
+  const home = main.find((n) => n.path === HOME_PATH);
+  const target = startPage === 'home' && home ? home : (main.find((n) => n.path !== HOME_PATH) ?? home);
+  return <Navigate to={target ? `/${target.path}` : '/settings'} replace />;
 }
 
 /* ═════════════════════════════ Fehlergrenze für Dienste ═════════════════════════════ */

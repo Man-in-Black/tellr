@@ -19,7 +19,7 @@ import { assertDelegatedTarget } from '../../core/safe-fetch.js';
 import { AppError, BadRequestError, NotFoundError, publicErrorMessage } from '../../core/errors.js';
 import { defineModule, type AccountRecord, type ModuleContext } from '../../core/module.js';
 import { users } from '../../core/users.js';
-import { requirePermission } from '../../routes/admin.js';
+import { addressInScope, assertTenantAddress, requirePermission, requireUserInScope, tenantScope } from '../../routes/admin.js';
 import { parse } from '../../routes/util.js';
 import { verifyImapLogin, type ImapConfig, type ImapSecrets } from '../imap/config.js';
 import { buildMailcowSetup, mailcowAccountType } from './account.js';
@@ -208,6 +208,21 @@ function guardMailbox(req: FastifyRequest, mailbox: string, targetUserId?: strin
   }
 }
 
+/**
+ * Mandanten: delegierte Verwalter (mailcow.manage ohne Super-Admin) sehen und ändern nur Postfächer, Aliase, Domains,
+ * Quarantäne-Einträge und Sync-Jobs, deren Adresse zum eigenen Mandanten gehört (admin.ts addressInScope) – fremde
+ * gelten als nicht vorhanden (404). Ergänzt guardMailbox, ersetzt es nicht.
+ */
+function requireAddressInScope(req: FastifyRequest, address: string) {
+  if (!addressInScope(req, address)) throw new NotFoundError('Postfach');
+}
+
+/** Neue Adresse (Postfach, Alias, Tellr-Benutzer) durch delegierte Verwalter nur mit Domains des eigenen Mandanten */
+function assertNewAddress(req: FastifyRequest, address: string) {
+  const scope = tenantScope(req);
+  if (scope) assertTenantAddress(address, scope);
+}
+
 /** Prüft, dass das Postfach mit dem Benutzer verknüpft ist, und liefert den API-Client. */
 function own(req: FastifyRequest, instanceId: string, mailbox: string) {
   const mb = mailbox.trim().toLowerCase();
@@ -275,9 +290,17 @@ function randomPassword(len = 24): string {
   return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
 }
 
+/**
+ * Nur ASCII: mailcow wandelt Unicode-Domains per idn_to_ascii um – Vollbreiten-/IDN-Schreibweisen fänden sonst keinen
+ * Mandanten (→ Standardmandant), würden bei mailcow aber zur echten (fremden) Domain
+ */
+const LOCAL_PART_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i;
+const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/i;
+const ALIAS_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]*@[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/i;
+
 const mailboxCreateSchema = z.object({
-  localPart: z.string().min(1).max(64),
-  domain: z.string().min(3),
+  localPart: z.string().min(1).max(64).regex(LOCAL_PART_RE, 'Ungültiger Teil vor dem @ (nur ASCII)'),
+  domain: z.string().min(3).max(253).regex(DOMAIN_RE, 'Ungültige Domain (nur ASCII, ggf. Punycode)'),
   name: z.string().max(200).default(''),
   password: z.string().min(8),
   quotaMb: z.number().int().min(0).max(10_000_000).default(3072),
@@ -408,12 +431,15 @@ export default defineModule({
 
     app.get<InstParams>('/instances/:id/domains', async (req) => {
       requirePermission(req, 'mailcow.manage');
-      return (await instances.client(req.params.id).getList('domain/all')).map(mapDomain);
+      return (await instances.client(req.params.id).getList('domain/all')).map(mapDomain).filter((d) => addressInScope(req, `x@${d.domain}`));
     });
 
     app.get<InstParams>('/instances/:id/mailboxes', async (req) => {
       requirePermission(req, 'mailcow.manage');
-      return (await instances.client(req.params.id).getList('mailbox/all')).map(mapMailbox).sort((a, b) => a.username.localeCompare(b.username));
+      return (await instances.client(req.params.id).getList('mailbox/all'))
+        .map(mapMailbox)
+        .filter((m) => addressInScope(req, m.username))
+        .sort((a, b) => a.username.localeCompare(b.username));
     });
 
     app.post<InstParams>('/instances/:id/mailboxes', async (req) => {
@@ -421,6 +447,7 @@ export default defineModule({
       const b = parse(mailboxCreateSchema, req.body);
       // Postfach mit der Adresse eines Super-Admins neu anlegen (→ dessen Mails empfangen) nur Super-Admins
       guardMailbox(req, `${b.localPart}@${b.domain}`);
+      assertNewAddress(req, `${b.localPart}@${b.domain}`);
       const client = instances.client(req.params.id);
       await client.write('add/mailbox', await mailboxAddBody(client, b, false));
       const mailbox = `${b.localPart}@${b.domain}`.toLowerCase();
@@ -452,6 +479,7 @@ export default defineModule({
         attr.password2 = b.password;
       }
       if (!Object.keys(attr).length) throw new BadRequestError('Keine Änderungen angegeben');
+      requireAddressInScope(req, req.params.mailbox);
       guardMailbox(req, req.params.mailbox);
       await instances.client(req.params.id).write('edit/mailbox', { items: [req.params.mailbox], attr });
       audit.log('mailcow.mailbox_updated', { req, details: { mailbox: req.params.mailbox, fields: Object.keys(attr).filter((k) => !k.startsWith('password')), passwordChanged: !!b.password } });
@@ -460,6 +488,7 @@ export default defineModule({
 
     app.delete<InstParams & { Params: { mailbox: string } }>('/instances/:id/mailboxes/:mailbox', async (req) => {
       requirePermission(req, 'mailcow.manage');
+      requireAddressInScope(req, req.params.mailbox);
       guardMailbox(req, req.params.mailbox);
       await instances.client(req.params.id).write('delete/mailbox', [req.params.mailbox]);
       audit.log('mailcow.mailbox_deleted', { req, details: { mailbox: req.params.mailbox } });
@@ -468,18 +497,22 @@ export default defineModule({
 
     app.get<InstParams>('/instances/:id/aliases', async (req) => {
       requirePermission(req, 'mailcow.manage');
-      return (await instances.client(req.params.id).getList('alias/all')).map(mapAlias).sort((a, b) => a.address.localeCompare(b.address));
+      return (await instances.client(req.params.id).getList('alias/all'))
+        .map(mapAlias)
+        .filter((a) => addressInScope(req, a.address))
+        .sort((a, b) => a.address.localeCompare(b.address));
     });
 
     app.post<InstParams>('/instances/:id/aliases', async (req) => {
       requirePermission(req, 'mailcow.manage');
       // Eine einzelne Adresse oder @domain (Catch-all) – mailcow trennt sonst an Leerzeichen/Komma/Semikolon (Prüfung umgehbar)
       const b = parse(
-        z.object({ address: z.string().min(3).max(320).regex(/^[^\s,;]*@[^\s,;@]+$/, 'Ungültige Alias-Adresse'), goto: z.string().min(3).max(10_000), active: z.boolean().default(true) }),
+        z.object({ address: z.string().min(3).max(320).regex(ALIAS_RE, 'Ungültige Alias-Adresse (nur ASCII, ggf. Punycode)'), goto: z.string().min(3).max(10_000), active: z.boolean().default(true) }),
         req.body,
       );
       // Alias mit der Adresse eines Super-Admins (→ dessen Mails umleiten) nur Super-Admins; ein Ziel (goto) dorthin ist harmlos
       guardMailbox(req, b.address);
+      assertNewAddress(req, b.address);
       await instances.client(req.params.id).write('add/alias', { address: b.address, goto: b.goto, active: b.active ? '1' : '0' });
       audit.log('mailcow.alias_created', { req, details: { address: b.address, goto: b.goto } });
       return { ok: true };
@@ -487,9 +520,11 @@ export default defineModule({
 
     app.delete<InstParams & { Params: { aliasId: string } }>('/instances/:id/aliases/:aliasId', async (req) => {
       requirePermission(req, 'mailcow.manage');
-      if (!req.user.isAdmin) {
+      if (!req.user.isAdmin || tenantScope(req)) {
         const alias = (await instances.client(req.params.id).getList('alias/all')).map(mapAlias).find((a) => a.id === req.params.aliasId);
         if (alias) guardMailbox(req, alias.address);
+        // Delegierte Verwalter: nur Aliase des eigenen Mandanten (unbekannte IDs ebenfalls 404)
+        if (tenantScope(req) && (!alias || !addressInScope(req, alias.address))) throw new NotFoundError('Alias');
       }
       await instances.client(req.params.id).write('delete/alias', [req.params.aliasId]);
       audit.log('mailcow.alias_deleted', { req, details: { id: req.params.aliasId } });
@@ -498,18 +533,22 @@ export default defineModule({
 
     app.get<InstParams>('/instances/:id/quarantine', async (req) => {
       requirePermission(req, 'mailcow.manage');
-      return (await instances.client(req.params.id).getList('quarantine/all')).map(mapQuarantine);
+      return (await instances.client(req.params.id).getList('quarantine/all')).map(mapQuarantine).filter((q) => addressInScope(req, q.recipient));
     });
 
     app.delete<InstParams & { Params: { qid: string } }>('/instances/:id/quarantine/:qid', async (req) => {
       requirePermission(req, 'mailcow.manage');
+      if (tenantScope(req)) {
+        const item = (await instances.client(req.params.id).getList('quarantine/all')).map(mapQuarantine).find((q) => q.id === req.params.qid); // gelöscht wird per id – nur darauf abgleichen
+        if (!item || !addressInScope(req, item.recipient)) throw new NotFoundError('Quarantäne-Eintrag');
+      }
       await instances.client(req.params.id).write('delete/qitem', [req.params.qid]);
       return { ok: true };
     });
 
     app.get<InstParams>('/instances/:id/syncjobs', async (req) => {
       requirePermission(req, 'mailcow.manage');
-      return (await instances.client(req.params.id).getList('syncjobs/all/no_log')).map(mapSyncJob);
+      return (await instances.client(req.params.id).getList('syncjobs/all/no_log')).map(mapSyncJob).filter((j) => addressInScope(req, j.mailbox));
     });
 
     /* ───────────── Verknüpfungen Benutzer ↔ Postfach ───────────── */
@@ -517,15 +556,17 @@ export default defineModule({
     /** Benutzer zur Auswahl beim Verknüpfen und Anlegen (ohne Gäste) */
     app.get('/users', async (req): Promise<UserBrief[]> => {
       requirePermission(req, 'mailcow.manage');
+      // Delegierte Verwalter sehen nur Benutzer ihres Mandanten, Super-Admins alle
       return users
-        .adminList()
+        .adminList(tenantScope(req))
         .filter((u) => !u.isGuest)
         .map((u) => ({ id: u.id, name: u.name, email: u.email }));
     });
 
     app.get('/links', async (req): Promise<MailcowLink[]> => {
       requirePermission(req, 'mailcow.manage');
-      return links.all().map((l) => {
+      const scope = tenantScope(req);
+      return links.all().filter((l) => !scope || users.row(l.userId)?.tenant_id === scope).map((l) => {
         const acc = mailAccountFor(ctx, l.userId, l.mailbox);
         return { ...l, mailAccess: acc ? (isManaged(acc) ? 'managed' : 'own') : null };
       });
@@ -535,10 +576,11 @@ export default defineModule({
     app.post('/links', async (req): Promise<MailcowLinkResult> => {
       requirePermission(req, 'mailcow.manage');
       const b = parse(z.object({ userId: z.string(), instanceId: z.string(), mailbox: z.string().email(), createAccount: z.boolean().default(false) }), req.body);
-      if (!users.get(b.userId)) throw new NotFoundError('Benutzer');
+      requireUserInScope(req, b.userId);
       instances.get(b.instanceId);
       const mailbox = b.mailbox.trim().toLowerCase();
       if (!req.user.isAdmin && users.get(b.userId)?.isAdmin) throw new AppError(403, 'forbidden', 'Super-Admins kann nur ein Super-Admin Postfächer zuordnen');
+      requireAddressInScope(req, mailbox);
       guardMailbox(req, mailbox, b.userId);
       const isNew = !links.has(b.userId, b.instanceId, mailbox);
       links.add(b.userId, b.instanceId, mailbox);
@@ -565,6 +607,7 @@ export default defineModule({
       requirePermission(req, 'mailcow.manage');
       const { userId, instanceId } = req.query;
       const mailbox = String(req.query.mailbox ?? '').trim().toLowerCase();
+      requireUserInScope(req, String(userId));
       // Verknüpfungen/Konten von Super-Admins löst nur ein Super-Admin
       if (!req.user.isAdmin && users.get(String(userId))?.isAdmin) throw new AppError(403, 'forbidden', 'Verknüpfungen von Super-Admins kann nur ein Super-Admin lösen');
       let revoked = 0;
@@ -607,10 +650,13 @@ export default defineModule({
       if (b.tellrUser.mode === 'new' && b.tellrUser.isAdmin && !req.user.isAdmin) {
         throw new AppError(403, 'forbidden', 'Nur Super-Admins können Super-Admins anlegen');
       }
+      // Mandanten: Postfach und neuer Tellr-Benutzer nur mit Domains des eigenen Mandanten (wie POST /api/admin/users)
+      assertNewAddress(req, `${b.localPart}@${b.domain}`);
+      if (b.tellrUser.mode === 'new') assertNewAddress(req, b.tellrUser.email);
       const warnings: string[] = [];
       const client = instances.client(b.instanceId);
       if (b.tellrUser.mode === 'existing') {
-        const target = users.get(b.tellrUser.userId);
+        const target = users.get(requireUserInScope(req, b.tellrUser.userId).id);
         if (!target) throw new NotFoundError('Tellr-Benutzer');
         if (target.isAdmin && !req.user.isAdmin) throw new AppError(403, 'forbidden', 'Super-Admins kann nur ein Super-Admin Postfächer zuordnen');
         // Wie beim Verknüpfen: keine fremden Adressen, nichts für sich selbst
@@ -630,6 +676,9 @@ export default defineModule({
             password: b.tellrUser.password,
             isAdmin: b.tellrUser.isAdmin,
             mustChangePassword: b.tellrUser.mustChangePassword ?? true,
+            // Delegierte Verwalter legen nur im eigenen Mandanten an; Super-Admins: Domain bzw. eigener Mandant
+            tenantId: tenantScope(req),
+            inviterId: req.user.id,
             // Nur von Super-Admins gesetzte Adressen gelten als bestätigt (automatische SSO-Verknüpfung per E-Mail,
             // core/sso.ts) – sonst könnte ein mailcow-Verwalter ein Konto mit bekanntem Passwort für einen
             // künftigen Administrator vorbereiten

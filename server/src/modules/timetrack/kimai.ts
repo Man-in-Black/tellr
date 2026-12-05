@@ -13,7 +13,7 @@ import { getDb, kv } from '../../core/db.js';
 import { decrypt, encrypt, uuid } from '../../core/crypto.js';
 import { AppError, BadRequestError, HttpError } from '../../core/errors.js';
 import { apiFetch } from '../../core/http.js';
-import { MAX_ENTRIES_PER_USER, masterFull } from './store.js';
+import { MAX_ENTRIES_PER_USER, masterFull, ttTenant } from './store.js';
 
 /* ═════════════════════════════ Client ═════════════════════════════ */
 
@@ -301,9 +301,11 @@ async function runImport(
   const client = new KimaiClient(auth);
   const src = auth.baseUrl;
   await client.test();
+  // Stammdaten landen im Mandanten der importierenden Person (Kimai-Herkunft je Mandant eindeutig)
+  const tenant = ttTenant(userId);
 
   const findId = (table: string, extId: number): string | undefined =>
-    (db.prepare(`SELECT id FROM ${table} WHERE ext_source = ? AND ext_id = ?`).get(src, extId) as { id: string } | undefined)?.id;
+    (db.prepare(`SELECT id FROM ${table} WHERE tenant_id = ? AND ext_source = ? AND ext_id = ?`).get(tenant, src, extId) as { id: string } | undefined)?.id;
 
   /* ── Kunden ── */
   status.phase = 'customers';
@@ -322,7 +324,7 @@ async function runImport(
         continue;
       }
       if (id) {
-        db.prepare(`UPDATE tt_customers SET name=?, number=?, comment=?, color=?, currency=?, visible=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`).run(...vals, id);
+        db.prepare(`UPDATE tt_customers SET name=?, number=?, comment=?, color=?, currency=?, visible=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND tenant_id=?`).run(...vals, id, tenant);
       } else {
         if (masterFull('tt_customers')) {
           status.counts.skipped++;
@@ -330,7 +332,7 @@ async function runImport(
           continue;
         }
         id = uuid();
-        db.prepare('INSERT INTO tt_customers (name, number, comment, color, currency, visible, id, ext_source, ext_id) VALUES (?,?,?,?,?,?,?,?,?)').run(...vals, id, src, c.id);
+        db.prepare('INSERT INTO tt_customers (name, number, comment, color, currency, visible, id, ext_source, ext_id, tenant_id) VALUES (?,?,?,?,?,?,?,?,?,?)').run(...vals, id, src, c.id, tenant);
       }
       customerMap.set(c.id, id);
       status.counts.customers++;
@@ -359,19 +361,20 @@ async function runImport(
       }
       if (id) {
         db.prepare(
-          `UPDATE tt_projects SET customer_id=?, name=?, number=?, order_number=?, comment=?, color=?, billable=?, visible=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`,
-        ).run(...vals, id);
+          `UPDATE tt_projects SET customer_id=?, name=?, number=?, order_number=?, comment=?, color=?, billable=?, visible=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND tenant_id=?`,
+        ).run(...vals, id, tenant);
       } else {
         if (masterFull('tt_projects')) {
           status.counts.skipped++;
           continue;
         }
         id = uuid();
-        db.prepare('INSERT INTO tt_projects (customer_id, name, number, order_number, comment, color, billable, visible, id, ext_source, ext_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(
+        db.prepare('INSERT INTO tt_projects (customer_id, name, number, order_number, comment, color, billable, visible, id, ext_source, ext_id, tenant_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').run(
           ...vals,
           id,
           src,
           p.id,
+          tenant,
         );
       }
       projectMap.set(p.id, id);
@@ -399,14 +402,14 @@ async function runImport(
         continue;
       }
       if (id) {
-        db.prepare(`UPDATE tt_activities SET project_id=?, name=?, comment=?, color=?, billable=?, visible=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`).run(...vals, id);
+        db.prepare(`UPDATE tt_activities SET project_id=?, name=?, comment=?, color=?, billable=?, visible=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND tenant_id=?`).run(...vals, id, tenant);
       } else {
         if (masterFull('tt_activities')) {
           status.counts.skipped++;
           continue;
         }
         id = uuid();
-        db.prepare('INSERT INTO tt_activities (project_id, name, comment, color, billable, visible, id, ext_source, ext_id) VALUES (?,?,?,?,?,?,?,?,?)').run(...vals, id, src, a.id);
+        db.prepare('INSERT INTO tt_activities (project_id, name, comment, color, billable, visible, id, ext_source, ext_id, tenant_id) VALUES (?,?,?,?,?,?,?,?,?,?)').run(...vals, id, src, a.id, tenant);
       }
       activityMap.set(a.id, id);
       status.counts.activities++;

@@ -48,6 +48,8 @@ export interface ConfigFileUser {
   mustChangePassword?: boolean;
   /** Adresse vom Benutzer selbst gewählt (unbestätigt, keine SSO-Verknüpfung per E-Mail) */
   emailSelfSet?: boolean;
+  /** Mandant auf der Quell-Instanz (wird übernommen, wenn es ihn hier gibt) */
+  tenantId?: string;
   sections: Record<string, unknown>;
 }
 

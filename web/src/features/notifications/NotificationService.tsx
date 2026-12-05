@@ -55,7 +55,8 @@ export function NotificationService() {
 
   useServerEvent('mail.new', (e) => {
     const acc = accounts.get(e.accountId);
-    if (acc && acc.settings.notify === false) return;
+    // forceNotify: Mailregel „Benachrichtigen“ gilt auch für Konten ohne Benachrichtigung
+    if (acc && acc.settings.notify === false && !e.forceNotify) return;
     const msgs = e.messages.filter((m) => !m.seen);
     if (!msgs.length) return;
 

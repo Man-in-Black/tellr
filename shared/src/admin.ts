@@ -84,6 +84,7 @@ export type WebhookEvent = Exclude<
   | 'chat.read'
   | 'chat.typing'
   | 'chat.presence'
+  | 'chat.status'
   | 'chat.connection'
   | 'chat.categories'
   | 'chat.call'
@@ -92,9 +93,15 @@ export type WebhookEvent = Exclude<
   | 'threecx.call'
   | 'timetrack.changed'
   | 'notes.changed'
+  | 'booking.changed'
+  | 'teaminbox.comment'
+  | 'teaminbox.presence'
+  | 'teaminbox.notify'
+  | 'mail.snooze'
+  | 'mail.followup'
 >;
 
-export const WEBHOOK_EVENTS: WebhookEvent[] = ['mail.new', 'mail.changed', 'mail.triage', 'calendar.reminder', 'calendar.changed', 'account.status', 'send.status', 'chat.message'];
+export const WEBHOOK_EVENTS: WebhookEvent[] = ['mail.new', 'mail.changed', 'mail.triage', 'calendar.reminder', 'calendar.changed', 'account.status', 'send.status', 'chat.message', 'teaminbox.changed'];
 
 export interface Webhook {
   id: string;
@@ -131,6 +138,8 @@ export interface AdminUser extends User {
   emailSelfSet?: boolean;
   /** Anmeldung (bzw. erneute Passwortprüfung) gesperrt bis – null = nicht gesperrt */
   loginLockedUntil?: string | null;
+  /** Direkt zugewiesene Rollen (ohne Rollen über Gruppen) */
+  roleIds?: string[];
 }
 
 /** Vom Admin gepflegte Gruppe: Mitglieder sehen sich gegenseitig im Chat (wichtig für Gäste) */
@@ -140,6 +149,44 @@ export interface UserGroup {
   description: string | null;
   memberIds: string[];
   createdAt: string;
+  /** Mandant der Gruppe – Mitglieder stammen nur aus diesem Mandanten */
+  tenantId?: string;
+}
+
+/* ───────────────────────────── Mandanten ───────────────────────────── */
+
+/** ID des Standardmandanten (Bestandsbenutzer, kann nicht gelöscht werden) */
+export const DEFAULT_TENANT_ID = 'default';
+
+/** Berechtigung „Mandanten-Admin“: verwaltet die Benutzer des eigenen Mandanten */
+export const TENANT_ADMIN_PERMISSION = 'users.manage';
+
+/** Mandant: voneinander abgeschottete Firma bzw. Team in einer Tellr-Instanz */
+export interface Tenant {
+  id: string;
+  name: string;
+  /** E-Mail-Domains (klein geschrieben) – neue Benutzer mit dieser Domain landen automatisch hier */
+  domains: string[];
+  createdAt: string;
+  /** Anzahl Benutzer (inkl. Gäste) */
+  userCount: number;
+}
+
+export interface TenantInput {
+  name: string;
+  domains?: string[];
+}
+
+/**
+ * Was die Benutzerverwaltung für die aktuelle Person anzeigen darf (Super-Admin: alles, Mandanten-Admin: eigener Mandant).
+ * assignableRoles: Rollen, die sie vergeben darf (Mandanten-Admin: nur Rollen, deren Berechtigungen sie selbst hat).
+ */
+export interface UserAdminScope {
+  superAdmin: boolean;
+  /** null = mandantenübergreifend (Super-Admin) */
+  tenantId: string | null;
+  tenants: Pick<Tenant, 'id' | 'name'>[];
+  assignableRoles: Pick<Role, 'id' | 'name' | 'description' | 'permissions'>[];
 }
 
 /**
@@ -158,6 +205,11 @@ export interface PermissionInfo {
   kind: 'config' | 'manage';
   label: string;
   description?: string;
+  /**
+   * Wirkt instanzweit, also über alle Mandanten (z. B. Anbindungen einrichten: *.config). Sonst beschränkt
+   * sich die Berechtigung auf Benutzer und Daten des eigenen Mandanten.
+   */
+  instanceWide?: boolean;
 }
 
 /** Rolle: Bündel von Berechtigungen, zugewiesen an Benutzer und/oder Benutzergruppen */
@@ -207,6 +259,8 @@ export interface SystemPolicies {
   linkOpenMode: LinkOpenMode;
   /** linkOpenMode gilt verbindlich – Benutzer können ihn nicht ändern */
   linkOpenModeEnforced: boolean;
+  /** Benutzer dürfen öffentliche Buchungsseiten (Terminbuchung ohne Anmeldung) anbieten */
+  bookingPagesAllowed: boolean;
 }
 
 export interface AuditEntry {
@@ -274,7 +328,7 @@ export interface AdminModulesView {
 
 /* ───────────────────────────── Dienste (OAuth-Apps, KI) ───────────────────────────── */
 
-export type ServiceKey = 'microsoft' | 'google' | 'ai' | 'search' | 'places' | 'sso';
+export type ServiceKey = 'microsoft' | 'google' | 'ai' | 'search' | 'places' | 'sso' | 'transcription';
 
 /** Herkunft eines Werts: im Admin-Bereich gesetzt, aus der .env oder Standardwert */
 export type SettingSource = 'admin' | 'env' | 'default';
@@ -303,6 +357,7 @@ export interface ServiceSettingsView {
     'enabled' | 'issuer' | 'clientId' | 'clientSecret' | 'scopes' | 'buttonLabel' | 'passwordLogin' | 'autoCreate' | 'allowedGroup' | 'adminGroup' | 'logoutAtProvider',
     ServiceFieldState
   >;
+  transcription: Record<'enabled' | 'url' | 'model' | 'apiKey' | 'language' | 'maxMb', ServiceFieldState>;
   publicUrl: string;
   redirectUri: string;
   /** Redirect-URI für die Anmeldung per SSO (OIDC) */

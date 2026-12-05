@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDownUp, Bell, BellOff, CheckCheck, ChevronDown, Copy, Flag, ListPlus, ListTodo, Lock, LogOut, Mail, MailOpen, MessageSquare, X, MessageSquarePlus, MessagesSquare, Phone, Search, Star, Users, UserRound, Zap } from 'lucide-react';
+import { ArrowDownUp, Bell, BellOff, CheckCheck, ChevronDown, Copy, Flag, ListPlus, ListTodo, Lock, LogOut, Mail, MailOpen, MessageSquare, MessageSquareText, X, MessageSquarePlus, MessagesSquare, Phone, Search, Star, Users, UserRound, Zap } from 'lucide-react';
 import type { ChatCategory, ChatConversation, ChatConversationPrefs, ChatRevokedConversation, ChatUser, Task } from '@tellr/shared';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { Button, Dropdown, EmptyState, IconButton, Input, Spinner, copyText, useConfirm, useContextMenu, type MenuItem } from '@/components/ui';
@@ -44,12 +44,14 @@ import { ConversationView } from './ConversationView';
 import { bodyOf, previewOf, systemText } from './format';
 import { NewChatDialog, type NewChatMode } from './NewChatDialog';
 import { rememberChatView } from './last-view';
+import { MyStatusButton, StatusEmoji } from './status';
 
 export default function ChatPage() {
   const params = useParams();
   const id = (params['*'] ?? '').split('/')[0] || null;
   const [searchParams, setSearchParams] = useSearchParams();
   const jumpSeq = Number(searchParams.get('m')) || null;
+  const jumpThread = searchParams.get('t') || null;
   const navigate = useNavigate();
   const qc = useQueryClient();
   const isMobile = useIsMobile();
@@ -82,7 +84,7 @@ export default function ChatPage() {
       error={error}
       activeId={id}
       onNew={setNewChat}
-      onOpen={(cid, seq) => navigate(chatPath(cid, seq))}
+      onOpen={(cid, seq, thread) => navigate(chatPath(cid, seq, thread))}
     />
   );
 
@@ -92,6 +94,7 @@ export default function ChatPage() {
         conversation={conversation}
         onBack={isMobile ? () => navigate('/chat') : undefined}
         jumpSeq={jumpSeq}
+        jumpThread={jumpThread}
         onJumpDone={() => setSearchParams({}, { replace: true })}
       />
     </ErrorBoundary>
@@ -153,7 +156,8 @@ export function ConversationList({
   error: unknown;
   activeId: string | null;
   onNew(mode: NewChatMode): void;
-  onOpen(id: string, seq?: number): void;
+  /** Unterhaltung öffnen; seq = zu Nachricht springen, thread = Thread dieser Nachricht öffnen */
+  onOpen(id: string, seq?: number, thread?: string): void;
   /** Zusätzliche Knöpfe im Kopf (z. B. im Panel der Seitenleiste „Im Chat öffnen“) */
   headerExtra?: ReactNode;
 }) {
@@ -360,7 +364,9 @@ export function ConversationList({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-4">
-        <h1 className="flex-1 text-[15px] font-semibold tracking-tight">Chat</h1>
+        <h1 className="text-[15px] font-semibold tracking-tight">Chat</h1>
+        <MyStatusButton />
+        <span className="flex-1" />
         <Dropdown
           align="right"
           trigger={
@@ -566,7 +572,7 @@ export function ConversationList({
                 <button
                   key={m.id}
                   type="button"
-                  onClick={() => onOpen(m.conversationId, m.seq)}
+                  onClick={() => (m.threadRootId && !m.threadBroadcast ? onOpen(m.conversationId, undefined, m.threadRootId) : onOpen(m.conversationId, m.seq))}
                   className="block w-full rounded-lg px-2.5 py-2 text-left hover:bg-hover"
                 >
                   <span className="flex items-baseline gap-2 text-xs text-muted">
@@ -575,11 +581,12 @@ export function ConversationList({
                       {users.get(m.senderId ?? '')?.name ?? m.senderName ?? 'Unbekannt'}
                       {c && c.kind === 'group' && <span className="font-normal text-muted"> in {c.name}</span>}
                       {c?.source && <span className="font-normal text-subtle"> · {sourceShort(c.source.type)}</span>}
+                      {m.threadRootId && <span className="font-normal text-subtle"> · im Thread</span>}
                     </span>
                     {formatListDate(m.createdAt)}
                   </span>
                   <span className="line-clamp-2 text-sm">
-                    <Highlight text={previewOf(bodyOf(m), m.attachments.length)} term={debounced} />
+                    <Highlight text={previewOf(bodyOf(m), m.attachments)} term={debounced} />
                   </span>
                 </button>
               );
@@ -695,7 +702,7 @@ function ConversationRow({
     if (last.kind === 'system') preview = systemText(last.body, users, me);
     else if (last.deleted) preview = 'Nachricht gelöscht';
     else {
-      const text = previewOf(bodyOf(last), last.attachments.length);
+      const text = previewOf(bodyOf(last), last.attachments);
       const senderName = users.get(last.senderId ?? '')?.name ?? last.senderName;
       const prefix = last.senderId === me ? 'Du: ' : c.kind === 'group' ? `${senderName?.split(' ')[0] ?? 'Jemand'}: ` : '';
       preview = prefix + text;
@@ -703,6 +710,8 @@ function ConversationRow({
   }
   const unreadCount = unreadOf(c);
   const unread = unreadCount > 0;
+  const threadUnread = c.threadUnread ?? 0;
+  const peer = c.kind === 'direct' && !c.source ? users.get(otherMember(c, me) ?? '') : undefined;
   return (
     <button
       type="button"
@@ -717,7 +726,9 @@ function ConversationRow({
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-2">
           {conversationGuest(c, me, users) && <GuestBadge className="self-center" />}
-          <span className={cn('min-w-0 flex-1 truncate text-sm', unread ? 'font-semibold' : 'font-medium', active && 'text-primary')}>{conversationTitle(c, me, users)}</span>
+          <span className={cn('min-w-0 truncate text-sm', unread ? 'font-semibold' : 'font-medium', active && 'text-primary')}>{conversationTitle(c, me, users)}</span>
+          <StatusEmoji user={peer} className="text-xs" />
+          <span className="flex-1" />
           {c.source && (
             <span className="shrink-0 rounded px-1 text-[10px] font-medium leading-4 text-muted ring-1 ring-border" title={c.source.label}>
               {sourceShort(c.source.type)}
@@ -739,6 +750,15 @@ function ConversationRow({
           )}
           {c.pinned && <Star className="h-3.5 w-3.5 shrink-0 fill-current text-warning" aria-label="Favorit" />}
           {c.muted && <BellOff className="h-3.5 w-3.5 shrink-0 text-subtle" />}
+          {threadUnread > 0 && (
+            <span
+              className={cn('inline-flex h-5 shrink-0 items-center gap-0.5 rounded-full px-1.5 text-[11px] font-semibold tabular-nums ring-1', c.muted ? 'text-muted ring-border' : 'text-primary ring-primary/40')}
+              title={`${threadUnread} neue Antwort${threadUnread === 1 ? '' : 'en'} in Threads`}
+            >
+              <MessageSquareText className="h-3 w-3" />
+              {threadUnread > 99 ? '99+' : threadUnread}
+            </span>
+          )}
           {unread &&
             (c.unread === 0 ? (
               // Nur als ungelesen markiert: Punkt statt Zahl

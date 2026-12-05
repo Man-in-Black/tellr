@@ -20,6 +20,9 @@ import { InvitePage, inviteToken } from '@/pages/InvitePage';
 /** Gastseite für Einladungslinks (/join/<token>) – erst bei Bedarf laden */
 const GuestJoinPage = lazy(() => import('@/features/meet/JoinPages'));
 const joinToken = (pathname: string) => pathname.match(/^\/join\/([\w-]{16,64})\/?$/)?.[1] ?? null;
+/** Öffentliche Terminbuchung (/book/<slug>, /book/cancel/<token>) – für alle, auch angemeldet, ohne App-Shell */
+const PublicBookingPage = lazy(() => import('@/features/booking/PublicBooking'));
+const isBookingPath = (pathname: string) => /^\/book\/[\w-]/.test(pathname);
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -103,6 +106,16 @@ function AuthGate() {
     return () => window.removeEventListener('pageshow', onShow);
   }, []);
 
+  if (isBookingPath(location.pathname)) {
+    return (
+      <>
+        <PublicTheme />
+        <Suspense fallback={null}>
+          <PublicBookingPage pathname={location.pathname} />
+        </Suspense>
+      </>
+    );
+  }
   if (isLoading) {
     return (
       <>

@@ -5,7 +5,7 @@
  */
 import type { FastifyBaseLogger, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { AiChatEvent, AiChatRequest, AiRequest, AiStatus } from '@tellr/shared';
+import type { AiChatEvent, AiChatRequest, AiKnowledgeSourceInfo, AiReplyContextRequest, AiReplyContextResult, AiRequest, AiStatus } from '@tellr/shared';
 import { config } from '../../config.js';
 import { byNet } from '../../core/ip.js';
 import { defineModule } from '../../core/module.js';
@@ -15,7 +15,10 @@ import { isAdminReq } from '../../routes/admin.js';
 import { AppError, NotFoundError, publicErrorMessage } from '../../core/errors.js';
 import { getBackend } from './backends.js';
 import { buildMessages, createFenceFilter } from './prompts.js';
-import { buildChatSystem, formatKnowledge, formatSources, planKnowledgeSearch, planSearch, searchKnowledge, searchMailbox, trimHistory } from './chat.js';
+import { safeTimeZone } from '../../core/knowledge.js';
+import { buildChatSystem, formatSources, planSearch, searchMailbox, trimHistory } from './chat.js';
+import { collectReview, formatKnowledge, formatReview, pickSources, planKnowledgeSearch, registerCoreSources, reviewLabel, searchSources, sourceInfos, toKnowledgeItems } from './knowledge.js';
+import { BACKGROUND_MAX, buildReplyContext } from './reply-context.js';
 import { chatStore, migrations } from './store.js';
 
 let pruneTimer: NodeJS.Timeout | null = null;
@@ -32,6 +35,25 @@ const requestSchema = z.object({
   context: z.string().max(100_000).optional(),
   model: z.string().max(200).optional(),
   html: z.boolean().optional(),
+  background: z.string().max(BACKGROUND_MAX + 100).optional(),
+});
+
+const sourceIds = z.array(z.string().max(64)).max(30);
+const timeZoneSchema = z.string().max(64).optional();
+
+/** Wochenrückblick: Zeitraum vom Browser (lokale Woche), höchstens 31 Tage */
+const reviewSchema = z
+  .object({ start: z.string().datetime({ offset: true }), end: z.string().datetime({ offset: true }) })
+  .refine((r) => Date.parse(r.end) > Date.parse(r.start) && Date.parse(r.end) - Date.parse(r.start) <= 31 * 86_400_000, 'Ungültiger Zeitraum');
+
+const replyContextSchema = z.object({
+  text: z.string().max(100_000).default(''),
+  from: z.string().max(500).optional(),
+  subject: z.string().max(2000).optional(),
+  pastReplies: z.boolean().default(false),
+  sources: sourceIds.default([]),
+  timeZone: timeZoneSchema,
+  model: z.string().max(200).optional(),
 });
 
 const chatSchema = z.object({
@@ -43,6 +65,9 @@ const chatSchema = z.object({
   context: z.object({ kind: z.enum(['message', 'conversation', 'meeting']), title: z.string().max(500), text: z.string().max(100_000) }).optional(),
   searchMailbox: z.boolean().optional(),
   searchKnowledge: z.boolean().optional(),
+  knowledgeSources: sourceIds.optional(),
+  review: reviewSchema.optional(),
+  timeZone: timeZoneSchema,
   model: z.string().max(200).optional(),
 });
 
@@ -52,6 +77,9 @@ const knowledgeSchema = z.object({
   url: z.string().max(4000),
   location: z.string().max(2000).optional(),
   source: z.string().max(200),
+  sourceId: z.string().max(64).optional(),
+  icon: z.string().max(64).optional(),
+  date: z.string().max(60).optional(),
 });
 
 const sourceSchema = z.object({
@@ -71,6 +99,7 @@ const storedChatSchema = z.object({
   replyRef: z.object({ accountId: z.string().max(500), folderId: z.string().max(2000), id: z.string().max(2000) }).nullish(),
   searchMailbox: z.boolean(),
   searchKnowledge: z.boolean().optional(),
+  knowledgeSources: sourceIds.optional(),
   model: z.string().max(200).nullish(),
   messages: z
     .array(
@@ -80,7 +109,7 @@ const storedChatSchema = z.object({
         content: z.string().max(100_000),
         sources: z.array(sourceSchema).max(50).optional(),
         searchQuery: z.string().max(1000).optional(),
-        knowledge: z.array(knowledgeSchema).max(50).optional(),
+        knowledge: z.array(knowledgeSchema).max(80).optional(),
         knowledgeQuery: z.string().max(1000).optional(),
         error: z.string().max(2000).optional(),
       }),
@@ -126,6 +155,8 @@ export default defineModule({
 
   init(ctx) {
     const log = ctx.log.child({ module: 'ai' });
+    // Kalender und Aufgaben aller Konten als Wissensquellen, dazu Beiträge zum Wochenrückblick
+    registerCoreSources(ctx);
     setTimeout(() => pruneChats(log), 90_000).unref();
     pruneTimer = setInterval(() => pruneChats(log), 24 * 3600_000);
     pruneTimer.unref();
@@ -199,8 +230,24 @@ export default defineModule({
 
     app.get('/chats', async (req) => chatStore.list(req.user.id));
 
-    /** Für den Benutzer eingerichtete Wissensquellen (Schalter „Wiki durchsuchen“ im Chat) */
-    app.get('/knowledge-sources', async (req) => ctx.hooks.knowledgeSources.filter((s) => s.available(req.user.id)).map((s) => ({ id: s.id, name: s.name })));
+    /** Für den Benutzer verfügbare Wissensquellen (Schalter im Chat und im Dialog „Antwort vorschlagen“) */
+    app.get('/knowledge-sources', async (req): Promise<AiKnowledgeSourceInfo[]> => sourceInfos(ctx, req.user.id));
+
+    /**
+     * Hintergrund für „Antwort vorschlagen“: frühere eigene Antworten auf ähnliche Mails und Treffer aus den
+     * gewählten Wissensquellen. Der Client gibt das Ergebnis als `background` an POST /run weiter.
+     */
+    app.post('/reply-context', { config: aiRateLimit('reply-context') }, async (req, reply): Promise<AiReplyContextResult> => {
+      requireEnabled();
+      const body = parse(replyContextSchema, req.body) as AiReplyContextRequest;
+      const settings = users.getSettings(req.user.id);
+      const model = body.model || settings.ai.model || config.ai.model;
+      const controller = new AbortController();
+      reply.raw.on('close', () => {
+        if (!reply.raw.writableFinished) controller.abort();
+      });
+      return buildReplyContext(ctx, req.user.id, body, model, safeTimeZone(body.timeZone), controller.signal);
+    });
 
     /** Neuester Chat zu einem Kontext (z. B. derselben Mail) – null, wenn keiner existiert */
     app.get<{ Querystring: { key?: string } }>('/chats/by-key', async (req) => (req.query.key ? chatStore.byKey(req.user.id, req.query.key) : null));
@@ -234,8 +281,8 @@ export default defineModule({
     app.delete('/chats', async (req) => ({ removed: chatStore.removeAll(req.user.id) }));
 
     /**
-     * KI-Chat: freie Fragen (global, zu einer Mail oder zu einem Verlauf), optional mit
-     * Postfach-Suche. Antwort als NDJSON-Stream (AiChatEvent je Zeile).
+     * KI-Chat: freie Fragen (global, zu einer Mail oder zu einem Verlauf), optional mit Postfach-Suche und
+     * Wissensquellen („Frag Tellr“) oder als Wochenrückblick. Antwort als NDJSON-Stream (AiChatEvent je Zeile).
      */
     app.post('/chat', { config: aiRateLimit('chat') }, async (req, reply) => {
       requireEnabled();
@@ -262,50 +309,66 @@ export default defineModule({
       };
 
       try {
+        const timeZone = safeTimeZone(body.timeZone);
         let sources: string | undefined;
         let searchQuery: string | undefined;
         let searched = false;
         let sourceCount = 0;
-        if (body.searchMailbox) {
-          send({ t: 'status', text: 'Überlege, wonach gesucht werden soll …' });
-          const planned = await planSearch(model, history, !!body.context, controller.signal);
-          if (planned) {
-            send({ t: 'status', text: `Durchsuche Postfach: ${planned}` });
-            const found = await searchMailbox(ctx, req.user.id, planned);
-            searched = true;
-            searchQuery = found.query;
-            if (found.items.length) {
-              send({ t: 'status', text: `${found.items.length} Mails gefunden, lese die relevantesten …` });
-              const formatted = await formatSources(ctx, req.user.id, found.items);
-              sources = formatted.text;
-              sourceCount = formatted.sources.length;
-              send({ t: 'sources', items: formatted.sources, query: found.query });
-            } else {
-              send({ t: 'sources', items: [], query: found.query });
-            }
-          }
-        }
-        if (controller.signal.aborted) return;
-
-        // Wissensquellen (z. B. BookStack-Wiki); Nummern schließen an die gefundenen Mails an
         let knowledge: string | undefined;
         let knowledgeQuery: string | undefined;
         let knowledgeSearched = false;
-        if (body.searchKnowledge && ctx.hooks.knowledgeSources.some((s) => s.available(req.user.id))) {
-          send({ t: 'status', text: 'Überlege, wonach im Wiki gesucht werden soll …' });
-          const planned = await planKnowledgeSearch(model, history, controller.signal);
-          if (planned) {
-            send({ t: 'status', text: `Durchsuche Wiki: ${planned}` });
-            const found = await searchKnowledge(ctx, req.user.id, planned, controller.signal);
-            knowledgeSearched = true;
-            knowledgeQuery = planned;
-            const offset = sources ? sourceCount : 0;
-            if (found.hits.length) knowledge = formatKnowledge(found.hits, offset);
-            send({
-              t: 'knowledge',
-              query: planned,
-              items: found.hits.map((h, i) => ({ n: offset + i + 1, title: h.title, url: h.url, location: h.location, source: h.source })),
-            });
+        let knowledgeNames: string | undefined;
+        let review: string | undefined;
+        let reviewTitle: string | undefined;
+
+        if (body.review) {
+          // Wochenrückblick: Daten der Woche statt Suche
+          send({ t: 'status', text: 'Sammle die Daten der Woche …' });
+          const range = { start: new Date(body.review.start).toISOString(), end: new Date(body.review.end).toISOString() };
+          const collected = await collectReview(ctx, req.user.id, range, timeZone, controller.signal);
+          const formatted = formatReview(collected.sections, timeZone);
+          review = formatted.text;
+          reviewTitle = reviewLabel(range, timeZone);
+          send({ t: 'knowledge', query: reviewTitle, items: formatted.items, ...(collected.failed.length ? { failed: collected.failed } : {}) });
+        } else {
+          if (body.searchMailbox) {
+            send({ t: 'status', text: 'Überlege, wonach gesucht werden soll …' });
+            const planned = await planSearch(model, history, !!body.context, controller.signal, timeZone);
+            if (planned) {
+              send({ t: 'status', text: `Durchsuche Postfach: ${planned}` });
+              const found = await searchMailbox(ctx, req.user.id, planned);
+              searched = true;
+              searchQuery = found.query;
+              if (found.items.length) {
+                send({ t: 'status', text: `${found.items.length} Mails gefunden, lese die relevantesten …` });
+                const formatted = await formatSources(ctx, req.user.id, found.items);
+                sources = formatted.text;
+                sourceCount = formatted.sources.length;
+                send({ t: 'sources', items: formatted.sources, query: found.query });
+              } else {
+                send({ t: 'sources', items: [], query: found.query });
+              }
+            }
+          }
+          if (controller.signal.aborted) return;
+
+          // Wissensquellen (Wiki, Notizen, Team-Chat, Aufgaben, Kalender …); Nummern schließen an die Mails an.
+          // Ältere Clients schicken nur searchKnowledge (= Wiki).
+          const wanted = body.knowledgeSources ?? (body.searchKnowledge ? ['bookstack'] : []);
+          const chosen = pickSources(ctx, req.user.id, wanted);
+          if (chosen.length) {
+            knowledgeNames = chosen.map((k) => k.name).join(', ');
+            send({ t: 'status', text: `Überlege, wonach in ${knowledgeNames} gesucht werden soll …` });
+            const plan = await planKnowledgeSearch(model, history, chosen, timeZone, controller.signal);
+            if (plan) {
+              send({ t: 'status', text: `Durchsuche ${knowledgeNames}: ${plan.label}` });
+              const found = await searchSources(req.user.id, chosen, plan, timeZone, controller.signal);
+              knowledgeSearched = true;
+              knowledgeQuery = plan.label;
+              const offset = sources ? sourceCount : 0;
+              if (found.hits.length) knowledge = formatKnowledge(found.hits, offset, timeZone);
+              send({ t: 'knowledge', query: plan.label, items: toKnowledgeItems(found.hits, offset), ...(found.failed.length ? { failed: found.failed } : {}) });
+            }
           }
         }
         if (controller.signal.aborted) return;
@@ -313,7 +376,21 @@ export default defineModule({
         const messages = [
           {
             role: 'system' as const,
-            content: buildChatSystem({ user: req.user, language, context: body.context, sources, searchQuery, searched, knowledge, knowledgeQuery, knowledgeSearched }),
+            content: buildChatSystem({
+              user: req.user,
+              language,
+              context: body.context,
+              sources,
+              searchQuery,
+              searched,
+              knowledge,
+              knowledgeQuery,
+              knowledgeSearched,
+              knowledgeNames,
+              review,
+              reviewLabel: reviewTitle,
+              timeZone,
+            }),
           },
           ...history,
         ];

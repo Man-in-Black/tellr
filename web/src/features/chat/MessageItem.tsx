@@ -2,17 +2,21 @@ import { memo, useState, type ReactNode } from 'react';
 import { format } from 'date-fns';
 import { de } from 'date-fns/locale';
 import { toast } from 'sonner';
-import { Check, CheckCheck, Copy, Download, File as FileIcon, Flag, ListPlus, MoreHorizontal, Pencil, Phone, PhoneOff, Reply, SmilePlus, Trash2 } from 'lucide-react';
+import { Check, CheckCheck, Copy, CornerDownRight, Download, File as FileIcon, Flag, ListPlus, MessageSquareText, MoreHorizontal, Pencil, Phone, PhoneOff, Reply, SmilePlus, Trash2 } from 'lucide-react';
 import { CHAT_QUICK_REACTIONS, type ChatAttachment, type ChatCapabilities, type ChatCard, type ChatMessage, type ChatUser, type Task } from '@tellr/shared';
 import { Modal, useContextMenu, type MenuItem } from '@/components/ui';
 import { ZoomableImage } from '@/components/ZoomableImage';
 import { GuestBadge } from '@/components/GuestBadge';
 import { useSettings } from '@/lib/queries';
-import { cn, formatSize, openExternal, safeHttpUrl, safeImageSrc } from '@/lib/utils';
+import { cn, formatListDate, formatSize, openExternal, safeHttpUrl, safeImageSrc } from '@/lib/utils';
 import { FULL_CAPS, fileUrl, userName } from './api';
 import { CHAT_TASK_PRESETS, MessageTasks, type ChatTaskPreset } from './chat-tasks';
 import { EmojiGrid, Popover, UserAvatar } from './components';
+import { ChatAttachmentExtras, useSystemRenderer } from './extensions';
 import { bodyOf, isEmojiOnly, parseSystem, previewOf, renderBody, systemText, timeOf } from './format';
+import { PollCard } from './PollCard';
+import { StatusEmoji } from './status';
+import { VoiceMessage } from './VoiceMessage';
 
 export interface MessageItemProps {
   message: ChatMessage;
@@ -44,6 +48,12 @@ export interface MessageItemProps {
   onTask?(m: ChatMessage, preset: ChatTaskPreset | null): void;
   /** Offene Aufgaben, die an dieser Nachricht hängen */
   tasks?: Task[];
+  /** Thread der Nachricht öffnen („Im Thread antworten“, „N Antworten“) */
+  onThread?(m: ChatMessage): void;
+  /** Darstellung im Thread-Bereich (ohne Thread-Knöpfe) */
+  inThread?: boolean;
+  /** Mitglieder der Unterhaltung (Teilnehmende für „Termin anlegen“ aus Terminabstimmungen) */
+  memberIds?: string[];
 }
 
 const isImage = (a: ChatAttachment) => a.contentType.startsWith('image/') && !a.contentType.includes('svg');
@@ -59,6 +69,9 @@ function MessageItemImpl(p: MessageItemProps) {
   // Tellr-Anrufe stehen als Systemnachricht im Verlauf und erscheinen wie Anruf-Beiträge verbundener Dienste
   const sys = m.kind === 'system' ? parseSystem(m.body) : null;
   const sysCall = sys?.action === 'call' ? sys.call : undefined;
+  // Karten anderer Module (z. B. Aufnahme eines Anrufs)
+  const SysCard = useSystemRenderer(sys);
+  if (sys && SysCard) return <div id={`msg-${m.id}`}><SysCard message={m} event={sys} me={me} users={users} /></div>;
 
   if (m.kind === 'system' && !sysCall) {
     return (
@@ -115,9 +128,12 @@ function MessageItemImpl(p: MessageItemProps) {
   const senderLabel = sender?.name ?? m.senderName ?? 'Ehemaliger Benutzer';
   const showAvatar = p.isGroup && !mine;
   const cards = m.deleted ? [] : (m.cards ?? []);
-  const emojiOnly = !m.deleted && !m.attachments.length && !m.replyTo && !cards.length && isEmojiOnly(m.body);
-  const images = m.attachments.filter(isImage);
-  const files = m.attachments.filter((a) => !isImage(a));
+  const poll = m.deleted ? null : (m.poll ?? null);
+  const emojiOnly = !m.deleted && !poll && !m.attachments.length && !m.replyTo && !cards.length && isEmojiOnly(m.body);
+  const voices = m.attachments.filter((a) => a.voice);
+  const images = m.attachments.filter((a) => !a.voice && isImage(a));
+  const files = m.attachments.filter((a) => !a.voice && !isImage(a));
+  const canThread = !!p.onThread && !p.inThread && !!caps.threads && !m.deleted;
   const canDelete = !m.deleted && caps.delete && (mine || p.canModerate);
 
   const copy = async () => {
@@ -132,8 +148,9 @@ function MessageItemImpl(p: MessageItemProps) {
   type ActionItem = { divider?: false; label: string; icon: ReactNode; danger?: boolean; onClick: () => void } | { divider: true };
   const menuItems: ActionItem[] = [
     ...(caps.reply ? [{ label: 'Antworten', icon: <Reply />, onClick: () => p.onReply(m) }] : []),
-    ...(bodyOf(m) ? [{ label: 'Text kopieren', icon: <Copy />, onClick: () => void copy() }] : []),
-    ...(mine && caps.edit ? [{ label: 'Bearbeiten', icon: <Pencil />, onClick: () => p.onEdit(m) }] : []),
+    ...(canThread ? [{ label: 'Im Thread antworten', icon: <MessageSquareText />, onClick: () => p.onThread!(m) }] : []),
+    ...(bodyOf(m) && !poll ? [{ label: 'Text kopieren', icon: <Copy />, onClick: () => void copy() }] : []),
+    ...(mine && caps.edit && !poll && !voices.length ? [{ label: 'Bearbeiten', icon: <Pencil />, onClick: () => p.onEdit(m) }] : []),
     ...(p.onFlag ? [{ label: m.flagged ? 'Markierung „wichtig“ entfernen' : 'Als wichtig markieren', icon: <Flag />, onClick: () => p.onFlag!(m) }] : []),
     ...(p.onTask
       ? [
@@ -148,9 +165,11 @@ function MessageItemImpl(p: MessageItemProps) {
   // Rechtsklick: dieselben Aktionen wie im „…“-Menü
   const contextItems = (): MenuItem[] => menuItems.map((it) => (it.divider ? { divider: true, label: '' } : it));
 
+  // Eigene Blase (Primärfarbe) – Umfragen sind immer neutrale Karten
+  const primaryBubble = mine && !emojiOnly && !poll;
   const time = (
-    <span className={cn('ml-2 inline-flex translate-y-1 select-none items-center gap-1 whitespace-nowrap text-[10.5px] leading-none', mine && !emojiOnly ? 'text-primary-fg/75' : 'text-subtle', 'float-right')}>
-      {m.flagged && !m.deleted && <Flag className={cn('h-3 w-3 fill-current', mine && !emojiOnly ? 'text-primary-fg' : 'text-danger')} aria-label="Als wichtig markiert" />}
+    <span className={cn('ml-2 inline-flex translate-y-1 select-none items-center gap-1 whitespace-nowrap text-[10.5px] leading-none', primaryBubble ? 'text-primary-fg/75' : 'text-subtle', 'float-right')}>
+      {m.flagged && !m.deleted && <Flag className={cn('h-3 w-3 fill-current', primaryBubble ? 'text-primary-fg' : 'text-danger')} aria-label="Als wichtig markiert" />}
       {m.editedAt && !m.deleted && <span>bearbeitet</span>}
       {timeOf(m.createdAt)}
     </span>
@@ -174,10 +193,20 @@ function MessageItemImpl(p: MessageItemProps) {
             {/* Gäste wählen ihren Namen selbst → Abzeichen VOR dem (ggf. abgeschnittenen) Namen */}
             {sender?.guest && <GuestBadge />}
             <span className="min-w-0 truncate">{senderLabel}</span>
+            <StatusEmoji user={sender} className="text-[11px]" />
             {m.bot && <span className="rounded bg-surface-2 px-1 py-px text-[9.5px] font-semibold uppercase tracking-wide text-subtle ring-1 ring-border">Bot</span>}
           </div>
         )}
 
+        {m.threadRootId && !p.inThread && p.onThread && (
+          <button
+            type="button"
+            onClick={() => p.onThread!(m)}
+            className="mb-0.5 inline-flex items-center gap-1 px-1 text-[11px] text-muted hover:text-primary hover:underline"
+          >
+            <CornerDownRight className="h-3 w-3" /> Antwort in einem Thread
+          </button>
+        )}
         <div className="relative min-w-0 max-w-full">
           <div
             tabIndex={0}
@@ -187,11 +216,12 @@ function MessageItemImpl(p: MessageItemProps) {
                 ? 'text-[40px] leading-tight'
                 : cn(
                     'rounded-2xl px-3 py-1.5',
-                    mine ? 'bg-primary text-primary-fg' : 'border border-border bg-surface text-fg shadow-soft',
+                    // Umfragen immer als neutrale Karte (auch eigene)
+                    poll ? 'w-[min(380px,80vw)] border border-border bg-surface py-2.5 text-fg shadow-soft' : mine ? 'bg-primary text-primary-fg' : 'border border-border bg-surface text-fg shadow-soft',
                     p.first && (mine ? 'rounded-tr-md' : 'rounded-tl-md'),
                   ),
               m.deleted && 'italic opacity-70',
-              m.flagged && !m.deleted && !emojiOnly && (mine ? 'ring-2 ring-danger/60' : 'border-danger/50 ring-1 ring-danger/30'),
+              m.flagged && !m.deleted && !emojiOnly && (primaryBubble ? 'ring-2 ring-danger/60' : 'border-danger/50 ring-1 ring-danger/30'),
               p.highlighted && 'ring-2 ring-warning ring-offset-2 ring-offset-bg',
             )}
           >
@@ -227,6 +257,10 @@ function MessageItemImpl(p: MessageItemProps) {
               </div>
             )}
 
+            {voices.map((a) => (
+              <VoiceMessage key={a.id} attachment={a} mine={mine} />
+            ))}
+
             {files.length > 0 && (
               <div className="my-1 flex flex-col gap-1">
                 {files.map((a) => (
@@ -249,9 +283,12 @@ function MessageItemImpl(p: MessageItemProps) {
                 ))}
               </div>
             )}
+            <ChatAttachmentExtras message={m} mine={mine} />
 
             {m.deleted ? (
               <span>Diese Nachricht wurde gelöscht</span>
+            ) : poll ? (
+              <PollCard message={m} me={me} users={users} memberIds={p.memberIds ?? []} />
             ) : (
               m.body && <span className="whitespace-pre-wrap">{renderBody(m.body)}</span>
             )}
@@ -302,6 +339,11 @@ function MessageItemImpl(p: MessageItemProps) {
               {caps.reply && (
                 <button type="button" onClick={() => p.onReply(m)} className="flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-fg" title="Antworten">
                   <Reply className="h-4 w-4" />
+                </button>
+              )}
+              {canThread && (
+                <button type="button" onClick={() => p.onThread!(m)} className="flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-fg" title="Im Thread antworten">
+                  <MessageSquareText className="h-4 w-4" />
                 </button>
               )}
               {p.onFlag && (
@@ -426,6 +468,32 @@ function MessageItemImpl(p: MessageItemProps) {
               );
             })}
           </div>
+        )}
+
+        {!p.inThread && p.onThread && !!m.thread?.count && (
+          <button
+            type="button"
+            onClick={() => p.onThread!(m)}
+            className={cn(
+              'mt-1 flex max-w-full items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-xs transition-colors hover:bg-hover',
+              m.thread.unread ? 'font-semibold text-primary' : 'text-primary/90',
+            )}
+          >
+            <span className="flex -space-x-1.5">
+              {m.thread.participantIds.slice(0, 3).map((id) => (
+                <span key={id} className="rounded-full ring-2 ring-bg">
+                  <UserAvatar user={users.get(id)} size={18} presence={false} />
+                </span>
+              ))}
+            </span>
+            <span className="truncate">
+              {m.thread.count === 1 ? '1 Antwort' : `${m.thread.count} Antworten`}
+              {m.thread.lastAt && <span className="font-normal text-muted"> · zuletzt {formatListDate(m.thread.lastAt)}</span>}
+            </span>
+            {!!m.thread.unread && (
+              <span className="rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-4 text-primary-fg tabular-nums">{m.thread.unread}</span>
+            )}
+          </button>
         )}
 
         {p.readState && (

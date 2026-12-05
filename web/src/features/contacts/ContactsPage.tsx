@@ -27,9 +27,9 @@ import {
   Users,
 } from 'lucide-react';
 import type { AddressBook, Contact } from '@tellr/shared';
-import { Avatar, Badge, Button, ColorDot, EmptyState, IconButton, Input, Select, SidebarSheet, Spinner, copyText, useConfirm, useContextMenu, type MenuItem } from '@/components/ui';
+import { Avatar, Badge, Button, ColorDot, EmptyState, IconButton, Input, Select, SidebarSheet, Spinner, Tabs, copyText, useConfirm, useContextMenu, type MenuItem } from '@/components/ui';
 import { errorMessage } from '@/lib/api';
-import { useAccountMap, useSettings } from '@/lib/queries';
+import { useAccountMap, useFeature, useSettings } from '@/lib/queries';
 import { cn, safeImageSrc, openExternal } from '@/lib/utils';
 import { PhoneLink, telHref } from '@/features/threecx/PhoneLink';
 import { useClickToCall } from '@/features/threecx/api';
@@ -38,6 +38,7 @@ import { openCompose } from '@/features/mail/compose-api';
 import { ADDRESS_TYPES, EMAIL_TYPES, PHONE_TYPES, bookKey, contactKey, deleteContact, typeLabel, useAddressBooks, useContactList, type BookSelection } from './api';
 import { ContactEditor } from './ContactEditor';
 import { downloadVCard } from './vcard';
+import { TimelineView } from '@/features/timeline/TimelineView';
 
 export { contactKey };
 
@@ -450,6 +451,10 @@ export function ContactDetail({
   // Externe Fotos (z. B. URL aus einer vCard) nur laden, wenn Remote-Inhalte erlaubt sind
   const { settings } = useSettings();
   const photo = safeImageSrc(c.photoUrl, !settings.blockRemoteContent);
+  // Reiter „Verlauf“ (Kontakt-Zeitstrahl), bleibt beim Wechsel des Kontakts gewählt
+  const timeline = useFeature('timeline');
+  const [tab, setTab] = useState<'details' | 'timeline'>('details');
+  const showTimeline = timeline && tab === 'timeline';
 
   const remove = async () => {
     if (!(await confirm(`Kontakt „${c.displayName}“ wirklich löschen?`, { danger: true }))) return;
@@ -537,7 +542,28 @@ export function ContactDetail({
           )}
         </div>
 
-        <div className="mt-6 divide-y divide-border border-t border-border">
+        {timeline && (
+          <Tabs
+            className="mt-5"
+            value={tab}
+            onChange={setTab}
+            tabs={[
+              { value: 'details', label: 'Details' },
+              { value: 'timeline', label: 'Verlauf' },
+            ]}
+          />
+        )}
+
+        {showTimeline && (
+          <TimelineView
+            key={contactKey(c)}
+            className="mt-4"
+            compact={compact}
+            seed={{ emails: c.emails.map((e) => e.address), phones: c.phones.map((p) => p.number), name: c.displayName, company: c.company }}
+          />
+        )}
+
+        <div className={cn('divide-y divide-border border-t border-border', timeline ? 'mt-3' : 'mt-6', showTimeline && 'hidden')}>
           {c.emails.map((e, i) => (
             <DetailRow key={`e${i}`} icon={<Mail />} label={typeLabel(EMAIL_TYPES, e.type) || 'E-Mail'}>
               <button type="button" className="truncate text-primary hover:underline" onClick={() => openCompose({ to: [{ name: c.displayName, address: e.address }] })}>

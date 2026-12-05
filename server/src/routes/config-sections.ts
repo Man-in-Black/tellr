@@ -4,7 +4,7 @@
  * System: Dienste, Richtlinien, Module, Gruppen.
  */
 import { z } from 'zod';
-import { WEBHOOK_EVENTS, type ServiceKey, type ServiceSettingsPatch, type UserSettings } from '@tellr/shared';
+import { TENANT_ADMIN_PERMISSION, WEBHOOK_EVENTS, type ServiceKey, type ServiceSettingsPatch, type UserSettings } from '@tellr/shared';
 import { ACCOUNT_SETTINGS_MAX_BYTES } from '../core/accounts.js';
 import { HARD_MAX_ACCOUNTS } from './accounts.js';
 import { parseSection, tryDecrypt, userTableSection, type ConfigSection } from '../core/config-transfer.js';
@@ -12,6 +12,7 @@ import { uuid } from '../core/crypto.js';
 import { getDb, kv } from '../core/db.js';
 import { userGroups } from '../core/groups.js';
 import { roles } from '../core/roles.js';
+import { DEFAULT_TENANT_ID, tenants } from '../core/tenants.js';
 import { moduleSettings } from '../core/module-settings.js';
 import { policies } from '../core/policies.js';
 import { SERVICE_FIELDS, systemSettings } from '../core/system-settings.js';
@@ -365,6 +366,40 @@ const modulesSection: ConfigSection = {
   },
 };
 
+/**
+ * Mandanten (Name, Domains). Läuft beim Gesamt-Import vor den Benutzern (siehe ConfigTransfer.import), damit
+ * Benutzer, Gruppen und Team-Postfächer ihrem Mandanten zugeordnet werden können.
+ */
+export const tenantsSection: ConfigSection = {
+  id: 'tenants',
+  label: 'Mandanten',
+  scope: 'system',
+  order: 35,
+  export() {
+    const list = tenants.list();
+    // Nur der Standardmandant ohne Domains → nichts zu sichern (Einzelmandant wie bisher)
+    if (list.length === 1 && !list[0]!.domains.length && list[0]!.name === 'Standard') return undefined;
+    return { data: list.map((t) => ({ id: t.id, name: t.name, domains: t.domains })) };
+  },
+  import(payload, ctx) {
+    const rows = parseSection(
+      z
+        .array(z.object({ id: z.string().min(1).max(64), name: z.string().trim().min(1).max(100), domains: z.array(z.string().max(253)).max(50).default([]) }))
+        .max(1000),
+      payload.data,
+      'Mandanten',
+    );
+    for (const t of rows) {
+      try {
+        if (tenants.exists(t.id)) tenants.update(t.id, { name: t.name, domains: t.domains });
+        else tenants.create({ id: t.id, name: t.name, domains: t.domains });
+      } catch (err) {
+        ctx.warn(`${t.name}: ${(err as Error).message}`);
+      }
+    }
+  },
+};
+
 const groupsSection: ConfigSection = {
   id: 'groups',
   label: 'Benutzergruppen',
@@ -374,7 +409,7 @@ const groupsSection: ConfigSection = {
     const list = userGroups.list();
     if (!list.length) return undefined;
     return {
-      data: list.map((g) => ({ id: g.id, name: g.name, description: g.description, members: g.memberIds.map(emailOf).filter(Boolean) })),
+      data: list.map((g) => ({ id: g.id, name: g.name, description: g.description, tenantId: g.tenantId, members: g.memberIds.map(emailOf).filter(Boolean) })),
     };
   },
   import(payload, ctx) {
@@ -385,6 +420,7 @@ const groupsSection: ConfigSection = {
             id: z.string().max(100),
             name: z.string().min(1).max(200),
             description: z.string().max(2000).nullable().optional(),
+            tenantId: z.string().max(100).optional(),
             members: z.array(z.string().max(254)).max(10_000),
           }),
         )
@@ -402,15 +438,17 @@ const groupsSection: ConfigSection = {
         match?.memberIds,
       );
       missing += g.members.length - memberIds.length;
-      if (match) userGroups.update(match.id, { name: g.name, description: g.description ?? null, memberIds });
-      else userGroups.create({ name: g.name, description: g.description ?? null, memberIds });
+      // Mandant der Gruppe (unbekannt → Standardmandant); Mitglieder anderer Mandanten fallen dabei heraus
+      const tenantId = g.tenantId && tenants.exists(g.tenantId) ? g.tenantId : (match?.tenantId ?? DEFAULT_TENANT_ID);
+      if (match) userGroups.update(match.id, { name: g.name, description: g.description ?? null, memberIds, tenantId });
+      else userGroups.create({ name: g.name, description: g.description ?? null, memberIds, tenantId });
     }
     if (missing) ctx.warn(`${missing} Mitgliedschaft(en) übersprungen – Benutzer hier nicht vorhanden`);
   },
 };
 
-/** Alle Berechtigungen, die Module anmelden – auch die gerade abgeschalteter Module */
-const allPermissionIds = () => new Set(allModules.flatMap((m) => (m.permissions ?? []).map((p) => `${m.id}.${p.kind}`)));
+/** Alle Berechtigungen, die Kern (Mandanten-Admin) und Module anmelden – auch die gerade abgeschalteter Module */
+const allPermissionIds = () => new Set([TENANT_ADMIN_PERMISSION, ...allModules.flatMap((m) => (m.permissions ?? []).map((p) => `${m.id}.${p.kind}`))]);
 
 const rolesSection: ConfigSection = {
   id: 'roles',
@@ -480,6 +518,7 @@ export const coreConfigSections: ConfigSection[] = [
   servicesSection,
   policiesSection,
   modulesSection,
+  tenantsSection,
   groupsSection,
   rolesSection,
 ];

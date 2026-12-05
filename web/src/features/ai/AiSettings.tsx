@@ -4,9 +4,10 @@ import { CheckCircle2, RefreshCw, XCircle } from 'lucide-react';
 import type { AiStatus } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { useSettings, useUpdateSettings } from '@/lib/queries';
-import { Button, Field, Input, Select, Spinner } from '@/components/ui';
+import { Button, Checkbox, Field, Input, Select, Spinner } from '@/components/ui';
 import { AI_LANGUAGES } from './InstructionDialog';
 import { groupModels, modelLabel } from './models';
+import { SourceIcon, useKnowledgeSources } from './sources';
 
 /** Einstellungsseite "KI-Assistent" */
 export function AiSettings() {
@@ -17,6 +18,8 @@ export function AiSettings() {
     queryFn: () => api<AiStatus>('/ai/status'),
     staleTime: 60_000,
   });
+  const knowledge = useKnowledgeSources();
+  const replySources = settings.ai.replySources ?? [];
 
   const save = (patch: Partial<typeof settings.ai>) =>
     update.mutate({ ai: { ...settings.ai, ...patch } }, { onSuccess: () => toast.success('Gespeichert'), onError: (e) => toast.error(errorMessage(e)) });
@@ -89,6 +92,34 @@ export function AiSettings() {
           <option value="0">Unbegrenzt</option>
         </Select>
       </Field>
+
+      <div className="rounded-lg border border-border bg-surface p-4">
+        <div className="text-sm font-medium">Antwortvorschläge</div>
+        <p className="mb-3 text-xs text-muted">
+          Vorgaben für „Antwort vorschlagen“ – im Dialog lässt sich das je Antwort ändern. Passende Inhalte werden gesucht, gekürzt mitgegeben und unter dem Vorschlag als Quellen angezeigt.
+        </p>
+        <div className="flex flex-col gap-2">
+          <Checkbox
+            checked={settings.ai.replyPastReplies ?? true}
+            onChange={(v) => save({ replyPastReplies: v })}
+            label="Frühere eigene Antworten an denselben Absender bzw. zu ähnlichen Themen einbeziehen (Gesendet-Ordner)"
+          />
+          {/* Interne Quellen (Team-Chat) sind keine Vorgabe – nur im Dialog je Antwort wählbar */}
+          {(knowledge.data ?? []).filter((k) => !k.internal).map((k) => (
+            <Checkbox
+              key={k.id}
+              checked={replySources.includes(k.id)}
+              onChange={(on) => save({ replySources: on ? [...new Set([...replySources, k.id])] : replySources.filter((x) => x !== k.id) })}
+              label={
+                <span className="inline-flex items-center gap-1.5" title={k.description}>
+                  <SourceIcon icon={k.icon} className="h-3.5 w-3.5 text-muted" />
+                  {k.name} durchsuchen
+                </span>
+              }
+            />
+          ))}
+        </div>
+      </div>
 
       <Field label="Standardsprache für Entwürfe und Zusammenfassungen">
         <Input

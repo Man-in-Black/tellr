@@ -10,12 +10,17 @@
  *
  * Beim Gesamt-Import laufen die Benutzerabschnitte vor den Systemabschnitten – die Einträge bringen ihre
  * Stammdaten deshalb selbst mit.
+ *
+ * Mandanten: Stammdaten gehören je zu einem Mandanten. Die Systemsicherung trägt den Mandanten je Datensatz
+ * (tenantId; unbekannte Mandanten → Standardmandant), die persönliche Sicherung legt fehlende Stammdaten im Mandanten
+ * des Zielbenutzers an. Wiedererkannt wird nur innerhalb desselben Mandanten.
  */
 import { z } from 'zod';
 import { getDb } from '../../core/db.js';
 import { uuid } from '../../core/crypto.js';
 import { parseSection, type ConfigImportContext, type ConfigSection } from '../../core/config-transfer.js';
-import { MAX_ENTRIES_PER_USER, MAX_MASTER_ROWS, cleanTagList, masterFull, ttAdmin } from './store.js';
+import { DEFAULT_TENANT_ID, tenants } from '../../core/tenants.js';
+import { MAX_ENTRIES_PER_USER, MAX_MASTER_ROWS, cleanTagList, masterFull, ttAdmin, ttTenant } from './store.js';
 
 const MAX_MASTER = 20_000;
 const MAX_ENTRIES = 200_000;
@@ -27,6 +32,8 @@ const flag = z.boolean().optional().catch(undefined);
 const ext = {
   extSource: optStr(2000),
   extId: z.number().int().nullable().optional().catch(null),
+  /** Mandant (nur Systemsicherung) */
+  tenantId: optStr(100),
 };
 
 const customerSchema = z.object({
@@ -121,6 +128,7 @@ interface MasterFile {
 
 interface CustomerRow {
   id: string;
+  tenant_id: string;
   name: string;
   number: string | null;
   comment: string | null;
@@ -133,6 +141,7 @@ interface CustomerRow {
 }
 interface ProjectRow {
   id: string;
+  tenant_id: string;
   customer_id: string;
   name: string;
   number: string | null;
@@ -147,6 +156,7 @@ interface ProjectRow {
 }
 interface ActivityRow {
   id: string;
+  tenant_id: string;
   project_id: string | null;
   name: string;
   comment: string | null;
@@ -187,6 +197,7 @@ const customerOut = (r: CustomerRow): Customer => ({
   visible: !!r.visible,
   extSource: r.ext_source,
   extId: r.ext_id,
+  tenantId: r.tenant_id,
 });
 const projectOut = (r: ProjectRow): Project => ({
   id: r.id,
@@ -201,6 +212,7 @@ const projectOut = (r: ProjectRow): Project => ({
   visible: !!r.visible,
   extSource: r.ext_source,
   extId: r.ext_id,
+  tenantId: r.tenant_id,
 });
 const activityOut = (r: ActivityRow): Activity => ({
   id: r.id,
@@ -213,6 +225,7 @@ const activityOut = (r: ActivityRow): Activity => ({
   visible: !!r.visible,
   extSource: r.ext_source,
   extId: r.ext_id,
+  tenantId: r.tenant_id,
 });
 
 const jsonArray = (s: string): unknown[] => {
@@ -256,7 +269,11 @@ interface IdMaps {
  * sonst bleiben sie unverändert. create: fehlende anlegen.
  * Liefert alte → hiesige IDs (fehlt eine ID, ließ sich der Datensatz nicht zuordnen).
  */
-function importMaster(file: MasterFile, ctx: ConfigImportContext, opts: { overwrite: boolean; create: boolean }): IdMaps & { missing: number } {
+function importMaster(
+  file: MasterFile,
+  ctx: ConfigImportContext,
+  opts: { overwrite: boolean; create: boolean; /** fester Mandant (persönliche Sicherung); sonst tenantId je Datensatz */ tenant?: string },
+): IdMaps & { missing: number } {
   const db = getDb();
   const maps: IdMaps = { customers: new Map(), projects: new Map(), activities: new Map() };
   const customers = rows(customerSchema, file.customers, MAX_MASTER, 'Kunden', ctx);
@@ -267,35 +284,50 @@ function importMaster(file: MasterFile, ctx: ConfigImportContext, opts: { overwr
   let full = 0;
   const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
 
-  /** Vorhandenen Datensatz suchen: ID → Kimai-Herkunft → Name (+ übergeordneter Datensatz) */
-  const find = (table: string, r: { id: string; name: string; extSource?: string | null; extId?: number | null }, parent?: [string, string | null]) => {
-    const byId = db.prepare(`SELECT id FROM ${table} WHERE id = ?`).get(r.id) as { id: string } | undefined;
+  /** Mandant eines Datensatzes aus der Datei (fester Mandant oder tenantId, unbekannte → Standardmandant) */
+  const tenantFor = (r: { tenantId?: string | null }) => opts.tenant ?? (r.tenantId && tenants.exists(r.tenantId) ? r.tenantId : DEFAULT_TENANT_ID);
+  /** Mandant eines schon zugeordneten Datensatzes hier */
+  const tenantOfRow = (table: string, id: string) => (db.prepare(`SELECT tenant_id FROM ${table} WHERE id = ?`).get(id) as { tenant_id: string } | undefined)?.tenant_id;
+  /** Neue ID: die aus der Datei, falls sie hier noch frei ist (sonst gehört sie z. B. einem Datensatz eines anderen Mandanten) */
+  const freeId = (table: string, id: string) => (db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`).get(id) ? uuid() : id);
+
+  /** Vorhandenen Datensatz im Mandanten suchen: ID → Kimai-Herkunft → Name (+ übergeordneter Datensatz) */
+  const find = (
+    table: string,
+    tenant: string,
+    r: { id: string; name: string; extSource?: string | null; extId?: number | null },
+    parent?: [string, string | null],
+  ) => {
+    const byId = db.prepare(`SELECT id FROM ${table} WHERE id = ? AND tenant_id = ?`).get(r.id, tenant) as { id: string } | undefined;
     if (byId) return byId.id;
     if (r.extSource && r.extId != null) {
-      const byExt = db.prepare(`SELECT id FROM ${table} WHERE ext_source = ? AND ext_id = ?`).get(r.extSource, r.extId) as { id: string } | undefined;
+      const byExt = db.prepare(`SELECT id FROM ${table} WHERE tenant_id = ? AND ext_source = ? AND ext_id = ?`).get(tenant, r.extSource, r.extId) as { id: string } | undefined;
       if (byExt) return byExt.id;
     }
     const byName = parent
-      ? (db.prepare(`SELECT id FROM ${table} WHERE name = ? COLLATE NOCASE AND ${parent[0]} IS ? ORDER BY created_at LIMIT 1`).get(r.name, parent[1]) as
+      ? (db
+          .prepare(`SELECT id FROM ${table} WHERE tenant_id = ? AND name = ? COLLATE NOCASE AND ${parent[0]} IS ? ORDER BY created_at LIMIT 1`)
+          .get(tenant, r.name, parent[1]) as { id: string } | undefined)
+      : (db.prepare(`SELECT id FROM ${table} WHERE tenant_id = ? AND name = ? COLLATE NOCASE ORDER BY created_at LIMIT 1`).get(tenant, r.name) as
           | { id: string }
-          | undefined)
-      : (db.prepare(`SELECT id FROM ${table} WHERE name = ? COLLATE NOCASE ORDER BY created_at LIMIT 1`).get(r.name) as { id: string } | undefined);
+          | undefined);
     return byName?.id;
   };
-  /** Kimai-Herkunft nur übernehmen, wenn sie hier noch frei ist (eindeutiger Index) */
-  const extFor = (table: string, r: { extSource?: string | null; extId?: number | null }, selfId: string): [string | null, number | null] => {
+  /** Kimai-Herkunft nur übernehmen, wenn sie im Mandanten noch frei ist (eindeutiger Index) */
+  const extFor = (table: string, tenant: string, r: { extSource?: string | null; extId?: number | null }, selfId: string): [string | null, number | null] => {
     if (!r.extSource || r.extId == null) return [null, null];
-    const other = db.prepare(`SELECT id FROM ${table} WHERE ext_source = ? AND ext_id = ? AND id != ?`).get(r.extSource, r.extId, selfId);
+    const other = db.prepare(`SELECT id FROM ${table} WHERE tenant_id = ? AND ext_source = ? AND ext_id = ? AND id != ?`).get(tenant, r.extSource, r.extId, selfId);
     return other ? [null, null] : [r.extSource, r.extId];
   };
   const b = (v: boolean | undefined, def = true) => ((v ?? def) ? 1 : 0);
   const currencyOf = (c: Customer) => (c.currency ?? ttAdmin.get().defaultCurrency).toUpperCase();
 
   for (const c of customers) {
-    const id = find('tt_customers', c);
-    const target = id ?? (opts.create ? c.id : null);
+    const tenant = tenantFor(c);
+    const id = find('tt_customers', tenant, c);
+    const target = id ?? (opts.create ? freeId('tt_customers', c.id) : null);
     if (!target) continue;
-    const [es, ei] = extFor('tt_customers', c, target);
+    const [es, ei] = extFor('tt_customers', tenant, c, target);
     const vals = [c.name.trim(), c.number ?? null, c.comment ?? null, c.color ?? null, currencyOf(c), c.hourlyRate ?? null, b(c.visible), es, ei];
     if (id && opts.overwrite) {
       db.prepare(
@@ -309,8 +341,8 @@ function importMaster(file: MasterFile, ctx: ConfigImportContext, opts: { overwr
         continue;
       }
       db.prepare(
-        'INSERT INTO tt_customers (name, number, comment, color, currency, hourly_rate, visible, ext_source, ext_id, id) VALUES (?,?,?,?,?,?,?,?,?,?)',
-      ).run(...vals, target);
+        'INSERT INTO tt_customers (name, number, comment, color, currency, hourly_rate, visible, ext_source, ext_id, id, tenant_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+      ).run(...vals, target, tenant);
     }
     maps.customers.set(c.id, target);
   }
@@ -321,13 +353,15 @@ function importMaster(file: MasterFile, ctx: ConfigImportContext, opts: { overwr
       missing++;
       continue;
     }
-    const id = find('tt_projects', p, ['customer_id', customerId]);
-    const target = id ?? (opts.create ? p.id : null);
+    // Projekt gehört zum Mandanten seines Kunden
+    const tenant = tenantOfRow('tt_customers', customerId) ?? tenantFor(p);
+    const id = find('tt_projects', tenant, p, ['customer_id', customerId]);
+    const target = id ?? (opts.create ? freeId('tt_projects', p.id) : null);
     if (!target) {
       missing++;
       continue;
     }
-    const [es, ei] = extFor('tt_projects', p, target);
+    const [es, ei] = extFor('tt_projects', tenant, p, target);
     const vals = [customerId, p.name.trim(), p.number ?? null, p.orderNumber ?? null, p.comment ?? null, p.color ?? null, p.hourlyRate ?? null, b(p.billable), b(p.visible), es, ei];
     if (id && opts.overwrite) {
       db.prepare(
@@ -342,9 +376,9 @@ function importMaster(file: MasterFile, ctx: ConfigImportContext, opts: { overwr
         continue;
       }
       db.prepare(
-        `INSERT INTO tt_projects (customer_id, name, number, order_number, comment, color, hourly_rate, billable, visible, ext_source, ext_id, id)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-      ).run(...vals, target);
+        `INSERT INTO tt_projects (customer_id, name, number, order_number, comment, color, hourly_rate, billable, visible, ext_source, ext_id, id, tenant_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      ).run(...vals, target, tenant);
     }
     maps.projects.set(p.id, target);
   }
@@ -355,13 +389,15 @@ function importMaster(file: MasterFile, ctx: ConfigImportContext, opts: { overwr
       missing++;
       continue;
     }
-    const id = find('tt_activities', a, ['project_id', projectId ?? null]);
-    const target = id ?? (opts.create ? a.id : null);
+    // Tätigkeit eines Projekts gehört zu dessen Mandanten, sonst Mandant aus der Datei bzw. fester Mandant
+    const tenant = (projectId ? tenantOfRow('tt_projects', projectId) : undefined) ?? tenantFor(a);
+    const id = find('tt_activities', tenant, a, ['project_id', projectId ?? null]);
+    const target = id ?? (opts.create ? freeId('tt_activities', a.id) : null);
     if (!target) {
       missing++;
       continue;
     }
-    const [es, ei] = extFor('tt_activities', a, target);
+    const [es, ei] = extFor('tt_activities', tenant, a, target);
     const vals = [projectId ?? null, a.name.trim(), a.comment ?? null, a.color ?? null, a.hourlyRate ?? null, b(a.billable), b(a.visible), es, ei];
     if (id && opts.overwrite) {
       db.prepare(
@@ -376,8 +412,8 @@ function importMaster(file: MasterFile, ctx: ConfigImportContext, opts: { overwr
         continue;
       }
       db.prepare(
-        'INSERT INTO tt_activities (project_id, name, comment, color, hourly_rate, billable, visible, ext_source, ext_id, id) VALUES (?,?,?,?,?,?,?,?,?,?)',
-      ).run(...vals, target);
+        'INSERT INTO tt_activities (project_id, name, comment, color, hourly_rate, billable, visible, ext_source, ext_id, id, tenant_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+      ).run(...vals, target, tenant);
     }
     maps.activities.set(a.id, target);
   }
@@ -548,14 +584,17 @@ export const transferSections: ConfigSection[] = [
       let createdMaster = false;
       getDb().transaction(() => {
         const before = (getDb().prepare('SELECT (SELECT COUNT(*) FROM tt_customers) + (SELECT COUNT(*) FROM tt_projects) + (SELECT COUNT(*) FROM tt_activities) AS n').get() as { n: number }).n;
-        const maps = importMaster(file, ctx, { overwrite: false, create });
+        const maps = importMaster(file, ctx, { overwrite: false, create, tenant: ttTenant(ctx.userId) });
         const after = (getDb().prepare('SELECT (SELECT COUNT(*) FROM tt_customers) + (SELECT COUNT(*) FROM tt_projects) + (SELECT COUNT(*) FROM tt_activities) AS n').get() as { n: number }).n;
         createdMaster = after > before;
         if (!create && maps.missing) ctx.warn('Fehlende Kunden, Projekte bzw. Tätigkeiten darf hier nur die Administration anlegen');
         importEntries(list, maps, ctx);
       })();
       ctx.app.bus.publish(ctx.userId, { type: 'timetrack.changed', scope: 'entries' });
-      if (createdMaster) for (const id of ctx.app.bus.onlineUserIds()) ctx.app.bus.publish(id, { type: 'timetrack.changed', scope: 'masterdata' });
+      if (createdMaster) {
+        const tenant = ttTenant(ctx.userId);
+        for (const id of ctx.app.bus.onlineUserIds()) if (ttTenant(id) === tenant) ctx.app.bus.publish(id, { type: 'timetrack.changed', scope: 'masterdata' });
+      }
     },
   },
 ];

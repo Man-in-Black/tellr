@@ -1,4 +1,4 @@
-import type { AccountTypeInfo, ModuleInfo, PermissionInfo } from '@tellr/shared';
+import { TENANT_ADMIN_PERMISSION, type AccountTypeInfo, type ModuleInfo, type PermissionInfo } from '@tellr/shared';
 import type { AccountTypeDefinition, ServerModule } from './module.js';
 
 /** Hält alle geladenen Module und deren Kontotypen. */
@@ -38,9 +38,20 @@ export class Registry {
     return this.modules.map((m) => ({ id: m.id, name: m.name, description: m.description, features: m.features }));
   }
 
-  /** Über Rollen vergebbare Berechtigungen aller aktiven Module */
+  /** Über Rollen vergebbare Berechtigungen: Kern (Mandanten-Admin) und aller aktiven Module */
   permissions(): PermissionInfo[] {
-    return this.modules.flatMap((m) =>
+    const core: PermissionInfo[] = [
+      {
+        id: TENANT_ADMIN_PERMISSION,
+        module: 'users',
+        moduleName: 'Benutzer',
+        kind: 'manage',
+        label: 'Mandanten-Admin',
+        description:
+          'Benutzer des eigenen Mandanten verwalten: anlegen, sperren, Passwort und 2FA zurücksetzen, Rollen vergeben (nur Rollen mit eigenen Berechtigungen), Audit-Log des Mandanten',
+      },
+    ];
+    return core.concat(this.modules.flatMap((m) =>
       (m.permissions ?? []).map((p) => ({
         id: `${m.id}.${p.kind}`,
         module: m.id,
@@ -48,8 +59,9 @@ export class Registry {
         kind: p.kind,
         label: p.label ?? (p.kind === 'config' ? 'Anbindung einrichten' : 'Verwalten'),
         description: p.description,
+        instanceWide: p.instanceWide ?? p.kind === 'config',
       })),
-    );
+    ));
   }
 
   features(): Record<string, boolean> {

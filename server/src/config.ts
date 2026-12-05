@@ -94,6 +94,18 @@ export interface ServiceConfig {
     /** Beim Abmelden auch die Sitzung beim Anbieter beenden (end_session_endpoint) */
     logoutAtProvider: boolean;
   };
+  /** Spracherkennung über eine OpenAI-kompatible Schnittstelle (/v1/audio/transcriptions, z. B. Speaches/faster-whisper) */
+  transcription: {
+    enabled: boolean;
+    /** Basisadresse, z. B. http://speaches:8000 (mit oder ohne /v1) */
+    url: string;
+    model: string;
+    apiKey: string;
+    /** ISO-639-1-Code (z. B. de); auto = automatisch erkennen */
+    language: string;
+    /** Höchstgröße einer Audiodatei in MB */
+    maxMb: number;
+  };
 }
 
 export type ServiceOverrides = { [K in keyof ServiceConfig]?: Partial<ServiceConfig[K]> };
@@ -142,6 +154,14 @@ const envDefaults: ServiceConfig = {
     allowedGroup: env('OIDC_ALLOWED_GROUP'),
     adminGroup: env('OIDC_ADMIN_GROUP'),
     logoutAtProvider: env('OIDC_LOGOUT_AT_PROVIDER', 'false') === 'true',
+  },
+  transcription: {
+    enabled: env('TRANSCRIBE_ENABLED', env('TRANSCRIBE_URL') ? 'true' : 'false') === 'true',
+    url: env('TRANSCRIBE_URL').replace(/(?<!\/)\/+$/, ''),
+    model: env('TRANSCRIBE_MODEL', 'Systran/faster-whisper-small'),
+    apiKey: env('TRANSCRIBE_API_KEY'),
+    language: env('TRANSCRIBE_LANGUAGE', 'de'),
+    maxMb: Number(env('TRANSCRIBE_MAX_MB', '100')),
   },
 };
 
@@ -243,6 +263,10 @@ export const config = {
   /** Anmeldung per SSO (OIDC) – .env-Vorgabe, im Admin-Bereich überschreibbar */
   get sso(): ServiceConfig['sso'] {
     return merged('sso');
+  },
+  /** Spracherkennung (Transkription) – .env-Vorgabe, im Admin-Bereich überschreibbar */
+  get transcription(): ServiceConfig['transcription'] {
+    return merged('transcription');
   },
   /** Ursprüngliche Werte aus der Umgebung (.env), ohne Admin-Überschreibungen */
   envDefaults,

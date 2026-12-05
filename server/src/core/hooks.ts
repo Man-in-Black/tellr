@@ -1,4 +1,4 @@
-import type { AddressSuggestion, Contact, MessageDetail, MessageSummary, OutgoingMessage } from '@tellr/shared';
+import type { AddressSuggestion, Contact, MessageDetail, MessageSummary, OutgoingMessage, TimelineItem, TimelineItemType, TimelineMode } from '@tellr/shared';
 import type { BinaryContent, MailProvider, TasksProvider } from './providers.js';
 
 export interface MessageViewContext {
@@ -23,20 +23,35 @@ export interface RawSendTransformer {
 
 export type AfterSendHook = (ctx: { userId: string; accountId: string; message: OutgoingMessage }) => void | Promise<void>;
 
+/**
+ * Steuert die Benachrichtigung über neue Mails (z. B. Mailregeln): suppress = für diese Nachricht nicht
+ * benachrichtigen, force = auch dann benachrichtigen, wenn das Konto keine Benachrichtigungen zeigt.
+ * Optional – Aufrufer ohne Benachrichtigung lassen es weg.
+ */
+export interface NewMailNotifyControl {
+  suppress(messageId: string): void;
+  force(messageId: string): void;
+}
+
 export type NewMailHook = (ctx: {
   userId: string;
   accountId: string;
   folderId: string;
   messages: MessageSummary[];
+  notify?: NewMailNotifyControl;
 }) => void | Promise<void>;
 
 /**
  * Ergänzt Nachrichten einer Liste (Ordner, gemeinsamer Posteingang, Suche) vor der
  * Auslieferung, z. B. um die KI-Triage. accountId/folderId sind Vorgaben für
- * Einträge, bei denen der Provider sie nicht setzt.
+ * Einträge, bei denen der Provider sie nicht setzt. kind: Art der Liste (Ordner,
+ * gemeinsamer Posteingang, Suche, Unterhaltung) – z. B. blendet die Wiedervorlage
+ * nur in Ordnerlisten und im gemeinsamen Posteingang aus.
  */
+export type MessageListKind = 'folder' | 'unified' | 'search' | 'thread';
+
 export type MessageListHook = (
-  ctx: { userId: string; accountId?: string; folderId?: string },
+  ctx: { userId: string; accountId?: string; folderId?: string; kind?: MessageListKind },
   items: MessageSummary[],
 ) => MessageSummary[] | Promise<MessageSummary[]>;
 
@@ -99,27 +114,163 @@ export interface TaskSource {
   provider(userId: string): TasksProvider;
 }
 
-/** Treffer einer Wissensquelle (z. B. Wiki-Seite) für den KI-Chat */
+/** Treffer einer Wissensquelle (z. B. Wiki-Seite, Notiz, Termin) für den KI-Chat */
 export interface KnowledgeHit {
   title: string;
+  /** Link: intern als Pfad der Oberfläche (beginnt mit „/“, z. B. „/notes?id=…“) oder extern (http/https) */
   url: string;
-  /** Fundort, z. B. „Buch › Kapitel“ */
+  /** Fundort bzw. Zusatzangaben, z. B. „Buch › Kapitel“ oder „Mo, 08.12. 10:00 · Raum 2“ */
   location?: string;
   /** Inhalt (reiner Text, bereits gekürzt) */
   text: string;
+  /** Datum des Treffers (ISO) – Termin, Nachricht, Aufgabe … */
+  date?: string;
+}
+
+/** Zeitraum (ISO-Zeitpunkte, Ende exklusiv) */
+export interface KnowledgeRange {
+  start: string;
+  end: string;
+}
+
+export interface KnowledgeSearchOptions {
+  /** Höchstzahl Treffer (Quellen mit Zeitraum dürfen bei einer reinen Zeitraum-Abfrage mehr liefern) */
+  limit: number;
+  signal?: AbortSignal;
+  /** Vom Modell erkannter Zeitraum der Frage („nächste Woche“) – vor allem für Kalender und Aufgaben */
+  range?: KnowledgeRange;
+  /** Zeitzone des Benutzers (IANA) für Datumsangaben */
+  timeZone: string;
 }
 
 /**
- * Zusätzliche Wissensquelle für den KI-Chat (z. B. BookStack). Wird durchsucht, wenn der Benutzer
- * im Chat „Wiki durchsuchen“ eingeschaltet hat.
+ * Wissensquelle für „Frag Tellr“ im KI-Chat und für Antwortvorschläge (z. B. BookStack, Notizen, Team-Chat,
+ * Aufgaben, Kalender). Jedes Modul registriert seine Quelle selbst in `init()`; die Oberfläche baut daraus die
+ * Schalter. `search` darf nur Daten liefern, die der Benutzer selbst sehen darf.
  */
 export interface KnowledgeSource {
+  /** Eindeutige ID (Schalter, gespeicherte Auswahl) */
   id: string;
-  /** Anzeigename, z. B. „BookStack“ */
+  /** Anzeigename, z. B. „Wiki“ oder „Notizen“ */
   name: string;
+  /** Symbol für den Schalter (Kebab-Case wie in lucide, z. B. 'book-open', 'sticky-note', 'calendar') */
+  icon?: string;
+  /** Was steht in der Quelle? (für das Sprachmodell und als Tooltip), z. B. „internes Wiki: Dokumentation, Anleitungen“ */
+  description?: string;
+  /** Reihenfolge der Schalter (klein = weiter vorn) */
+  order?: number;
+  /** Quelle arbeitet mit Zeiträumen (Kalender, Aufgaben) – wird auch ohne Stichwörter befragt */
+  timeBased?: boolean;
+  /**
+   * Interne Inhalte (z. B. Team-Chat): für Antwortvorschläge an Externe nie als Vorgabe, nur ausdrücklich je Antwort
+   * wählbar; im Prompt als intern gekennzeichnet (nicht wörtlich übernehmen)
+   */
+  internal?: boolean;
   /** Für diesen Benutzer eingerichtet? */
   available(userId: string): boolean;
-  search(userId: string, query: string, opts: { limit: number; signal?: AbortSignal }): Promise<KnowledgeHit[]>;
+  /** query = Stichwörter (kann bei Quellen mit timeBased leer sein) */
+  search(userId: string, query: string, opts: KnowledgeSearchOptions): Promise<KnowledgeHit[]>;
+}
+
+/** Ein Abschnitt des KI-Wochenrückblicks (z. B. „Erledigte Aufgaben“) */
+export interface ReviewSection {
+  /** Einträge (werden nummeriert und sind in der Antwort klickbar) */
+  hits: KnowledgeHit[];
+  /** Kennzahlen als Text, z. B. „Gesamt 32,5 h, davon 28 h abrechenbar“ */
+  summary?: string;
+  /** Anzahl insgesamt, falls mehr Einträge existieren als geliefert */
+  total?: number;
+}
+
+/**
+ * Beitrag zum KI-Wochenrückblick („Was war diese Woche?“). Module registrieren ihn in `init()`,
+ * z. B. die Zeiterfassung ihre Zeiteinträge. Nur eigene Daten des Benutzers liefern.
+ */
+export interface ReviewSource {
+  id: string;
+  /** Überschrift des Abschnitts, z. B. „Zeiteinträge“ */
+  name: string;
+  icon?: string;
+  order?: number;
+  available(userId: string): boolean;
+  collect(userId: string, range: KnowledgeRange, opts: { signal?: AbortSignal; timeZone: string; limit: number }): Promise<ReviewSection | null>;
+}
+
+/**
+ * Anfrage an eine Zeitstrahl-Quelle: Person (Adressen, Nummern) oder Firma (Domain). Die Angaben sind
+ * bereits normalisiert und aus den Kontakten des Benutzers ergänzt (Adressen klein geschrieben).
+ */
+export interface TimelineQuery {
+  mode: TimelineMode;
+  /** Adressen der Person bzw. – bei einer Firma – bekannte Adressen von Kontakten der Firma */
+  emails: string[];
+  /** Rufnummern (wie eingegeben; Vergleich über `phoneKey` aus core/timeline.ts) */
+  phones: string[];
+  /** Nur bei einer Firma: Domain (kein Freemailer, nicht die eigene) */
+  domain: string | null;
+  name: string | null;
+  company: string | null;
+  /** Zeitraum (ISO) */
+  from: string;
+  to: string;
+  /** Höchstzahl Einträge dieser Quelle */
+  limit: number;
+  /** Wird beim Zeitlimit ausgelöst – Quellen sollen dann abbrechen */
+  signal: AbortSignal;
+}
+
+/**
+ * Quelle für den Kontakt-Zeitstrahl (Mails, Termine, Anrufe, Aufgaben …). Jedes Modul registriert
+ * seine Quelle in `init()`. Die Route fragt alle Quellen parallel mit Zeitlimit ab; Fehler einer
+ * Quelle werden gemeldet, brechen den Zeitstrahl aber nicht ab. Quellen liefern nur Daten des
+ * angefragten Benutzers.
+ */
+export interface TimelineSource {
+  id: string;
+  /** Anzeigename, z. B. „E-Mails“ */
+  label: string;
+  /** Art der Einträge (Symbol, Filter) */
+  type: TimelineItemType;
+  /** Für diesen Benutzer eingerichtet? Sonst wird die Quelle übersprungen. */
+  available?(userId: string): boolean;
+  /** `source` setzt die Route */
+  fetch(userId: string, query: TimelineQuery): Promise<Omit<TimelineItem, 'source'>[]>;
+}
+
+/** Vorschlag für einen Zeiteintrag (Tagesabschluss der Zeiterfassung) */
+export interface TimeSuggestionItem {
+  /** Eindeutig innerhalb der Quelle */
+  id: string;
+  /** Anzeige, z. B. Terminbetreff oder „Anruf mit …“ */
+  title: string;
+  /** Vorschlag für die Beschreibung des Zeiteintrags */
+  description: string;
+  /** ISO-Zeitstempel */
+  begin: string;
+  end: string;
+  /** Zusatz zur Anzeige, z. B. Rufnummer oder Empfänger */
+  hint?: string;
+  /**
+   * Verknüpfung, die der übernommene Eintrag bekommt (erkennt „schon gebucht“). seriesId: Schlüssel für
+   * „gleicher Termin früher“ (z. B. Serie) – das Projekt wird dann vom letzten so verknüpften Eintrag vorgeschlagen.
+   */
+  link?: { type: string; id: string; label: string; url?: string | null; seriesId?: string };
+}
+
+/**
+ * Quelle für Vorschläge im Tagesabschluss der Zeiterfassung (Termine, Anrufe, gesendete Mails …).
+ * Module tragen sich in `init()` ein; Fehler einer Quelle blenden nur deren Vorschläge aus.
+ */
+export interface TimeSuggestionSource {
+  id: string;
+  /** Anzeigename der Quelle, z. B. „Anrufe“ */
+  label: string;
+  /** Nur auf Wunsch abfragen (Schalter im Tagesabschluss), z. B. gesendete Mails */
+  optional?: boolean;
+  /** Für diesen Benutzer eingerichtet? */
+  available(userId: string): boolean;
+  /** Vorschläge mit Beginn in [from, to) */
+  suggest(userId: string, range: { from: string; to: string }): Promise<TimeSuggestionItem[]>;
 }
 
 /** Zentrale Hook-Sammlung – Module registrieren sich in `init()`. */
@@ -133,6 +284,10 @@ export class Hooks {
   readonly contactSources: ContactSource[] = [];
   readonly taskSources: TaskSource[] = [];
   readonly knowledgeSources: KnowledgeSource[] = [];
+  readonly timelineSources: TimelineSource[] = [];
+  /** Vorschläge für den Tagesabschluss der Zeiterfassung */
+  readonly timeSuggestionSources: TimeSuggestionSource[] = [];
+  readonly reviewSources: ReviewSource[] = [];
   /** Wird vom Suchmodul gesetzt, wenn ein Index verfügbar ist */
   searchIndex: SearchIndexHook | null = null;
 

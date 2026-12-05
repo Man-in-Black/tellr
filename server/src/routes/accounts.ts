@@ -213,6 +213,18 @@ export async function accountRoutes(app: FastifyInstance, ctx: ModuleContext) {
 
   app.patch<{ Params: { id: string } }>('/api/accounts/:id', async (req) => {
     const body = parse(patchSchema, req.body);
+    if (body.settings && 'sharedMailboxes' in body.settings) {
+      // Freigegebene Postfächer gibt es nur bei Microsoft-Konten (Graph prüft den Zugriff) – bei anderen Kontotypen
+      // wäre die Liste eine bloße Behauptung (z. B. „Postfach eingebunden“ im Team-Posteingang) → verwerfen
+      const acc = accounts.get(req.user.id, req.params.id);
+      const raw = body.settings.sharedMailboxes;
+      if (acc.type !== 'microsoft') delete body.settings.sharedMailboxes;
+      else {
+        body.settings.sharedMailboxes = Array.isArray(raw)
+          ? [...new Set(raw.filter((x): x is string => typeof x === 'string').map((x) => x.trim().toLowerCase()).filter((x) => x.length <= 320 && /^[^\s@]+@[^\s@]+$/.test(x)))].slice(0, 50)
+          : [];
+      }
+    }
     return accounts.toInfo(accounts.update(req.user.id, req.params.id, body as never));
   });
 

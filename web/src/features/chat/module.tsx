@@ -10,6 +10,8 @@ import { lastChatView } from './last-view';
 
 const ChatPage = lazy(() => import('./ChatPage'));
 const ChatPanel = lazy(() => import('./ChatPanel'));
+/** Kachel auf der Startseite „Mein Tag“ */
+const ChatHomeWidget = lazy(() => import('./HomeWidget').then((m) => ({ default: m.ChatHomeWidget })));
 
 /** Team-Chat zwischen Tellr-Benutzern (Server-Modul "chat"). */
 const mod: WebModule = {
@@ -46,6 +48,7 @@ const mod: WebModule = {
   ],
   settings: [{ id: 'chat', label: 'Chat', icon: MessagesSquare, order: 27, component: ChatSettingsSection }],
   services: [ChatService],
+  homeWidgets: [{ id: 'chat', title: 'Chats', order: 40, component: ChatHomeWidget }],
 };
 
 export default mod;

@@ -40,6 +40,8 @@ export interface VideoGrant {
   roomList?: boolean;
   /** Räume anlegen und löschen (DeleteRoom) */
   roomCreate?: boolean;
+  /** Aufzeichnungen (Egress) starten, abfragen und beenden */
+  roomRecord?: boolean;
   canPublish?: boolean;
   canSubscribe?: boolean;
   canPublishData?: boolean;
@@ -147,15 +149,25 @@ export function proxyTokenIdentity(creds: Pick<Credentials, 'apiKey' | 'apiSecre
 /** Aufruf der LiveKit-Server-API (Twirp, JSON) */
 async function roomService<T>(creds: Credentials, method: string, body: Record<string, unknown>, room?: string): Promise<T> {
   const token = createToken(creds, { ttlSec: 60, video: { roomAdmin: true, roomList: true, roomCreate: true, ...(room ? { room } : {}) } });
+  return twirp<T>(creds, 'livekit.RoomService', method, body, token);
+}
+
+/** Aufruf der Egress-API (Aufzeichnungen) – Token mit video.roomRecord, wie bei den LiveKit-SDKs */
+async function egressService<T>(creds: Credentials, method: string, body: Record<string, unknown>, timeoutMs?: number): Promise<T> {
+  const token = createToken(creds, { ttlSec: 60, video: { roomRecord: true } });
+  return twirp<T>(creds, 'livekit.Egress', method, body, token, timeoutMs);
+}
+
+async function twirp<T>(creds: Credentials, service: string, method: string, body: Record<string, unknown>, token: string, timeoutMs = 8_000): Promise<T> {
   let res: Response;
   try {
-    res = await (creds.restricted ? safeFetch : fetch)(`${creds.url}/twirp/livekit.RoomService/${method}`, {
+    res = await (creds.restricted ? safeFetch : fetch)(`${creds.url}/twirp/${service}/${method}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       // Weiterleitungen nicht folgen (sonst Anfragen an beliebige Ziele über einen fremden Server)
       redirect: 'manual',
-      signal: AbortSignal.timeout(8_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
     throw new AppError(502, 'livekit_unreachable', `LiveKit nicht erreichbar (${creds.url}): ${err instanceof Error ? err.message : String(err)}`);
@@ -234,7 +246,118 @@ export const livekit = {
     const r = await roomService<{ rooms?: unknown[] }>(creds, 'ListRooms', {});
     return r.rooms?.length ?? 0;
   },
+
+  /** Raum-Metadaten setzen (erreichen alle Teilnehmenden, auch Gäste – z. B. „Aufnahme läuft“) */
+  async updateRoomMetadata(room: string, metadata: string): Promise<void> {
+    await roomService(meetConfig.credentials(), 'UpdateRoomMetadata', { room, metadata }, room);
+  },
+
+  /* ─────────── Aufzeichnung (LiveKit Egress) ─────────── */
+
+  /**
+   * Aufnahme des ganzen Raums starten (RoomComposite: alle Kacheln bzw. nur der gemischte Ton) in eine Datei.
+   * filepath gilt im Egress-Container (gemeinsames Volume mit Tellr). Braucht einen laufenden Egress-Dienst, der
+   * über Redis mit LiveKit verbunden ist – sonst antwortet LiveKit mit einem Fehler („no response from egress“).
+   */
+  async startRoomCompositeEgress(room: string, opts: { audioOnly: boolean; filepath: string; layout?: string }): Promise<EgressInfo> {
+    const info = await egressService<RawEgressInfo>(meetConfig.credentials(), 'StartRoomCompositeEgress', {
+      room_name: room,
+      layout: opts.layout ?? 'speaker',
+      audio_only: opts.audioOnly,
+      // Ohne Manifest (JSON neben der Datei) – Tellr liest den Endstand über die API
+      file_outputs: [{ file_type: opts.audioOnly ? 'OGG' : 'MP4', filepath: opts.filepath, disable_manifest: true }],
+      // LiveKit antwortet erst, wenn ein Egress-Dienst den Auftrag angenommen hat (Chrome-Start)
+    }, 30_000);
+    return parseEgressInfo(info);
+  },
+
+  async stopEgress(egressId: string): Promise<EgressInfo | null> {
+    try {
+      return parseEgressInfo(await egressService<RawEgressInfo>(meetConfig.credentials(), 'StopEgress', { egress_id: egressId }, 20_000));
+    } catch (err) {
+      // Schon beendet bzw. unbekannt: kein Fehler (der Abgleich holt den Endstand über ListEgress)
+      if (err instanceof AppError && (err.code === 'livekit_not_found' || /not.*(found|active)|already|cannot be stopped|failed precondition/i.test(err.message))) return null;
+      throw err;
+    }
+  },
+
+  /** Stand einer Aufnahme (null = unbekannt) */
+  async getEgress(egressId: string): Promise<EgressInfo | null> {
+    const r = await egressService<{ items?: RawEgressInfo[] }>(meetConfig.credentials(), 'ListEgress', { egress_id: egressId });
+    const item = (r.items ?? []).find((x) => (x.egress_id ?? x.egressId) === egressId);
+    return item ? parseEgressInfo(item) : null;
+  },
+
+  /** Egress erreichbar? (ListEgress beantwortet LiveKit selbst; ein fehlender Egress-Dienst fällt erst beim Start auf) */
+  async testEgress(): Promise<number> {
+    const r = await egressService<{ items?: unknown[] }>(meetConfig.credentials(), 'ListEgress', { active: true });
+    return r.items?.length ?? 0;
+  },
 };
+
+/** Stand einer Aufzeichnung (EgressStatus) */
+export type EgressState = 'starting' | 'active' | 'ending' | 'complete' | 'failed' | 'aborted' | 'limit_reached' | 'unknown';
+
+export interface EgressInfo {
+  egressId: string;
+  roomName: string;
+  status: EgressState;
+  error: string | null;
+  /** Ergebnisdateien (Pfad im Egress-Container, Größe in Bytes, Dauer in s) */
+  files: { filename: string; size: number | null; durationSec: number | null }[];
+}
+
+/**
+ * EgressInfo, wie Twirp/protojson sie liefert: Feldnamen je nach Server-Einstellung snake_case oder lowerCamelCase,
+ * int64 als String, Enums als Name oder Zahl – beides wird angenommen.
+ */
+export interface RawEgressInfo {
+  egress_id?: string;
+  egressId?: string;
+  room_name?: string;
+  roomName?: string;
+  status?: string | number;
+  error?: string;
+  file_results?: RawFileInfo[];
+  fileResults?: RawFileInfo[];
+  /** Veraltet (vor file_results) */
+  file?: RawFileInfo;
+}
+
+interface RawFileInfo {
+  filename?: string;
+  size?: string | number;
+  duration?: string | number;
+}
+
+const EGRESS_STATES: EgressState[] = ['starting', 'active', 'ending', 'complete', 'failed', 'aborted', 'limit_reached'];
+
+export function parseEgressInfo(raw: RawEgressInfo | null | undefined): EgressInfo {
+  const r = raw ?? {};
+  let status: EgressState = 'unknown';
+  if (typeof r.status === 'number') status = EGRESS_STATES[r.status] ?? 'unknown';
+  else if (typeof r.status === 'string') {
+    const name = r.status.replace(/^EGRESS_/i, '').toLowerCase();
+    status = (EGRESS_STATES as string[]).includes(name) ? (name as EgressState) : 'unknown';
+  } else if (r.status === undefined && (r.egress_id ?? r.egressId)) status = 'starting'; // 0 = Standardwert, wird weggelassen
+  const num = (v: unknown) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+  const files = [...(r.file_results ?? r.fileResults ?? []), ...(r.file ? [r.file] : [])]
+    .filter((f) => f && typeof f.filename === 'string')
+    .map((f) => {
+      const ns = num(f.duration); // Nanosekunden
+      return { filename: f.filename as string, size: num(f.size), durationSec: ns ? Math.round(ns / 1e9) : null };
+    });
+  return {
+    egressId: String(r.egress_id ?? r.egressId ?? ''),
+    roomName: String(r.room_name ?? r.roomName ?? ''),
+    status,
+    error: typeof r.error === 'string' && r.error ? r.error.slice(0, 300) : null,
+    files,
+  };
+}
 
 /* ───────────────────────────── WebSocket-Weiterleitung ───────────────────────────── */
 

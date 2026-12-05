@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { addDays, format, nextMonday } from 'date-fns';
-import { AlertTriangle, CalendarClock, CalendarX, CheckSquare, Circle, CircleCheck, Copy, ListTodo, Mail, Menu, MessageSquare, MoreHorizontal, Pencil, Plus, Star, Trash2, X } from 'lucide-react';
+import { AlertTriangle, CalendarClock, CalendarX, CheckSquare, Circle, CircleCheck, Copy, Kanban, List, ListTodo, Mail, Menu, MessageSquare, MoreHorizontal, Pencil, Plus, Star, Trash2, X } from 'lucide-react';
 import type { AccountInfo, Task, TaskInput, TaskList } from '@tellr/shared';
 import { Button, Checkbox, ColorDot, Dropdown, EmptyState, Field, IconButton, Input, Modal, Select, SidebarSheet, Spinner, Switch, Textarea, copyText, useConfirm, useContextMenu, type MenuItem } from '@/components/ui';
 import { errorMessage } from '@/lib/api';
@@ -30,11 +30,24 @@ import {
   useTaskLists,
   useTasks,
 } from './api';
+import { TaskBoard } from './TaskBoard';
 
 type View = { kind: 'due' } | { kind: 'list'; accountId: string; listId: string };
 
 const VIEW_KEY = 'tellr.tasks.view';
 const SHOW_DONE_KEY = 'tellr.tasks.showCompleted';
+/** Ansicht je Liste (Liste oder Board), Schlüssel = listKey */
+const LAYOUT_KEY = 'tellr.tasks.layout';
+type Layout = 'list' | 'board';
+
+function loadLayouts(): Record<string, Layout> {
+  try {
+    const v = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? '{}') as Record<string, Layout>;
+    return v && typeof v === 'object' ? v : {};
+  } catch {
+    return {};
+  }
+}
 
 function loadView(): View | null {
   try {
@@ -114,7 +127,22 @@ export default function TasksPage() {
   }, [lists.length]);
 
   const activeList = view?.kind === 'list' ? lists.find((l) => l.accountId === view.accountId && l.id === view.listId) : undefined;
-  const listQuery = useTasks(activeList?.accountId, activeList?.id, showCompleted);
+  const [layouts, setLayouts] = useState<Record<string, Layout>>(loadLayouts);
+  const layout: Layout = activeList ? (layouts[listKey(activeList)] ?? 'list') : 'list';
+  const board = view?.kind === 'list' && layout === 'board';
+  const setLayout = (v: Layout) => {
+    if (!activeList) return;
+    const next = { ...layouts, [listKey(activeList)]: v };
+    if (v === 'list') delete next[listKey(activeList)];
+    setLayouts(next);
+    try {
+      localStorage.setItem(LAYOUT_KEY, JSON.stringify(next));
+    } catch {
+      /* egal */
+    }
+  };
+  // Board zeigt immer auch die Spalte „Erledigt“
+  const listQuery = useTasks(activeList?.accountId, activeList?.id, showCompleted || board);
   const dueQueries = useAllOpenTasks(lists, view?.kind === 'due');
 
   const tasks: Task[] = useMemo(() => {
@@ -384,7 +412,29 @@ export default function TasksPage() {
               <span className="shrink-0 text-sm text-muted">{openCount} offen</span>
               {(listQuery.isFetching || dueQueries.some((q) => q.isFetching)) && <Spinner className="h-4 w-4 shrink-0" />}
               <div className="flex-1" />
-              {view?.kind === 'list' && <Switch checked={showCompleted} onChange={setShowCompleted} label={isMobile ? 'Erledigte' : 'Erledigte anzeigen'} />}
+              {view?.kind === 'list' && !board && <Switch checked={showCompleted} onChange={setShowCompleted} label={isMobile ? 'Erledigte' : 'Erledigte anzeigen'} />}
+              {view?.kind === 'list' && activeList && (
+                <div className="flex shrink-0 rounded-lg border border-border p-0.5" role="group" aria-label="Ansicht">
+                  {(
+                    [
+                      ['list', List, 'Liste'],
+                      ['board', Kanban, 'Board'],
+                    ] as const
+                  ).map(([v, Icon, label]) => (
+                    <button
+                      key={v}
+                      type="button"
+                      onClick={() => setLayout(v)}
+                      aria-pressed={layout === v}
+                      title={label}
+                      className={cn('inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium', layout === v ? 'bg-primary-soft text-primary' : 'text-muted hover:bg-hover hover:text-fg')}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">{label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </header>
 
             {view?.kind === 'list' && activeList && (
@@ -420,6 +470,17 @@ export default function TasksPage() {
                 </div>
               ) : listQuery.error && view?.kind === 'list' ? (
                 <div className="p-5 text-sm text-danger">{errorMessage(listQuery.error)}</div>
+              ) : board && activeList ? (
+                <TaskBoard
+                  tasks={tasks}
+                  local={activeList.accountId === LOCAL_SOURCE_ID}
+                  accountId={activeList.accountId}
+                  listId={activeList.id}
+                  activeKey={selected}
+                  onOpen={(t) => setSelected(taskKey(t))}
+                  onContextMenu={(e, t) => ctx.open(e, () => taskMenu(t))}
+                  onChanged={() => void invalidateList(activeList.accountId, activeList.id)}
+                />
               ) : tasks.length === 0 ? (
                 <EmptyState icon={<CircleCheck />} title={view?.kind === 'due' ? 'Nichts fällig' : 'Keine Aufgaben'}>
                   {view?.kind === 'due' ? 'Alle fälligen Aufgaben sind erledigt.' : 'Lege oben eine neue Aufgabe an.'}

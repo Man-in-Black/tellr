@@ -42,6 +42,7 @@ export const EVENT_LABELS: Record<WebhookEvent, string> = {
   'account.status': 'Kontostatus geändert',
   'send.status': 'Versandstatus',
   'chat.message': 'Neue Chatnachricht',
+  'teaminbox.changed': 'Team-Posteingang: Zuweisung/Status geändert',
 };
 
 export function ApiSection() {

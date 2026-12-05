@@ -9,6 +9,31 @@ import { Button, Input, Select, Switch, Tabs } from '@/components/ui';
 import { canRegisterMailtoHandler, registerMailtoHandler } from '@/features/mail/mailto';
 import { Card, SavedIndicator, SectionHeader, SettingRow } from '../ui';
 import { LINK_MODE_LABELS, linkPolicy } from '../link-mode';
+import { useModules } from '@/modules/context';
+import { useStartPage, type StartPage } from '@/features/home/start-page';
+
+/** Startseite nach dem Anmelden bzw. beim Öffnen von Tellr: Mail oder „Mein Tag“ */
+function StartPageRow({ onSaved }: { onSaved: () => void }) {
+  const hasHome = useModules().some((m) => m.id === 'home');
+  const { startPage, setStartPage } = useStartPage();
+  if (!hasHome) return null;
+  return (
+    <SettingRow label="Startseite" hint="Was beim Öffnen von Tellr zuerst erscheint – „Mein Tag“ zeigt Termine, fällige Aufgaben, wichtige Mails, Chats und Zeiten auf einen Blick.">
+      <Tabs<StartPage>
+        value={startPage}
+        onChange={(v) =>
+          void setStartPage(v).then(onSaved, (err: unknown) => {
+            toast.error(errorMessage(err));
+          })
+        }
+        tabs={[
+          { value: 'mail', label: 'Mail' },
+          { value: 'home', label: 'Mein Tag' },
+        ]}
+      />
+    </SettingRow>
+  );
+}
 
 const MARK_READ_HINTS: Record<UserSettings['markReadMode'], string> = {
   delay: 'Wenn eine Nachricht im Lesebereich angezeigt wird',
@@ -184,6 +209,7 @@ export function GeneralSection() {
       <SectionHeader title="Allgemein" description="Darstellung und Verhalten von Tellr. Änderungen werden sofort gespeichert." actions={<SavedIndicator trigger={saved} />} />
 
       <Card title="Darstellung">
+        <StartPageRow onSaved={() => setSaved((n) => n + 1)} />
         <SettingRow label="Farbschema">
           <Tabs
             value={settings.theme}

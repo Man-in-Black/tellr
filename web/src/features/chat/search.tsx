@@ -82,7 +82,8 @@ export const chatMessageSearch: SearchProvider = {
           highlight: markTerms(text, terms),
           hint: `${sender}${conv ? ` in ${conversationTitle(conv, userId, users)}` : ''} · ${when(m.createdAt)}`,
           icon: <MessageSquareText />,
-          to: chatPath(m.conversationId, m.seq),
+          // Thread-Antworten (nicht im Verlauf): Unterhaltung mit geöffnetem Thread
+          to: m.threadRootId && !m.threadBroadcast ? chatPath(m.conversationId, null, m.threadRootId) : chatPath(m.conversationId, m.seq),
         };
       }),
       more: hits.length > 5 ? { label: `Alle ${hits.length} Chat-Treffer anzeigen`, to: `/chat?q=${encodeURIComponent(q)}` } : undefined,

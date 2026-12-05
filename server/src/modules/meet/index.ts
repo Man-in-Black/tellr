@@ -14,7 +14,7 @@ import { delegatedTarget } from '../../core/delegated-target.js';
 import { assertDelegatedTarget } from '../../core/safe-fetch.js';
 import { z } from 'zod';
 import type { FastifyRequest } from 'fastify';
-import type { MeetAdminConfig, MeetCallState, MeetJoinResult, MeetKnockResult, MeetLinkInfo, MeetLobbyStatus, MeetMeeting, MeetTestResult } from '@tellr/shared';
+import type { MeetAdminConfig, MeetCallState, MeetJoinResult, MeetKnockResult, MeetLinkInfo, MeetLobbyStatus, MeetMeeting, MeetRecording, MeetTestResult } from '@tellr/shared';
 import { cleanDisplayName, DISPLAY_NAME_MAX } from '@tellr/shared';
 import { audit } from '../../core/audit.js';
 import { AppError, BadRequestError } from '../../core/errors.js';
@@ -30,6 +30,9 @@ import { config } from '../../config.js';
 import { meetConfig, normalizeUrl, toHttp } from './config.js';
 import { createToken, installProxy, ipBucket, livekit, PROXY_PREFIX, proxyHttp, verifyWebhook, WEBHOOK_CONTENT_TYPE, type PublishSource } from './livekit.js';
 import { meetings, migrations, toPublicMeeting } from './meetings.js';
+import { meetRecordings, recordingMigrations } from './recordings.js';
+import { parseEgressInfo, type RawEgressInfo } from './livekit.js';
+import fs from 'node:fs';
 
 type ConvParams = { Params: { id: string } };
 type CallParams = { Params: { callId: string } };
@@ -131,6 +134,7 @@ function joinResult(
     allowScreenShare: cfg.screenShare,
     allowWhiteboard: cfg.whiteboard,
     leavePath: who.leavePath,
+    canRecord: !who.guest && !who.guestAccount && !!j.canRecord && meetConfig.recordingReady(),
   };
 }
 
@@ -195,6 +199,8 @@ const configSchema = z.object({
   screenShare: z.boolean().default(true),
   whiteboard: z.boolean().default(true),
   guests: z.boolean().default(true),
+  recordings: z.boolean().optional(),
+  recordingRetentionDays: z.number().int().min(0).max(3650).optional(),
 });
 
 /** Export/Import der LiveKit-Anbindung; meetConfig.set lehnt ein gespeichertes Secret für eine andere Adresse ab */
@@ -223,6 +229,8 @@ const adminSection: ConfigSection = {
       screenShare: b.screenShare,
       whiteboard: b.whiteboard,
       guests: b.guests,
+      recordings: b.recordings,
+      recordingRetentionDays: b.recordingRetentionDays,
     };
     const wasReady = meetConfig.ready();
     const hadGuests = meetConfig.get().guests;
@@ -241,13 +249,19 @@ export default defineModule({
   name: 'Anrufe (LiveKit)',
   permissions: [{ kind: 'config', description: 'LiveKit-Server, API-Schlüssel und Geheimnis festlegen, Verbindung testen' }],
   description: 'Audio- und Videoanrufe mit Bildschirmfreigabe und Whiteboard im Team-Chat, auch mit Gästen',
-  migrations,
+  migrations: [...migrations, ...recordingMigrations],
   /** Feature-Flags nur bei vollständiger Einrichtung und aktivem Chat */
   get features() {
     try {
       if (!meetConfig.ready() || (ctxRef && !chatActive())) return [];
       const c = meetConfig.get();
-      return ['meet', ...(c.screenShare ? ['meetScreenShare'] : []), ...(c.whiteboard ? ['meetWhiteboard'] : []), ...(c.guests ? ['meetGuests'] : [])];
+      return [
+        'meet',
+        ...(c.screenShare ? ['meetScreenShare'] : []),
+        ...(c.whiteboard ? ['meetWhiteboard'] : []),
+        ...(c.guests ? ['meetGuests'] : []),
+        ...(meetConfig.recordingReady() ? ['meetRecording'] : []),
+      ];
     } catch {
       return [];
     }
@@ -256,10 +270,12 @@ export default defineModule({
   init(ctx) {
     ctxRef = ctx;
     meetCalls.init(ctx);
+    meetRecordings.init(ctx);
   },
 
   async shutdown() {
     await meetCalls.shutdown();
+    meetRecordings.shutdown();
   },
 
   routes(app, ctx) {
@@ -481,12 +497,85 @@ export default defineModule({
           } else if (event.event === 'room_started') {
             // Von LiveKit (auto_create) neu angelegter Raum eines beendeten Anrufs bzw. aus der Zeit vor einem Neustart
             if (typeof room === 'string' && room) meetCalls.roomStarted(room);
+          } else if (event.event === 'egress_ended' || event.event === 'egress_updated') {
+            // Aufnahme abgeschlossen bzw. gescheitert → Karte sofort aktualisieren (sonst beim nächsten Abgleich)
+            const info = (event.egress_info ?? event.egressInfo) as RawEgressInfo | undefined;
+            if (info && typeof info === 'object') meetRecordings.egressEvent(parseEgressInfo(info));
           }
           return { ok: true };
         } catch (err) {
           req.log.warn({ err }, 'LiveKit-Webhook nicht auswertbar');
           return reply.status(400).send({ ok: false });
         }
+      },
+    );
+
+    /* ═════════════════════════════ Aufnahmen ═════════════════════════════ */
+
+    /** Aufnahme starten (wer den Anruf gestartet hat bzw. die Gruppe verwaltet) – alle im Anruf sehen „Aufnahme läuft“ */
+    app.post<CallParams>('/c/:callId/recording', { config: { rateLimit: { max: 10, timeWindow: '1 minute', keyGenerator: byUser } } }, async (req) => {
+      ensureAvailable();
+      const b = parse(z.object({ mode: z.enum(['video', 'audio']).default('video') }), req.body ?? {});
+      const r = await meetRecordings.start(req.params.callId, req.user.id, b.mode);
+      audit.log('meet.recording_started', { req, details: { callId: req.params.callId, recordingId: r.recordingId, mode: b.mode } });
+      return { ok: true, ...r };
+    });
+
+    app.delete<CallParams>('/c/:callId/recording', async (req) => {
+      await meetRecordings.stop(req.params.callId, req.user.id);
+      audit.log('meet.recording_stopped', { req, details: { callId: req.params.callId } });
+      return { ok: true };
+    });
+
+    app.get<{ Params: { id: string } }>('/recordings/:id', async (req): Promise<MeetRecording> => meetRecordings.get(req.params.id, req.user.id, isAdminReq(req)));
+
+    /** Abspielen (mit Range für das Springen im Player) bzw. Herunterladen (?download=1) – nur Mitglieder der Unterhaltung */
+    app.get<{ Params: { id: string }; Querystring: { download?: string } }>('/recordings/:id/file', async (req, reply) => {
+      const f = meetRecordings.file(req.params.id, req.user.id);
+      const download = req.query.download === '1';
+      const encoded = encodeURIComponent(f.filename);
+      reply
+        .header('Content-Type', f.contentType)
+        .header('Accept-Ranges', 'bytes')
+        .header('Content-Disposition', `${download ? 'attachment' : 'inline'}; filename="${f.filename}"; filename*=UTF-8''${encoded}`)
+        .header('X-Content-Type-Options', 'nosniff')
+        .header('Content-Security-Policy', "sandbox; default-src 'none'")
+        .header('Cache-Control', 'private, no-store');
+      const range = typeof req.headers.range === 'string' ? /^bytes=(\d*)-(\d*)$/.exec(req.headers.range.trim()) : null;
+      if (range && (range[1] || range[2]) && f.size > 0) {
+        let start: number;
+        let end: number;
+        if (range[1]) {
+          start = Number(range[1]);
+          end = range[2] ? Math.min(Number(range[2]), f.size - 1) : f.size - 1;
+        } else {
+          // bytes=-N: die letzten N Bytes
+          start = Math.max(0, f.size - Number(range[2]));
+          end = f.size - 1;
+        }
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= f.size) {
+          return reply.status(416).header('Content-Range', `bytes */${f.size}`).send();
+        }
+        reply.status(206).header('Content-Range', `bytes ${start}-${end}/${f.size}`).header('Content-Length', String(end - start + 1));
+        return reply.send(fs.createReadStream(f.path, { start, end }));
+      }
+      reply.header('Content-Length', String(f.size));
+      return reply.send(fs.createReadStream(f.path));
+    });
+
+    app.delete<{ Params: { id: string } }>('/recordings/:id', async (req) => {
+      const r = meetRecordings.delete(req.params.id, req.user.id, isAdminReq(req));
+      audit.log('meet.recording_deleted', { req, details: { recordingId: r.id, conversationId: r.conversation_id } });
+      return { ok: true };
+    });
+
+    /** Transkript mit KI-Zusammenfassung erstellen (läuft im Hintergrund; der Client fragt den Stand ab) */
+    app.post<{ Params: { id: string } }>(
+      '/recordings/:id/transcribe',
+      { config: { rateLimit: { max: 10, timeWindow: '1 minute', keyGenerator: byUser } } },
+      async (req): Promise<MeetRecording> => {
+        const b = parse(z.object({ force: z.boolean().default(false) }), req.body ?? {});
+        return meetRecordings.transcribe(req.params.id, req.user.id, isAdminReq(req), b.force);
       },
     );
 
@@ -509,6 +598,8 @@ export default defineModule({
         screenShare: b.screenShare,
         whiteboard: b.whiteboard,
         guests: b.guests,
+        recordings: b.recordings,
+        recordingRetentionDays: b.recordingRetentionDays,
       };
       const saved = meetConfig.get().url;
       await assertDelegatedTarget(req.user, input.url ? toHttp(input.url) : undefined, saved ? toHttp(saved) : undefined);
@@ -522,7 +613,16 @@ export default defineModule({
       else if (hadGuests && !input.guests) meetCalls.closeGuestAccess();
       audit.log('meet.config_updated', {
         req,
-        details: { enabled: input.enabled, url: input.url, publicUrl: input.publicUrl, apiKey: input.apiKey, guests: input.guests, secretChanged: !!input.apiSecret },
+        details: {
+          enabled: input.enabled,
+          url: input.url,
+          publicUrl: input.publicUrl,
+          apiKey: input.apiKey,
+          guests: input.guests,
+          recordings: input.recordings,
+          recordingRetentionDays: input.recordingRetentionDays,
+          secretChanged: !!input.apiSecret,
+        },
       });
       return meetConfig.get();
     });
@@ -543,7 +643,17 @@ export default defineModule({
           restricted: delegatedTarget.testRestricted('meet', req.user, url ?? savedUrl, savedUrl),
         });
         const rooms = await livekit.test(creds);
-        return { ok: true, message: rooms === 1 ? 'Verbunden – 1 aktiver Raum' : `Verbunden – ${rooms} aktive Räume` };
+        let message = rooms === 1 ? 'Verbunden – 1 aktiver Raum' : `Verbunden – ${rooms} aktive Räume`;
+        // Aufzeichnung: Egress-API über die gespeicherte Anbindung (ob der Egress-Dienst läuft, zeigt erst ein Start)
+        if (meetConfig.get().egressConfigured && (!url || url === savedUrl)) {
+          try {
+            const n = await livekit.testEgress();
+            message += ` · Egress-API erreichbar (${n} laufende Aufnahmen)`;
+          } catch (err) {
+            message += ` · Egress-API nicht erreichbar: ${err instanceof Error ? err.message : String(err)}`;
+          }
+        }
+        return { ok: true, message };
       } catch (err) {
         return { ok: false, message: err instanceof Error ? err.message : String(err) };
       }

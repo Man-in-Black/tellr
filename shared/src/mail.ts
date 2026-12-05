@@ -1,5 +1,7 @@
 import type { EmailAddress } from './common';
 import type { TriageInfo } from './triage';
+import type { TeamInboxInfo } from './teaminbox';
+import type { FollowUpOption, SnoozeInfo } from './mailtools';
 
 export type FolderRole = 'inbox' | 'sent' | 'drafts' | 'trash' | 'junk' | 'archive' | 'outbox' | 'other';
 
@@ -64,6 +66,10 @@ export interface MessageSummary {
   highlight?: { subject?: string; snippet?: string };
   /** KI-Triage (Priorität/Kategorie), falls eingeordnet */
   triage?: TriageInfo;
+  /** Team-Posteingang: Zuweisung/Status, falls die Nachricht in einem Team-Postfach liegt */
+  team?: TeamInboxInfo;
+  /** Wiedervorlage (Modul mailtools): geplant bzw. fällig geworden */
+  snooze?: SnoozeInfo;
 }
 
 /** Marker für Hervorhebungen in Suchtreffern (Unicode Private Use, kollidiert nicht mit Mailtext) */
@@ -174,6 +180,8 @@ export interface OutgoingMessage {
    * so bleibt der EFAIL-Schutz nach „Rückgängig“ bzw. dem Zurückholen eines geplanten Versands erhalten.
    */
   encryptedSource?: boolean;
+  /** Nachfassen (Modul mailtools): erinnern, wenn bis dahin keine Antwort kommt */
+  followUp?: FollowUpOption | null;
 }
 
 export interface MessageListQuery {

@@ -20,8 +20,10 @@ import {
 import type { AccountInfo, Attendee, CalendarEvent, CalendarInfo, EventResponse } from '@tellr/shared';
 import { Avatar, Badge, Button, IconButton } from '@/components/ui';
 import { cn, safeHttpUrl } from '@/lib/utils';
+import { useExtensions } from '@/modules/context';
 import { getEvent } from './api';
 import { useEventActions } from './event-actions';
+import { MeetingPrep } from '@/features/timeline/MeetingPrep';
 import { mapsSearchUrl } from './LocationInput';
 import { describeRRule } from './rrule';
 import { isOccurrence, isRecurring as isRecurringEvent, type SplitContext } from './series';
@@ -76,11 +78,14 @@ export function EventDetails({
   account,
   onClose,
   onEdit,
+  prepare,
 }: {
   event: CalendarEvent;
   calendar?: CalendarInfo;
   account?: AccountInfo;
   onClose: () => void;
+  /** Abschnitt „Vorbereitung“ aufgeklappt öffnen (Knopf „Vorbereiten“ in der Agenda) */
+  prepare?: boolean;
   /**
    * Bearbeiten – mit der Instanz, dem Serienmaster (ganze Serie) oder, bei „dieser und
    * alle folgenden“, einem Entwurf des neuen Serienteils samt `split`
@@ -98,6 +103,8 @@ export function EventDetails({
   const canRespond = !event.owner && !event.isOrganizer && (!!event.myResponse || (event.attendees?.length ?? 0) > 0);
   const isRecurring = isRecurringEvent(event);
   const occurrence = isOccurrence(event);
+  // Erweiterungen anderer Module, z. B. „Als Zeit buchen“ (Zeiterfassung)
+  const extensions = useExtensions('eventActions');
 
   // Serienregel nachladen, wenn die Instanz sie nicht mitbringt (Microsoft, Google)
   const { data: series } = useQuery({
@@ -229,6 +236,8 @@ export function EventDetails({
           </Row>
         )}
 
+        <MeetingPrep event={event} defaultOpen={prepare} />
+
         {description && (
           <div className="whitespace-pre-wrap break-words rounded-lg bg-surface-2 p-3 text-sm">
             <Linkified text={description} />
@@ -239,6 +248,14 @@ export function EventDetails({
           <a href={safeHttpUrl(event.webLink) ?? undefined} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs text-primary hover:underline">
             <ExternalLink className="h-3 w-3" /> Beim Anbieter öffnen
           </a>
+        )}
+
+        {extensions.length > 0 && !event.busyOnly && (
+          <div className="flex flex-wrap gap-2 empty:hidden">
+            {extensions.map((Ext, i) => (
+              <Ext key={i} event={event} onClose={onClose} />
+            ))}
+          </div>
         )}
       </div>
 

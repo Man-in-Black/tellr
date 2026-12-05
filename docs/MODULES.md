@@ -66,8 +66,11 @@ Vorgänge mit `audit.log('modul.aktion', { req, details })` protokollieren.
 | `afterSend` | nach erfolgreichem Versand | Statistik, CRM-Ablage |
 | `newMail` | neue Nachrichten im Posteingang erkannt (nur einreihen, nicht blockieren!) | Regeln/Filter, KI-Triage |
 | `messageList` | vor Auslieferung einer Nachrichtenliste (Ordner, gemeinsamer Posteingang, Suche) | KI-Triage hängt `triage` an |
-| `knowledgeSources` | zusätzliche Wissensquelle für den KI-Chat (Schalter „Wiki“): `search(userId, query)` liefert Seiten mit Titel, URL und Text | BookStack |
+| `knowledgeSources` | Wissensquelle für den KI-Chat und Antwortvorschläge (eigener Schalter je Quelle mit `icon`, `description`, `order`, `timeBased`): `search(userId, query)` liefert Treffer mit Titel, URL (auch interner Pfad wie `/notes?id=…`), Text und optional Datum | BookStack |
 | `taskSources` | zusätzliche Aufgabenquelle ohne Mailkonto (eigene Pseudo-Konto-ID, voller `TasksProvider`) | Tellr-eigene Aufgaben (`localtasks`) |
+| `timelineSources` | Kontakt-Verlauf: Einträge zu einer Person (Adressen, Nummern) bzw. Firma (Domain); `fetch(userId, query)` mit Zeitraum, Limit und AbortSignal, Fehler einzelner Quellen brechen den Verlauf nicht ab | Anrufe (3CX), Notizen, Paperless, Zeiterfassung |
+| `timeSuggestionSources` | Vorschläge für den Tagesabschluss der Zeiterfassung (`suggest(userId, range)`) | Termine, gesendete Mails, 3CX-Anrufe |
+| `reviewSources` | Abschnitte für den KI-Wochenrückblick „Was war diese Woche?“ | Zeiterfassung (Stunden je Projekt) |
 
 ### Neuen Kontotyp (Provider) hinzufügen
 
@@ -151,6 +154,10 @@ export default mod;
 | `services` | – | unsichtbare Dienste (Benachrichtigungen, Chat-Ereignisse) |
 | `actions` | `ShellAction` | globale Aktionen ohne eigene Seite: Seitenleiste links, Befehlspalette, mobil im „Mehr“-Menü |
 | `sidePanels` | `SidePanelDef` | Panel in der Seitenleiste rechts (Kalender, Kontakte, Chat, KI-Chat, Telefon): eingeklappt ein Symbol, aufgeklappt ein Reiter unten; öffnen per `openSidePanel(id)` aus `layout/side-panel-store.ts`. Befehlspalette und „Mehr“-Menü bekommen automatisch eine Aktion dazu; `Status` (Komponente) setzt eine Markierung ans Symbol, z. B. Play bei laufendem Timer |
+| `homeWidgets` | – | Kachel auf der Startseite „Mein Tag“ (`id`, `title`, `order`, `component`, `wide`); gibt die Komponente `null` zurück, entfällt sie – Bausteine `HomeCard`, `HomeRow`, `HomeMore` aus `features/home/HomeCard.tsx` |
+| `eventActions` | `EventExtensionProps` | Knöpfe im Termin-Detail, z. B. „Als Zeit buchen“ |
+| `messageListBadges` / `messageListFilters` / `messageListToolbar` | – | Kennzeichen in Mailzeilen, zusätzliche Listenfilter (URL-Parameter `?xf=`) und Werkzeugleisten-Einträge der Mailliste, z. B. Team-Posteingang |
+| `chatSystemMessages` / `chatAttachmentExtras` | – | eigene Karten für Systemnachrichten im Chat (z. B. Aufnahme) bzw. Zusätze unter Chat-Anhängen (z. B. „Transkribieren“) |
 
 `ComposerExtensionProps` bietet Zugriff auf den TipTap-Editor, den Entwurf und
 Hilfsfunktionen (`insertHtml`, `getSelectedText`, `replaceContent` …), siehe

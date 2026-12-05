@@ -6,13 +6,16 @@
 import type { ComponentType, ReactNode } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import type { QueryClient } from '@tanstack/react-query';
-import type { AppInfo, AccountInfo, TtEntry, TtLink } from '@tellr/shared';
+import type { AppInfo, AccountInfo, CalendarEvent, ChatAttachment, ChatMessage, ChatSystemEvent, ChatUser, TtEntry, TtLink } from '@tellr/shared';
 import type {
   AttachmentExtensionProps,
   ComposerAttachSource,
   ComposerExtensionProps,
   ConversationExtensionProps,
   MessageExtensionProps,
+  MessageListBadgeProps,
+  MessageListFilterDef,
+  MessageListToolbarProps,
 } from '@/features/mail/extension-types';
 
 export interface NavItem {
@@ -95,6 +98,28 @@ export interface TimeDayExtensionProps {
   compact?: boolean;
 }
 
+/**
+ * Kachel auf der Startseite „Mein Tag“. Die Komponente bringt ihren Inhalt mit (am besten in <HomeCard>
+ * aus features/home/HomeCard) und rendert null, wenn sie nichts zu zeigen hat bzw. nicht eingerichtet ist.
+ */
+export interface HomeWidget {
+  /** Eindeutig, z. B. "calendar" */
+  id: string;
+  title: string;
+  /** Reihenfolge (klein = weiter oben/links) */
+  order: number;
+  component: ComponentType;
+  /** Breite Kachel (zwei Spalten am Desktop) */
+  wide?: boolean;
+}
+
+/** Erweiterung im Detail eines Termins (z. B. „Als Zeit buchen“) */
+export interface EventExtensionProps {
+  event: CalendarEvent;
+  /** Detailansicht schließen */
+  onClose: () => void;
+}
+
 /** Dialog, der Links einfügt (z. B. Wiki-Seiten im Chat) */
 export interface LinkSourceDialogProps {
   open: boolean;
@@ -109,6 +134,28 @@ export interface ChatLinkSource {
   label: string;
   icon: ReactNode;
   dialog: ComponentType<LinkSourceDialogProps>;
+}
+
+/** Darstellung einer Chat-Systemnachricht mit eigenem Ereignis (z. B. 'recording' = Aufnahme-Karte des Moduls meet) */
+export interface ChatSystemMessageProps {
+  message: ChatMessage;
+  event: ChatSystemEvent;
+  me: string | undefined;
+  users: Map<string, ChatUser>;
+}
+
+export interface ChatSystemRenderer {
+  /** ChatSystemEvent.action, für die die Komponente zuständig ist */
+  action: ChatSystemEvent['action'];
+  component: ComponentType<ChatSystemMessageProps>;
+}
+
+/** Erweiterung unter den Datei-Anhängen einer Tellr-Chat-Nachricht (z. B. „Transkribieren“ bei Audio) */
+export interface ChatAttachmentExtensionProps {
+  message: ChatMessage;
+  attachment: ChatAttachment;
+  /** Eigene Nachricht (andere Farben der Blase) */
+  mine: boolean;
 }
 
 export interface RouteDef {
@@ -214,6 +261,10 @@ export interface WebModule {
   composerAttachSources?: ComposerAttachSource[];
   /** Weitere Einträge im Menü „Anhängen“ der Chat-Eingabe, die Links einfügen (z. B. BookStack) */
   chatLinkSources?: ChatLinkSource[];
+  /** Eigene Darstellung von Chat-Systemnachrichten (z. B. Aufnahme-Karte) */
+  chatSystemMessages?: ChatSystemRenderer[];
+  /** Erweiterungen an Datei-Anhängen im Tellr-Chat (z. B. Transkription von Audio) */
+  chatAttachmentExtras?: ComponentType<ChatAttachmentExtensionProps>[];
   /** Knöpfe an Mail-Anhängen in der Nachrichtenansicht (z. B. „An Paperless senden“) */
   attachmentActions?: ComponentType<AttachmentExtensionProps>[];
   /** Aktionen in der Nachrichtenansicht (z. B. "Zusammenfassen") */
@@ -222,10 +273,20 @@ export interface WebModule {
   messageBanners?: ComponentType<MessageExtensionProps>[];
   /** Aktionen für eine ganze Unterhaltung (z. B. KI-Zusammenfassung des Verlaufs) */
   conversationActions?: ComponentType<ConversationExtensionProps>[];
+  /** Kennzeichen an Zeilen der Mailliste (z. B. Zuständige und Status im Team-Posteingang) */
+  messageListBadges?: ComponentType<MessageListBadgeProps>[];
+  /** Zusätzliche clientseitige Filter der Mailliste (Auswahl über messageListToolbar) */
+  messageListFilters?: MessageListFilterDef[];
+  /** Knöpfe/Menüs in der Werkzeugleiste der Mailliste (z. B. Filter „Mir zugewiesen“) */
+  messageListToolbar?: ComponentType<MessageListToolbarProps>[];
   /** Knöpfe an jedem Zeiteintrag der Zeiterfassung (z. B. Ticket oder Lead verknüpfen) */
   timeEntryActions?: ComponentType<TimeEntryExtensionProps>[];
   /** Knöpfe im Kopf eines Tages der Zeiterfassung (z. B. Tickets automatisch zuordnen) */
   timeDayActions?: ComponentType<TimeDayExtensionProps>[];
+  /** Kacheln der Startseite „Mein Tag“ (siehe HomeWidget) */
+  homeWidgets?: HomeWidget[];
+  /** Knöpfe im Detail eines Termins (z. B. „Als Zeit buchen“) */
+  eventActions?: ComponentType<EventExtensionProps>[];
   /** Quellen der zentralen Suche in der Befehlspalette (siehe SearchProvider) */
   search?: SearchProvider[];
   /** Wird einmal nach dem Login gerendert (unsichtbare Dienste, z. B. Benachrichtigungen) */

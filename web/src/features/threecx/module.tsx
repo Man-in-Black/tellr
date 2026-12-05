@@ -17,6 +17,8 @@ const PhoneLazy = lazy(() => import('./PhonePage').then((m) => ({ default: m.Pho
 const AdminLazy = lazy(() => import('./ThreeCxSettings').then((m) => ({ default: m.ThreeCxAdminSection })));
 /** Panel der Seitenleiste rechts (bringt Kopf und eigene Ladeanzeige mit) */
 const PhonePanel = lazy(() => import('./PhonePage').then((m) => ({ default: m.PhonePanel })));
+/** Kachel auf der Startseite „Mein Tag“ */
+const MissedCallsHomeWidget = lazy(() => import('./HomeWidget').then((m) => ({ default: m.MissedCallsHomeWidget })));
 
 const Fallback = () => <Skeleton className="h-40 w-full rounded-2xl" />;
 
@@ -70,6 +72,7 @@ export const phoneModule: WebModule = {
   ],
   // Eingehende und verpasste Anrufe melden
   services: [CallService],
+  homeWidgets: [{ id: 'missed-calls', title: 'Verpasste Anrufe', order: 60, component: MissedCallsHomeWidget }],
 };
 
 export default mod;

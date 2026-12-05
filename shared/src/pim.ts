@@ -243,6 +243,9 @@ export interface TaskChatRef {
   from?: string;
 }
 
+/** Spalte im Board der Aufgaben (Tellr-eigene Listen; andere Quellen kennen nur offen/erledigt) */
+export type TaskStage = 'open' | 'doing' | 'done';
+
 export interface Task {
   id: string;
   accountId: string;
@@ -262,6 +265,10 @@ export interface Task {
   mailRef?: TaskMailRef | null;
   /** Nur bei Tellr-eigenen Aufgaben: Ursprungs-Chat */
   chatRef?: TaskChatRef | null;
+  /** Nur bei Tellr-eigenen Aufgaben: Spalte im Board */
+  stage?: TaskStage;
+  /** Nur bei Tellr-eigenen Aufgaben: Reihenfolge innerhalb der Spalte (klein = oben) */
+  sort?: number | null;
 }
 
 export interface TaskInput {
@@ -274,6 +281,10 @@ export interface TaskInput {
   mailRef?: TaskMailRef | null;
   /** Wird nur von Tellr-eigenen Aufgaben gespeichert, andere Anbieter ignorieren es */
   chatRef?: TaskChatRef | null;
+  /** Spalte im Board (nur Tellr-eigene Aufgaben; „done“ setzt erledigt) */
+  stage?: TaskStage;
+  /** Reihenfolge innerhalb der Spalte (nur Tellr-eigene Aufgaben) */
+  sort?: number | null;
 }
 
 /* ───────────────────────────── Speicher ───────────────────────────── */

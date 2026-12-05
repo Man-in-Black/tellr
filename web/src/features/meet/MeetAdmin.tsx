@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { CheckCircle2, PlugZap, Settings2, Video } from 'lucide-react';
+import { CheckCircle2, Disc, PlugZap, Settings2, Video } from 'lucide-react';
 import type { MeetAdminConfig, MeetTestResult } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { qk } from '@/lib/queries';
@@ -46,6 +46,8 @@ function ConnectionCard({ data }: { data: MeetAdminConfig }) {
   const [screenShare, setScreenShare] = useState(data.screenShare);
   const [whiteboard, setWhiteboard] = useState(data.whiteboard);
   const [guests, setGuests] = useState(data.guests);
+  const [recordings, setRecordings] = useState(data.recordings);
+  const [retention, setRetention] = useState(String(data.recordingRetentionDays));
   const [testResult, setTestResult] = useState<MeetTestResult | null>(null);
 
   useEffect(() => {
@@ -56,13 +58,17 @@ function ConnectionCard({ data }: { data: MeetAdminConfig }) {
     setScreenShare(data.screenShare);
     setWhiteboard(data.whiteboard);
     setGuests(data.guests);
+    setRecordings(data.recordings);
+    setRetention(String(data.recordingRetentionDays));
   }, [data]);
+
+  const retentionDays = Math.max(0, Math.min(3650, Math.floor(Number(retention) || 0)));
 
   const save = useMutation({
     mutationFn: () =>
       api<MeetAdminConfig>('/meet/admin/config', {
         method: 'PUT',
-        body: { enabled, url, publicUrl, apiKey, screenShare, whiteboard, guests, ...(apiSecret ? { apiSecret } : {}) },
+        body: { enabled, url, publicUrl, apiKey, screenShare, whiteboard, guests, recordings, recordingRetentionDays: retentionDays, ...(apiSecret ? { apiSecret } : {}) },
       }),
     onSuccess: (cfg) => {
       qc.setQueryData(key, cfg);
@@ -153,6 +159,29 @@ function ConnectionCard({ data }: { data: MeetAdminConfig }) {
             Gäste klopfen über einen Link an und kommen erst herein, wenn jemand aus Tellr im Anruf sie zulässt. Links für
             Kalendertermine (Meetings) bleiben gültig, bis das Meeting gelöscht wird.
           </p>
+          <Button variant="primary" loading={save.isPending} onClick={() => save.mutate()}>
+            Speichern
+          </Button>
+        </div>
+      </Card>
+
+      <Card
+        title="Aufzeichnung"
+        icon={<Disc />}
+        description="Anrufe in Unterhaltungen aufnehmen (Bild und Ton oder nur Ton) – über LiveKit Egress. Aufnehmen können, wer den Anruf gestartet hat, und Admins der Gruppe; alle im Anruf sehen „Aufnahme läuft“. Die Aufnahme erscheint danach als Karte in der Unterhaltung, nur für deren Mitglieder."
+      >
+        <div className="space-y-3">
+          {!data.egressConfigured && (
+            <p className="rounded-xl border border-warning/30 bg-warning/5 px-3 py-2.5 text-sm">
+              LiveKit Egress ist nicht eingerichtet: <code>docker-compose.egress.yml</code> dazunehmen und in der <code>.env</code>{' '}
+              <code>LIVEKIT_EGRESS_ENABLED=true</code> sowie <code>LIVEKIT_REDIS_ADDRESS=redis:6379</code> setzen (siehe README). Bis dahin ist die
+              Aufzeichnung ausgeblendet.
+            </p>
+          )}
+          <Switch checked={recordings} onChange={setRecordings} disabled={!data.egressConfigured} label="Aufzeichnung von Anrufen erlauben" />
+          <Field label="Aufnahmen automatisch löschen nach (Tagen)" hint="0 = nie automatisch löschen. Gilt für neue Aufnahmen; Transkripte werden mit der Aufnahme gelöscht.">
+            <Input type="number" min={0} max={3650} value={retention} onChange={(e) => setRetention(e.target.value)} className="w-32" />
+          </Field>
           <Button variant="primary" loading={save.isPending} onClick={() => save.mutate()}>
             Speichern
           </Button>

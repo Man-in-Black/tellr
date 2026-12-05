@@ -8,6 +8,8 @@ import { calendarSearch } from './search';
 const CalendarPage = lazy(() => import('./CalendarPage'));
 /** Panel der Seitenleiste rechts (erst beim Aufklappen geladen) */
 const CalendarPanel = lazy(() => import('./CalendarPanel'));
+/** Kachel auf der Startseite „Mein Tag“ */
+const CalendarHomeWidget = lazy(() => import('./HomeWidget').then((m) => ({ default: m.CalendarHomeWidget })));
 
 const mod: WebModule = {
   id: 'calendar',
@@ -40,6 +42,7 @@ const mod: WebModule = {
     },
   ],
   messageActions: [MailEventAction],
+  homeWidgets: [{ id: 'calendar', title: 'Termine heute', order: 10, component: CalendarHomeWidget }],
 };
 
 export default mod;

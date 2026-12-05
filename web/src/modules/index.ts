@@ -2,6 +2,7 @@
  * Registry aller Frontend-Module. Reihenfolge = Priorität bei Erweiterungspunkten.
  */
 import type { ModuleActivationContext, WebModule } from './types';
+import home from '@/features/home/module';
 import mail from '@/features/mail/module';
 import calendar from '@/features/calendar/module';
 import contacts from '@/features/contacts/module';
@@ -22,11 +23,18 @@ import chat from '@/features/chat/module';
 import triage from '@/features/triage/module';
 import threecx, { phoneModule } from '@/features/threecx/module';
 import timetrack from '@/features/timetrack/module';
-import meet, { meetAdhocModule, meetAdminModule } from '@/features/meet/module';
+import meet, { meetAdhocModule, meetAdminModule, meetRecordingCardModule } from '@/features/meet/module';
+import transcribe from '@/features/transcribe/module';
 import paperless, { paperlessAdminModule } from '@/features/paperless/module';
 import bookstack, { bookstackAdminModule } from '@/features/bookstack/module';
+import booking from '@/features/booking/module';
+import timeline from '@/features/timeline/module';
+import teaminbox from '@/features/teaminbox/module';
+import serverbackup from '@/features/serverbackup/module';
+import mailtools from '@/features/mailtools/module';
 
 export const allModules: WebModule[] = [
+  home,
   mail,
   chat,
   calendar,
@@ -51,14 +59,21 @@ export const allModules: WebModule[] = [
   meet,
   meetAdminModule,
   meetAdhocModule,
+  meetRecordingCardModule,
+  transcribe,
   paperless,
   paperlessAdminModule,
   bookstack,
   bookstackAdminModule,
+  booking,
+  timeline,
+  teaminbox,
+  serverbackup,
+  mailtools,
 ];
 
 /** Gäste (per Einladung): nur Chat, Anrufe, Benachrichtigungen und die passenden Einstellungen */
-const GUEST_MODULES = new Set(['chat', 'meet', 'notifications', 'settings', 'profile']);
+const GUEST_MODULES = new Set(['chat', 'meet', 'meet-recordings', 'transcribe', 'notifications', 'settings', 'profile']);
 const GUEST_SETTINGS = new Set(['general', 'info', 'profile', 'security', 'chat', 'notifications']);
 
 export function activeModules(ctx: ModuleActivationContext): WebModule[] {

@@ -29,6 +29,8 @@ export interface MeetJoinResult {
   allowWhiteboard: boolean;
   /** API-Pfad zum Verlassen (POST) */
   leavePath: string;
+  /** Darf den Anruf aufzeichnen (wer ihn gestartet hat bzw. Gruppen-Admins; nur mit eingerichtetem Egress) */
+  canRecord?: boolean;
 }
 
 /** Wer im Wartebereich eines Anrufs anklopft */
@@ -150,6 +152,12 @@ export interface MeetAdminConfig {
   whiteboard: boolean;
   /** Gäste ohne Tellr-Konto per Link einladen erlauben */
   guests: boolean;
+  /** Aufzeichnung erlauben (wirkt nur mit eingerichtetem LiveKit Egress) */
+  recordings: boolean;
+  /** Aufnahmen nach so vielen Tagen automatisch löschen (0 = nie) */
+  recordingRetentionDays: number;
+  /** LiveKit Egress ist eingerichtet (LIVEKIT_EGRESS_ENABLED) – nur lesend */
+  egressConfigured: boolean;
 }
 
 export interface MeetAdminConfigInput {
@@ -162,6 +170,8 @@ export interface MeetAdminConfigInput {
   screenShare: boolean;
   whiteboard: boolean;
   guests: boolean;
+  recordings?: boolean;
+  recordingRetentionDays?: number;
 }
 
 export interface MeetTestResult {

@@ -1,9 +1,9 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ALargeSmall, Cloud, Eye, EyeOff, File as FileIcon, Link2, Loader2, Paperclip, Pencil, Reply, SendHorizontal, Smile, Upload, X } from 'lucide-react';
-import type { ChatBridgeType, ChatCapabilities, ChatConversation, ChatMessage, ChatUser, ShareLink, UploadInfo } from '@tellr/shared';
-import { Button, IconButton } from '@/components/ui';
+import { ALargeSmall, BarChart3, CalendarClock, Cloud, Eye, EyeOff, File as FileIcon, Link2, Loader2, Paperclip, Pencil, Reply, SendHorizontal, Smile, Upload, X } from 'lucide-react';
+import type { ChatBridgeType, ChatCapabilities, ChatConversation, ChatMessage, ChatUser, ChatVoiceInfo, ShareLink, UploadInfo } from '@tellr/shared';
+import { Button, Checkbox, IconButton } from '@/components/ui';
 import { api, errorMessage, uploadFile } from '@/lib/api';
 import { useAccountsWith } from '@/lib/queries';
 import { useExtensions } from '@/modules/context';
@@ -14,6 +14,7 @@ import type { Editor } from '@tiptap/react';
 import { ChatEditor, FormatBar, type ChatEditorHandle, type MentionItem } from './ChatEditor';
 import { EmojiGrid, Popover } from './components';
 import { bodyOf, previewOf, renderBody } from './format';
+import { MicButton, VoiceRecorder, canRecordVoice } from './VoiceMessage';
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 const MAX_FILES = 10;
@@ -65,13 +66,23 @@ interface Props {
   /** Art und Herkunft der Unterhaltung (für @-Erwähnungen) */
   kind: ChatConversation['kind'];
   source?: ChatBridgeType;
+  /** Eingabe im Thread dieser Nachricht (mit Haken „auch in der Unterhaltung posten“) */
+  threadRootId?: string;
+  /** Umfrage bzw. Terminabstimmung erstellen (Menü „Anhängen“) */
+  onPoll?(kind: 'poll' | 'schedule'): void;
 }
 
 export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, ref) {
   const qc = useQueryClient();
   const { settings } = useChatSettings();
+  /** Entwürfe je Unterhaltung bzw. je Thread */
+  const draftKey = p.threadRootId ? `thread:${p.threadRootId}` : p.conversationId;
   /** Aktueller Inhalt als Markdown */
-  const [text, setText] = useState(() => drafts.get(p.conversationId) ?? '');
+  const [text, setText] = useState(() => drafts.get(draftKey) ?? '');
+  /** Thread-Antwort zusätzlich im Verlauf der Unterhaltung zeigen */
+  const [broadcast, setBroadcast] = useState(false);
+  /** Sprachnachricht wird aufgenommen */
+  const [recording, setRecording] = useState(false);
   const [pending, setPending] = useState<PendingFile[]>([]);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -103,7 +114,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
   const mentions = useMemo<MentionItem[] | null>(() => {
     if (!participants) return null;
     const people = participants
-      .filter((u) => u.id !== p.me && u.mention && !u.disabled)
+      .filter((u) => u.id !== p.me && u.mention && !u.disabled && !u.foreign)
       .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name, 'de'))
       .map((u): MentionItem => ({ handle: u.mention!, label: u.name, detail: `@${u.mention}`, user: u }));
     return [...allMentions(p.kind, p.source), ...people];
@@ -112,9 +123,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
   // Entwurf merken
   useEffect(() => {
     if (p.editing) return;
-    if (text) drafts.set(p.conversationId, text);
-    else drafts.delete(p.conversationId);
-  }, [text, p.conversationId, p.editing]);
+    if (text) drafts.set(draftKey, text);
+    else drafts.delete(draftKey);
+  }, [text, draftKey, p.editing]);
 
   // Bearbeiten: Text übernehmen, beim Beenden den vorherigen Entwurf zurückholen
   useEffect(() => {
@@ -202,7 +213,14 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
       : []),
     ...(hasCloud ? [{ label: 'Cloud-Link einfügen …', icon: <Link2 />, onClick: () => setCloudMode('link') }] : []),
     ...linkSources.map((s) => ({ label: s.label, icon: s.icon, onClick: () => setLinkSource(s.id) })),
+    ...(p.onPoll && caps.polls
+      ? [
+          { label: 'Umfrage erstellen …', icon: <BarChart3 />, onClick: () => p.onPoll!('poll') },
+          { label: 'Terminabstimmung …', icon: <CalendarClock />, onClick: () => p.onPoll!('schedule') },
+        ]
+      : []),
   ];
+  const attachMenu = hasCloud || linkSources.length > 0 || (!!p.onPoll && !!caps.polls);
 
   /** Link einer Link-Quelle an der Cursorposition einfügen */
   const insertLink = (name: string, url: string) => {
@@ -264,8 +282,14 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
     setPending([]);
     p.onCancelReply();
     lastTyping.current = 0;
+    const toMain = broadcast;
+    setBroadcast(false);
     try {
-      const msg = await chatApi.send(p.conversationId, body, { replyToId: reply?.id, uploadIds: files.filter((x) => x.upload).map((x) => x.upload!.id) });
+      const msg = await chatApi.send(p.conversationId, body, {
+        replyToId: reply?.id,
+        uploadIds: files.filter((x) => x.upload).map((x) => x.upload!.id),
+        ...(p.threadRootId ? { threadRootId: p.threadRootId, threadBroadcast: toMain } : {}),
+      });
       upsertMessage(qc, msg);
       applyNewMessage(qc, msg, p.me, false);
       p.onSent();
@@ -275,6 +299,31 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
       setPending((list) => (list.length ? list : files));
     }
   };
+
+  /** Sprachnachricht hochladen (zählt zum Chat-Kontingent, das der Server prüft) und senden */
+  const sendVoice = async (file: File, voice: ChatVoiceInfo) => {
+    const reply = p.replyTo;
+    try {
+      const upload = await uploadFile(file, file.name);
+      const msg = await chatApi.send(p.conversationId, '', {
+        replyToId: reply?.id,
+        uploadIds: [upload.id],
+        voice,
+        ...(p.threadRootId ? { threadRootId: p.threadRootId, threadBroadcast: broadcast } : {}),
+      });
+      upsertMessage(qc, msg);
+      applyNewMessage(qc, msg, p.me, false);
+      p.onCancelReply();
+      setBroadcast(false);
+      p.onSent();
+    } catch (err) {
+      toast.error(`Sprachnachricht nicht gesendet: ${errorMessage(err)}`);
+      throw err;
+    } finally {
+      setRecording(false);
+    }
+  };
+  const canVoice = !!caps.voice && !p.editing && canRecordVoice();
 
   // Aktuelle Fassung für die Tastenkürzel des Editors
   const submitRef = useRef(submit);
@@ -310,7 +359,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
             ) : (
               <>
                 <span className="font-medium">Antwort an {userName(p.replyTo!.senderId, p.users, p.me)}: </span>
-                <span className="text-muted">{previewOf(bodyOf(p.replyTo!), p.replyTo!.attachments.length)}</span>
+                <span className="text-muted">{previewOf(bodyOf(p.replyTo!), p.replyTo!.attachments)}</span>
               </>
             )}
           </span>
@@ -359,10 +408,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
       )}
 
       <div className="overflow-hidden rounded-2xl border border-input-border bg-input transition-[border-color,box-shadow] focus-within:border-primary focus-within:shadow-glow">
-        {showFormat && !preview && <FormatBar editor={editor} />}
+        {recording && <VoiceRecorder onCancel={() => setRecording(false)} onSend={sendVoice} />}
+        {showFormat && !preview && !recording && <FormatBar editor={editor} />}
         {/* Schmal (z. B. Seitenleiste): Editor oben über volle Breite, Werkzeuge + Senden darunter */}
-        <div className="flex flex-wrap items-end gap-1 p-1 @md:flex-nowrap">
-          {!p.editing && (hasCloud || linkSources.length > 0) ? (
+        <div className={cn('flex flex-wrap items-end gap-1 p-1 @md:flex-nowrap', recording && 'hidden')}>
+          {!p.editing && attachMenu ? (
             <Popover
               open={attachOpen}
               onOpenChange={setAttachOpen}
@@ -473,6 +523,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
               onMentionStart={() => setMentionOn(true)}
             />
           </div>
+          {canVoice && !preview && <MicButton onClick={() => setRecording(true)} />}
           <Button
             variant="primary"
             size="icon"
@@ -486,6 +537,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
           />
         </div>
       </div>
+      {p.threadRootId && !p.editing && (
+        <Checkbox className="mt-1.5 px-1 text-xs text-muted" checked={broadcast} onChange={setBroadcast} label="Auch in der Unterhaltung posten" />
+      )}
       <div className="mt-1 hidden justify-between gap-3 px-1 text-[11px] text-subtle @2xl:flex">
         <span>{preview ? 'Vorschau · Klicken, Enter oder Esc zum Bearbeiten' : hint}</span>
         <span>

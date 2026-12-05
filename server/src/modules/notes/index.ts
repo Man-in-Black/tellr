@@ -13,7 +13,10 @@ import { NOTE_COLORS, type Note, type NoteColor, type NoteInput, type NoteSummar
 import type { DB } from '../../core/db.js';
 import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
 import { defineModule } from '../../core/module.js';
+import type { TimelineQuery } from '../../core/hooks.js';
+import { addressTerms, likeTerm as timelineLike } from '../../core/timeline.js';
 import { parse } from '../../routes/util.js';
+import { notesKnowledgeSource } from './knowledge.js';
 
 const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
 /** Höchstgröße des HTML-Inhalts (eingefügte Bilder liegen als data:-URL darin) */
@@ -205,6 +208,33 @@ class NotesStore {
   }
 }
 
+/**
+ * Notizen zu einer Person bzw. Firma (Kontakt-Zeitstrahl): Verweis auf eine Mail von/an die Adresse
+ * bzw. Domain oder die Adresse im Text; bei Personen auch der volle Name im Titel.
+ */
+function notesFor(db: DB, userId: string, q: TimelineQuery): NoteSummary[] {
+  const terms = addressTerms(q, 10).map((t) => (t.includes('@') ? t : `@${t}`));
+  const conds: string[] = [];
+  const args: string[] = [];
+  for (const t of terms) {
+    conds.push(`lower(mail_ref_json) LIKE ? ESCAPE '\\' OR lower(text) LIKE ? ESCAPE '\\'`);
+    args.push(timelineLike(t), timelineLike(t));
+  }
+  const name = q.mode === 'person' ? (q.name ?? '').trim().toLowerCase() : '';
+  if (name.length >= 5 && name.includes(' ')) {
+    conds.push(`lower(title) LIKE ? ESCAPE '\\'`);
+    args.push(timelineLike(name));
+  }
+  if (!conds.length) return [];
+  const rows = db
+    .prepare(
+      `SELECT id, title, text, pinned, color, mail_ref_json, created_at, updated_at FROM notes
+       WHERE user_id = ? AND (${conds.join(' OR ')}) ORDER BY updated_at DESC LIMIT ?`,
+    )
+    .all(userId, ...args, Math.min(q.limit, 200)) as NoteRow[];
+  return rows.map(toSummary);
+}
+
 const mailRef = z
   .object({
     accountId: z.string().min(1).max(500),
@@ -234,6 +264,26 @@ export default defineModule({
   description: 'Formatierte Notizen in Tellr, anheften, farbig markieren, durchsuchen; Notizen aus E-Mails',
   features: ['notes'],
   migrations,
+
+  init(ctx) {
+    ctx.hooks.timelineSources.push({
+      id: 'notes',
+      label: 'Notizen',
+      type: 'note',
+      async fetch(userId, q) {
+        return notesFor(ctx.db, userId, q).map((n) => ({
+          id: n.id,
+          type: 'note' as const,
+          at: n.createdAt,
+          title: n.title || n.excerpt.slice(0, 80) || '(Ohne Titel)',
+          subtitle: n.mailRef?.subject ? `zur E-Mail „${n.mailRef.subject}“` : n.title ? n.excerpt.slice(0, 120) || null : null,
+          link: `/notes?id=${encodeURIComponent(n.id)}`,
+        }));
+      },
+    });
+    // Notizen als Wissensquelle im KI-Chat
+    ctx.hooks.knowledgeSources.push(notesKnowledgeSource(ctx.db));
+  },
 
   routes(app, ctx) {
     const store = (userId: string) => new NotesStore(ctx.db, userId);

@@ -52,6 +52,7 @@ import { safeDecodeURIComponent } from './mailto';
 import { MoveDialog } from './components/MoveDialog';
 import { useQueryClient } from '@tanstack/react-query';
 import { useIsMobile } from '@/lib/useIsMobile';
+import { SenderMenu } from '@/features/timeline/SenderMenu';
 
 export function MessageView({
   msgRef,
@@ -323,7 +324,9 @@ export function MessageView({
           <Avatar name={msg.from?.name} email={msg.from?.address} size={40} />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-baseline gap-x-2">
-              <span className="font-semibold">{msg.from?.name || msg.from?.address || '(unbekannt)'}</span>
+              <SenderMenu from={msg.from} className="font-semibold">
+                {msg.from?.name || msg.from?.address || '(unbekannt)'}
+              </SenderMenu>
               {msg.from?.name && <span className="text-sm text-muted">&lt;{msg.from.address}&gt;</span>}
             </div>
             <button type="button" className="flex items-center gap-1 text-left text-xs text-muted hover:text-fg" onClick={() => setShowDetails(!showDetails)}>

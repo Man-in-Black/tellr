@@ -70,18 +70,24 @@ async function pollAccount(acc: AccountRecord) {
 
 async function notifyNewMail(acc: AccountRecord, folderId: string, messages: MessageSummary[]) {
   const ctx = ctxRef!;
+  // Hooks (z. B. Mailregeln) dürfen einzelne Nachrichten stumm schalten bzw. trotz abgeschalteter Benachrichtigung melden
+  const suppressed = new Set<string>();
+  const forced = new Set<string>();
+  const notify = { suppress: (id: string) => void suppressed.add(id), force: (id: string) => void forced.add(id) };
   for (const h of ctx.hooks.newMail) {
     try {
-      await h({ userId: acc.userId, accountId: acc.id, folderId, messages });
+      await h({ userId: acc.userId, accountId: acc.id, folderId, messages, notify });
     } catch (err) {
       ctx.log.warn({ err }, 'newMail-Hook fehlgeschlagen');
     }
   }
-  if (acc.settings.notify === false) {
+  const muted = acc.settings.notify === false;
+  messages = messages.filter((m) => !suppressed.has(m.id) && (!muted || forced.has(m.id)));
+  if (!messages.length) {
     ctx.bus.publish(acc.userId, { type: 'mail.changed', accountId: acc.id, folderId });
     return;
   }
-  ctx.bus.publish(acc.userId, { type: 'mail.new', accountId: acc.id, folderId, messages });
+  ctx.bus.publish(acc.userId, { type: 'mail.new', accountId: acc.id, folderId, messages, ...(muted ? { forceNotify: true } : {}) });
   // Web Push an alle Geräte – unabhängig davon, ob irgendwo ein Tab offen ist. Ob angezeigt wird,
   // entscheidet der Service Worker je Gerät (nicht, wenn dort ein Tellr-Fenster sichtbar ist).
   if (pushStore.hasSubscriptions(acc.userId)) {

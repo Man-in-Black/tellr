@@ -100,6 +100,11 @@ export interface MailProvider {
   getSpecialFolderId(role: FolderRole): Promise<string | undefined>;
   /** Optional: Ordner-ID einer Standardrolle in einem weiteren (freigegebenen) Postfach */
   getMailboxFolderId?(mailboxId: string, role: FolderRole): Promise<string | undefined>;
+  /**
+   * Optional: Adresse des weiteren (freigegebenen) Postfachs, zu dem ein Ordner gehört; null/undefined = primäres
+   * Postfach des Kontos (Adresse = Konto-Adresse). Z. B. für den Team-Posteingang.
+   */
+  mailboxAddressOf?(folderId: string): string | null | undefined;
 
   /** Ordnerverwaltung (optional) */
   createFolder?(name: string, parentId?: string | null): Promise<{ id: string }>;

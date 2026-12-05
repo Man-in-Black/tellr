@@ -7,11 +7,13 @@
  */
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { Task, TaskChatRef, TaskInput, TaskList, TaskMailRef } from '@tellr/shared';
+import type { Task, TaskChatRef, TaskInput, TaskList, TaskMailRef, TaskStage } from '@tellr/shared';
 import type { DB } from '../../core/db.js';
 import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
 import { defineModule } from '../../core/module.js';
 import type { TasksProvider } from '../../core/providers.js';
+import type { TimelineQuery } from '../../core/hooks.js';
+import { addressTerms, likeTerm } from '../../core/timeline.js';
 import { parse } from '../../routes/util.js';
 
 /** Pseudo-Konto-ID der Quelle (echte Konto-IDs sind UUIDs) */
@@ -67,6 +69,14 @@ const migrations = [
     id: 'localtasks-003-list-kind',
     sql: `ALTER TABLE local_task_lists ADD COLUMN kind TEXT;`,
   },
+  {
+    // Board-Ansicht: Spalte (open | doing | done) und Reihenfolge innerhalb der Spalte
+    id: 'localtasks-004-stage',
+    sql: `
+      ALTER TABLE local_tasks ADD COLUMN stage TEXT;
+      ALTER TABLE local_tasks ADD COLUMN sort REAL;
+    `,
+  },
 ];
 
 /** Eigene Listen für verknüpfte Aufgaben: Art → Name beim Anlegen und Spalte des Verweises */
@@ -95,6 +105,8 @@ interface TaskRow {
   importance: string;
   mail_ref_json: string | null;
   chat_ref_json: string | null;
+  stage: string | null;
+  sort: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -110,6 +122,12 @@ function parseJson<T>(json: string | null): T | null {
   } catch {
     return null;
   }
+}
+
+/** Spalte passend zu „erledigt“: erledigt = done, sonst gespeicherte Spalte (done zählt dann als offen) */
+function stageOf(completed: boolean, stage: string | null | undefined): TaskStage {
+  if (completed) return 'done';
+  return stage === 'doing' ? 'doing' : 'open';
 }
 
 function toTask(r: TaskRow): Task {
@@ -129,7 +147,32 @@ function toTask(r: TaskRow): Task {
     updatedAt: r.updated_at,
     mailRef,
     chatRef,
+    stage: stageOf(!!r.completed, r.stage),
+    sort: r.sort,
   };
+}
+
+/**
+ * Aufgaben zu einer Person bzw. Firma (Kontakt-Zeitstrahl): Ursprungs-Mail von/an die Adresse bzw. Domain
+ * oder die Adresse in den Notizen; bei Personen auch der volle Name im Titel (z. B. „Rückruf: Max Muster“).
+ */
+function tasksFor(db: DB, userId: string, q: TimelineQuery): TaskRow[] {
+  const terms = addressTerms(q, 10).map((t) => (t.includes('@') ? t : `@${t}`));
+  const conds: string[] = [];
+  const args: string[] = [];
+  for (const t of terms) {
+    conds.push(`lower(mail_ref_json) LIKE ? ESCAPE '\\' OR lower(notes) LIKE ? ESCAPE '\\'`);
+    args.push(likeTerm(t), likeTerm(t));
+  }
+  const name = q.mode === 'person' ? (q.name ?? '').trim().toLowerCase() : '';
+  if (name.length >= 5 && name.includes(' ')) {
+    conds.push(`lower(title) LIKE ? ESCAPE '\\'`);
+    args.push(likeTerm(name));
+  }
+  if (!conds.length) return [];
+  return db
+    .prepare(`SELECT * FROM local_tasks WHERE user_id = ? AND (${conds.join(' OR ')}) ORDER BY completed, created_at DESC LIMIT ?`)
+    .all(userId, ...args, Math.min(q.limit, 200)) as TaskRow[];
 }
 
 /** Datenzugriff für einen Benutzer */
@@ -219,11 +262,11 @@ class LocalTasks implements TasksProvider {
       throw new AppError(413, 'tasks_quota', 'Speicher für Aufgabennotizen erschöpft – bitte alte Aufgaben löschen');
     }
     const id = randomUUID();
-    const completed = !!input.completed;
+    const completed = input.stage ? input.stage === 'done' : !!input.completed;
     this.db
       .prepare(
-        `INSERT INTO local_tasks (id, user_id, list_id, title, notes, due, completed, completed_at, importance, mail_ref_json, chat_ref_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO local_tasks (id, user_id, list_id, title, notes, due, completed, completed_at, importance, mail_ref_json, chat_ref_json, stage, sort)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -237,6 +280,8 @@ class LocalTasks implements TasksProvider {
         input.importance ?? 'normal',
         input.mailRef ? JSON.stringify(input.mailRef) : null,
         input.chatRef ? JSON.stringify(input.chatRef) : null,
+        stageOf(completed, input.stage),
+        input.sort ?? null,
       );
     return toTask(this.getTask(listId, id));
   }
@@ -262,10 +307,15 @@ class LocalTasks implements TasksProvider {
     if (input.importance !== undefined) set('importance', input.importance);
     if (input.mailRef !== undefined) set('mail_ref_json', input.mailRef ? JSON.stringify(input.mailRef) : null);
     if (input.chatRef !== undefined) set('chat_ref_json', input.chatRef ? JSON.stringify(input.chatRef) : null);
-    if (input.completed !== undefined && input.completed !== !!cur.completed) {
-      set('completed', input.completed ? 1 : 0);
-      set('completed_at', input.completed ? new Date().toISOString() : null);
+    // Spalte und „erledigt“ gehören zusammen: done ⇔ erledigt; Haken weg → zurück nach „Offen“
+    const completed = input.stage !== undefined ? input.stage === 'done' : input.completed;
+    if (completed !== undefined && completed !== !!cur.completed) {
+      set('completed', completed ? 1 : 0);
+      set('completed_at', completed ? new Date().toISOString() : null);
     }
+    if (input.stage !== undefined) set('stage', input.stage);
+    else if (completed !== undefined && completed !== !!cur.completed) set('stage', completed ? 'done' : 'open');
+    if (input.sort !== undefined) set('sort', input.sort);
     if (sets.length) {
       sets.push(`updated_at = ${NOW}`);
       this.db.prepare(`UPDATE local_tasks SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`).run(...vals, taskId, this.userId);
@@ -342,6 +392,28 @@ export default defineModule({
       manageable: true,
       available: () => true,
       provider: (userId) => new LocalTasks(ctx.db, userId),
+    });
+    // Kontakt-Zeitstrahl: Tellr-Aufgaben mit Mail-Verweis bzw. Adresse
+    ctx.hooks.timelineSources.push({
+      id: 'localtasks',
+      label: 'Aufgaben',
+      type: 'task',
+      async fetch(userId, q) {
+        return tasksFor(ctx.db, userId, q).map((r) => {
+          const t = toTask(r);
+          const due = t.due ? `fällig ${t.due.slice(8, 10)}.${t.due.slice(5, 7)}.${t.due.slice(0, 4)}` : null;
+          return {
+            id: t.id,
+            type: 'task' as const,
+            at: t.createdAt ?? r.created_at,
+            title: t.title || '(Ohne Titel)',
+            subtitle: [t.completed ? 'erledigt' : 'offen', due, t.mailRef?.subject ? `E-Mail „${t.mailRef.subject}“` : null].filter(Boolean).join(' · '),
+            open: !t.completed,
+            badge: t.importance === 'high' ? 'wichtig' : null,
+            link: `/tasks?${new URLSearchParams({ acc: LOCAL_TASKS_SOURCE_ID, list: t.listId, task: t.id }).toString()}`,
+          };
+        });
+      },
     });
   },
 });

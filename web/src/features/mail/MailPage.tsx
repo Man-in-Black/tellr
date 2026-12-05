@@ -4,6 +4,8 @@
  *   /mail/unified            gemeinsamer Posteingang
  *   /mail/flagged            markierte Nachrichten (alle Posteingänge)
  *   /mail/scheduled          geplanter Versand
+ *   /mail/snoozed            Wiedervorlage und „Warten auf Antwort“ (Modul mailtools)
+ *   /mail/newsletters        Newsletter aufräumen (Modul mailtools)
  *   /mail/search?q=…         kontoübergreifende Suche
  *     &account=<id>          … nur in einem Konto (alle Ordner inkl. Unterordnern)
  *     &from=<id>/<b64>       Ordner, aus dem gesucht wurde (Rückweg beim Leeren, Bereich „Ordner“)
@@ -29,6 +31,7 @@ import { safeDecodeURIComponent } from './mailto';
 import { useFolders, useOwnAddresses } from './hooks';
 import { MailSidebar } from './Sidebar';
 import { MessageList, type ListFilter, type SearchScope } from './MessageList';
+import { useListExtensionFilter } from './list-extensions';
 import {
   conversationTriage,
   isImportant,
@@ -49,6 +52,9 @@ import {
   type Conversation,
 } from './threads';
 import { ScheduledView } from './ScheduledView';
+import { SnoozedView } from '@/features/mailtools/SnoozedView';
+import { NewsletterView } from '@/features/mailtools/NewsletterView';
+import { openSnoozeDialog } from '@/features/mailtools/dialogs';
 import { useMailActions } from './actions';
 import { decodeMessageRef, encodeMessageRef } from './links';
 import { openComposer } from './compose/store';
@@ -75,6 +81,7 @@ export function MailPage() {
   const searchRef = useRef<HTMLInputElement>(null);
 
   const triageFeature = useFeature('triage');
+  const mailtools = useFeature('mailtools');
   const rawFilter = (params.get('filter') as ListFilter) || 'all';
   // „Wichtig“ filtert clientseitig nach KI-Triage – ohne Modul auf „Alle“ zurückfallen
   const filter: ListFilter = rawFilter === 'important' && !triageFeature ? 'all' : rawFilter;
@@ -88,7 +95,7 @@ export function MailPage() {
 
   /* ───────────── Ansicht aus URL ───────────── */
   const seg = loc.pathname.replace(/^\/mail\/?/, '').split('/');
-  const view: ListView | 'scheduled' = useMemo(() => {
+  const view: ListView | 'scheduled' | 'snoozed' | 'newsletters' = useMemo(() => {
     if (seg[0] === 'f' && seg[1] && seg[2]) {
       return {
         kind: 'folder',
@@ -100,11 +107,13 @@ export function MailPage() {
       };
     }
     if (seg[0] === 'scheduled') return 'scheduled';
+    if (mailtools && seg[0] === 'snoozed') return 'snoozed';
+    if (mailtools && seg[0] === 'newsletters') return 'newsletters';
     if (seg[0] === 'search') return { kind: 'search', q, accountId: params.get('account') || undefined };
     if (seg[0] === 'flagged') return { kind: 'unified', role: 'inbox', flaggedOnly: true };
     return { kind: 'unified', role: 'inbox', unreadOnly: filter === 'unread' || undefined, flaggedOnly: filter === 'flagged' || undefined };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loc.pathname, filter, q, params.get('account')]);
+  }, [loc.pathname, filter, q, params.get('account'), mailtools]);
 
   // Ordner, von dem aus gesucht wird – in der Suche über ?from= gemerkt
   const origin: { accountId: string; folderId: string } | undefined = useMemo(() => {
@@ -124,9 +133,9 @@ export function MailPage() {
   const currentFolder = typeof view === 'object' && view.kind === 'folder' ? folderData?.folders.find((f) => f.id === view.folderId) : undefined;
 
   /* ───────────── Liste ───────────── */
-  const listEnabled = view !== 'scheduled' && !(view.kind === 'search' && !view.q);
+  const listEnabled = typeof view === 'object' && !(view.kind === 'search' && !view.q);
   const list = useInfiniteQuery({
-    queryKey: mailKeys.list(view === 'scheduled' ? { kind: 'unified', role: 'inbox' } : view),
+    queryKey: mailKeys.list(typeof view === 'object' ? view : { kind: 'unified', role: 'inbox' }),
     queryFn: ({ pageParam }) => fetchListPage(view as ListView, pageParam),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
@@ -157,10 +166,13 @@ export function MailPage() {
   const allRows = useMemo(() => (threaded ? groupConversations(items) : items.map(single)), [items, threaded]);
   const own = useOwnAddresses();
   const listView = typeof view === 'object' && view.kind !== 'search';
+  // Zusatzfilter anderer Module (z. B. Team-Posteingang „Mir zugewiesen“), ebenfalls clientseitig
+  const extFilter = useListExtensionFilter();
   // Clientseitige Triage-Filter („Wichtig“ bzw. Priorität) – laden bei Bedarf weitere Seiten
-  const importantOnly = listView && (filter === 'important' || !!prioFilter);
+  const importantOnly = listView && (filter === 'important' || !!prioFilter || !!extFilter.active);
   const rows = useMemo(() => {
     let r = allRows;
+    if (listView && extFilter.active) r = extFilter.apply(r);
     if (listView && filter === 'important') r = r.filter((c) => isImportant(c.messages, own));
     if (listView && prioFilter) r = r.filter((c) => matchesPriorityFilter(conversationTriage(c.messages, own), prioFilter));
     if (sortByPriority) {
@@ -170,7 +182,7 @@ export function MailPage() {
       r = keyed.map((x) => x.c);
     }
     return r;
-  }, [allRows, listView, filter, prioFilter, sortByPriority, own]);
+  }, [allRows, listView, filter, prioFilter, sortByPriority, own, extFilter.active, extFilter.apply]);
   // Der Filter „Wichtig“ lädt beim Scrollen nur begrenzt nach (die Triage betrifft ohnehin neue Mails)
   const importantCapped = importantOnly && (list.data?.pages.length ?? 0) >= IMPORTANT_MAX_PAGES;
   // Wenige Treffer: weitere Seiten von selbst nachladen (auch wenn noch gar nichts sichtbar ist)
@@ -378,6 +390,11 @@ export function MailPage() {
         case 'u':
           if (targetRows.length) guard(toggleConversationSeen(qc, targetRows));
           break;
+        case 'b':
+          // Wiedervorlage (Modul mailtools): ausgewählte bzw. geöffnete Unterhaltung(en)
+          if (!mailtoolsRef.current || !targetRows.length) return;
+          openSnoozeDialog(targetRows.flatMap((c) => c.messages));
+          break;
         case 'j':
         case 'ArrowDown':
           goRelRef.current(1);
@@ -400,6 +417,8 @@ export function MailPage() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [actions, qc]);
+  const mailtoolsRef = useRef(mailtools);
+  mailtoolsRef.current = mailtools;
   const afterRemoveRef = useRef(afterRemove);
   afterRemoveRef.current = afterRemove;
   const goRelRef = useRef(goRelative);
@@ -429,8 +448,8 @@ export function MailPage() {
   };
 
   const listEl =
-    view === 'scheduled' ? (
-      <ScheduledView />
+    typeof view !== 'object' ? (
+      view === 'snoozed' ? <SnoozedView /> : view === 'newsletters' ? <NewsletterView /> : <ScheduledView />
     ) : (
       <MessageList
         title={title}
@@ -478,6 +497,7 @@ export function MailPage() {
               }
             : undefined
         }
+        extensionToolbar={listView ? extFilter.toolbar : undefined}
         footerHint={importantOnly ? (importantCapped ? `Nur die neuesten ${items.length} Nachrichten wurden durchsucht.` : undefined) : undefined}
       />
     );
@@ -540,7 +560,7 @@ export function MailPage() {
   );
 
   const content =
-    view === 'scheduled' ? (
+    typeof view !== 'object' ? (
       <div className="min-h-0 min-w-0 flex-1">{listEl}</div>
     ) : pane === 'off' ? (
       current ? (

@@ -1,0 +1,72 @@
+# Aufzeichnung von Anrufen (optional) über LiveKit Egress: nimmt den ganzen Anruf (alle Kacheln bzw. nur den Ton) als
+# Datei auf. Egress verbindet sich wie ein unsichtbarer Teilnehmer mit LiveKit und rendert den Raum in einem
+# Headless-Chrome – das braucht spürbar CPU (Richtwert: 2–4 Kerne je laufender Videoaufnahme, Ton deutlich weniger).
+# Voraussetzungen:
+#   - Anrufe sind eingerichtet (docker-compose.yml, Profil meet)
+#   - in der .env: LIVEKIT_EGRESS_ENABLED=true und LIVEKIT_REDIS_ADDRESS=redis:6379
+#     (LiveKit und Egress tauschen sich über Redis aus; ohne die Variable läuft LiveKit wie bisher ohne Redis)
+# Starten:
+#   docker compose -f docker-compose.yml -f docker-compose.egress.yml --profile meet up -d
+# (oder in der .env: COMPOSE_FILE=docker-compose.yml:docker-compose.egress.yml – zusammen mit TURN:
+#  COMPOSE_FILE=docker-compose.yml:docker-compose.turn.yml:docker-compose.egress.yml)
+# Danach unter Admin → Anrufe die Aufbewahrungsdauer festlegen. Aufnehmen können im Anruf, wer ihn gestartet hat, und
+# Admins der Gruppe; alle Teilnehmenden (auch Gäste) sehen „Aufnahme läuft“.
+#
+# Die Dateien landen im Volume tellr-recordings: Egress schreibt nach /out, Tellr liest (und löscht nach Ablauf der
+# Frist) unter /recordings. Egress läuft nicht als root – recordings-init macht das Volume für beide beschreibbar.
+services:
+  tellr:
+    environment:
+      MEET_RECORDINGS_DIR: /recordings
+      LIVEKIT_EGRESS_OUTPUT_DIR: /out
+    volumes:
+      - tellr-recordings:/recordings
+
+  livekit:
+    depends_on:
+      - redis
+
+  # Nur intern erreichbar (kein Port nach außen)
+  redis:
+    image: redis:7-alpine
+    container_name: tellr-redis
+    profiles: ["meet"]
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+
+  # Volume einmalig für Egress (eigener Benutzer) und Tellr (Benutzer node) beschreibbar machen
+  recordings-init:
+    image: busybox:1.36
+    profiles: ["meet"]
+    restart: "no"
+    command: ["sh", "-c", "chmod 0777 /out"]
+    volumes:
+      - tellr-recordings:/out
+
+  egress:
+    image: livekit/egress:${LIVEKIT_EGRESS_VERSION:-v1.15}
+    container_name: tellr-egress
+    profiles: ["meet"]
+    restart: unless-stopped
+    depends_on:
+      - redis
+      - livekit
+      - recordings-init
+    # Chrome im Container braucht mehr gemeinsamen Speicher als die 64 MB von Docker
+    shm_size: "1gb"
+    environment:
+      EGRESS_CONFIG_BODY: |
+        log_level: info
+        api_key: ${LIVEKIT_API_KEY:-tellr}
+        api_secret: ${LIVEKIT_API_SECRET:-}
+        ws_url: ws://livekit:7880
+        redis:
+          address: redis:6379
+        # Höchstens so viele Aufnahmen gleichzeitig annehmen (geschätzte CPU-Kosten je Aufnahme)
+        cpu_cost:
+          room_composite_cpu_cost: ${LIVEKIT_EGRESS_CPU_COST:-2.0}
+    volumes:
+      - tellr-recordings:/out
+
+volumes:
+  tellr-recordings:

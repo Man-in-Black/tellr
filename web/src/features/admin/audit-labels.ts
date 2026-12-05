@@ -21,6 +21,10 @@ const LABELS: Record<string, string> = {
   'admin.role_created': 'Rolle angelegt',
   'admin.role_updated': 'Rolle geändert',
   'admin.role_deleted': 'Rolle gelöscht',
+  'admin.tenant_created': 'Mandant angelegt',
+  'admin.tenant_updated': 'Mandant geändert',
+  'admin.tenant_deleted': 'Mandant gelöscht',
+  'admin.user_moved': 'Benutzer in anderen Mandanten verschoben',
   'chat.guest_invited': 'Gast eingeladen',
   'chat.guest_invite_revoked': 'Gast-Einladung widerrufen',
   'chat.guest_joined': 'Gast beigetreten',
@@ -70,6 +74,16 @@ const LABELS: Record<string, string> = {
   'meet.config_updated': 'Anruf-Anbindung (LiveKit) geändert',
   'meet.meeting_created': 'Meeting-Link angelegt',
   'meet.meeting_deleted': 'Meeting-Link gelöscht',
+  'backup.config_updated': 'Server-Sicherung: Einstellungen geändert',
+  'backup.passphrase_changed': 'Server-Sicherung: Passphrase geändert',
+  'backup.run_started': 'Server-Sicherung gestartet',
+  'backup.run_succeeded': 'Server-Sicherung erstellt',
+  'backup.run_failed': 'Server-Sicherung fehlgeschlagen',
+  'backup.pruned': 'Alte Server-Sicherungen entfernt',
+  'meet.recording_started': 'Anruf-Aufnahme gestartet',
+  'meet.recording_stopped': 'Anruf-Aufnahme beendet',
+  'meet.recording_deleted': 'Anruf-Aufnahme gelöscht',
+  'meet.recording_transcribed': 'Anruf-Aufnahme transkribiert',
 };
 
 export function auditLabel(action: string): string {

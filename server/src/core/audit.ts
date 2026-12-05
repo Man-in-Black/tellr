@@ -19,17 +19,29 @@ export const audit = {
   log(action: string, opts: { req?: FastifyRequest; actorId?: string | null; userId?: string | null; details?: Record<string, unknown> } = {}) {
     try {
       const actor = opts.actorId !== undefined ? opts.actorId : ((opts.req as { user?: { id: string } } | undefined)?.user?.id ?? null);
+      const target = opts.userId ?? actor;
+      // Mandant zum Zeitpunkt: der betroffenen Person (ohne Zielperson: der handelnden). Betrifft es einen Super-Admin
+      // (auch Super-Admin-Aktionen ohne Zielperson), bleibt der Mandant leer → nur für Super-Admins sichtbar.
+      const t = target
+        ? (getDb().prepare('SELECT is_admin, tenant_id FROM users WHERE id = ?').get(target) as { is_admin: number; tenant_id: string } | undefined)
+        : undefined;
+      const tenantId = t && !t.is_admin ? t.tenant_id : null;
       getDb()
-        .prepare('INSERT INTO audit_log (action, actor_id, user_id, ip, details_json) VALUES (?, ?, ?, ?, ?)')
-        .run(action, actor, opts.userId ?? actor, opts.req?.ip ?? null, opts.details ? clipDetails(JSON.stringify(opts.details)) : null);
+        .prepare('INSERT INTO audit_log (action, actor_id, user_id, ip, details_json, tenant_id) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(action, actor, target, opts.req?.ip ?? null, opts.details ? clipDetails(JSON.stringify(opts.details)) : null, tenantId);
     } catch {
       /* Audit darf nie den eigentlichen Vorgang verhindern */
     }
   },
 
-  list(q: { limit?: number; offset?: number; userId?: string; action?: string } = {}): { items: AuditEntry[]; total: number } {
+  /** tenantId: nur Einträge, die beim Schreiben diesem Mandanten zugeordnet wurden (siehe log) */
+  list(q: { limit?: number; offset?: number; userId?: string; action?: string; tenantId?: string } = {}): { items: AuditEntry[]; total: number } {
     const where: string[] = [];
     const args: unknown[] = [];
+    if (q.tenantId) {
+      where.push('a.tenant_id = ?');
+      args.push(q.tenantId);
+    }
     if (q.userId) {
       where.push('(a.user_id = ? OR a.actor_id = ?)');
       args.push(q.userId, q.userId);

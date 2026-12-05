@@ -2,10 +2,12 @@ import type { AccountTypeInfo } from './accounts';
 import type { EmailAddress } from './common';
 import type { CalendarEvent, CalendarPerson } from './pim';
 import type { MessageSummary } from './mail';
-import type { ChatCall, ChatMessage, ChatPresence, ChatRing } from './chat';
+import type { ChatCall, ChatMessage, ChatPresence, ChatRing, ChatUserStatus } from './chat';
 import type { TriageInfo } from './triage';
 import type { ThreeCxIncomingCall } from './telephony';
 import type { MeetCallState } from './meet';
+import type { TeamComment, TeamInboxInfo, TeamPresence } from './teaminbox';
+import type { FollowUp, SnoozedItem } from './mailtools';
 
 export interface User {
   id: string;
@@ -23,6 +25,8 @@ export interface User {
   ssoLinked?: boolean;
   /** Gast (per Einladung): nur Chat und Anrufe, sieht nur Personen aus gemeinsamen Chats und Gruppen */
   isGuest?: boolean;
+  /** Mandant (Firma/Team in dieser Instanz); Standardmandant „default“ */
+  tenantId?: string;
   /**
    * Berechtigungen aus Rollen (z. B. "mailcow.manage") – nur in /api/app gesetzt. Super-Admins (isAdmin)
    * dürfen ohnehin alles; die Liste ist für sie leer.
@@ -156,6 +160,10 @@ export interface UserSettings {
     model?: string | null;
     /** Gespeicherte KI-Chats nach so vielen Tagen ohne Aktivität löschen (0 = nie) */
     chatRetentionDays?: number;
+    /** „Antwort vorschlagen“: frühere eigene Antworten auf ähnliche Mails einbeziehen (Standard im Dialog) */
+    replyPastReplies?: boolean;
+    /** „Antwort vorschlagen“: standardmäßig einbezogene Wissensquellen (IDs aus GET /api/ai/knowledge-sources) */
+    replySources?: string[];
   };
   /** Freier Bereich für Modul-Einstellungen */
   modules?: Record<string, unknown>;
@@ -191,7 +199,8 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
 export type ServerEvent =
   | { type: 'hello'; time: string }
   | { type: 'ping'; time: string }
-  | { type: 'mail.new'; accountId: string; folderId: string; messages: MessageSummary[] }
+  /** forceNotify: Mailregel „Benachrichtigen“ – auch bei Konten ohne Benachrichtigung anzeigen */
+  | { type: 'mail.new'; accountId: string; folderId: string; messages: MessageSummary[]; forceNotify?: boolean }
   | { type: 'mail.changed'; accountId: string; folderId?: string }
   /** KI-Triage abgeschlossen bzw. korrigiert (triage null = Einordnung entfernt) */
   | { type: 'mail.triage'; accountId: string; items: { id: string; folderId: string; triage: TriageInfo | null }[] }
@@ -206,6 +215,8 @@ export type ServerEvent =
   | { type: 'chat.read'; conversationId: string; userId: string; seq: number }
   | { type: 'chat.typing'; conversationId: string; userId: string }
   | { type: 'chat.presence'; userId: string; online: boolean; presence?: ChatPresence }
+  /** Statusnachricht einer Person geändert (null = keiner) */
+  | { type: 'chat.status'; userId: string; status: ChatUserStatus | null }
   /** Status einer Verbindung zu Mattermost/Talk geändert (Liste neu laden) */
   | { type: 'chat.connection'; connectionId: string; status: 'connecting' | 'ok' | 'error'; error?: string | null }
   /** Abschnitte/Favoriten eines verbundenen Dienstes geändert (neu laden) */
@@ -221,7 +232,21 @@ export type ServerEvent =
   /** Zeiterfassung: eigene Einträge, gemeinsame Kunden/Projekte/Tätigkeiten oder Import-Fortschritt geändert */
   | { type: 'timetrack.changed'; scope: 'entries' | 'masterdata' | 'import' }
   /** Notiz angelegt, geändert oder gelöscht (andere Fenster/Geräte); clientId = auslösender Browser-Tab */
-  | { type: 'notes.changed'; id: string; removed?: boolean; clientId?: string };
+  | { type: 'notes.changed'; id: string; removed?: boolean; clientId?: string }
+  /** Terminbuchung: neue Buchung bzw. Storno (summary = kurzer Text für die Meldung) */
+  | { type: 'booking.changed'; bookingId: string; kind: 'new' | 'cancelled'; summary: string }
+  /** Team-Posteingang: Zuweisung oder Status einer Nachricht geändert (auch als Webhook) */
+  | { type: 'teaminbox.changed'; boxId: string; boxAddress: string; key: string; change: 'assigned' | 'status'; info: TeamInboxInfo; subject?: string; byUserId: string | null }
+  /** Team-Posteingang: neuer bzw. gelöschter interner Kommentar (comment null = gelöscht) */
+  | { type: 'teaminbox.comment'; boxId: string; key: string; comments: number; comment: TeamComment | null; commentId: string }
+  /** Team-Posteingang: wer sieht sich die Nachricht gerade an bzw. antwortet (flüchtig) */
+  | { type: 'teaminbox.presence'; boxId: string; key: string; presence: TeamPresence[] }
+  /** Team-Posteingang: persönliche Benachrichtigung (Zuweisung, Erwähnung) */
+  | { type: 'teaminbox.notify'; boxId: string; key: string; title: string; body?: string }
+  /** Wiedervorlagen geändert; woken = eben fällig gewordene (Benachrichtigung) */
+  | { type: 'mail.snooze'; woken?: SnoozedItem[] }
+  /** Nachfassen geändert; due = eben fällig gewordene (keine Antwort erhalten) */
+  | { type: 'mail.followup'; due?: FollowUp[] };
 
 /* ───────────────────────────── KI ───────────────────────────── */
 
@@ -253,6 +278,8 @@ export interface AiRequest {
   model?: string;
   /** Ergebnis als HTML (für den Editor) statt reinem Text */
   html?: boolean;
+  /** Hintergrundwissen (frühere eigene Antworten, Wiki …) aus POST /api/ai/reply-context – nur bei reply */
+  background?: string;
 }
 
 /* ── KI-Chat ── */
@@ -276,9 +303,65 @@ export interface AiChatRequest {
   context?: AiChatContext;
   /** Postfach (Suchindex bzw. Live-Suche) nach passenden Mails durchsuchen und als Quellen mitgeben */
   searchMailbox?: boolean;
-  /** Wissensquellen (z. B. BookStack-Wiki) durchsuchen und Treffer als Quellen mitgeben */
+  /** Veraltet (ältere Clients): Wiki durchsuchen – entspricht knowledgeSources = ['bookstack'] */
   searchKnowledge?: boolean;
+  /** IDs der einzubeziehenden Wissensquellen (Wiki, Notizen, Team-Chat, Aufgaben, Kalender …) */
+  knowledgeSources?: string[];
+  /** Wochenrückblick: Daten dieses Zeitraums (wichtige Mails, erledigte Aufgaben, Termine, Zeiteinträge) zusammenfassen */
+  review?: { start: string; end: string };
+  /** Zeitzone des Browsers (IANA), für Datumsangaben und relative Zeiträume */
+  timeZone?: string;
   model?: string;
+}
+
+/** Eine Wissensquelle, die der Benutzer im KI-Chat (und für Antwortvorschläge) einschalten kann */
+export interface AiKnowledgeSourceInfo {
+  id: string;
+  /** Anzeigename, z. B. „Wiki“, „Notizen“ */
+  name: string;
+  /** Symbol (Kebab-Case, z. B. 'book-open', 'sticky-note', 'calendar') – unbekannte Namen zeigen ein Standardsymbol */
+  icon?: string;
+  /** Kurzbeschreibung (Tooltip) */
+  description?: string;
+  /** Quelle arbeitet mit Zeiträumen (Kalender, Aufgaben) statt nur mit Stichwörtern */
+  timeBased?: boolean;
+  /** Interne Inhalte (z. B. Team-Chat) – für Antwortvorschläge nicht vorausgewählt, nur ausdrücklich wählbar */
+  internal?: boolean;
+}
+
+/** Quelle, die in einen Antwortvorschlag eingeflossen ist (frühere eigene Antwort oder Wissenstreffer) */
+export interface AiUsedSource {
+  kind: 'reply' | 'knowledge';
+  title: string;
+  /** Name der Quelle, z. B. „Gesendet“, „Wiki“ */
+  source: string;
+  /** Link: intern (beginnt mit „/“) oder extern (http/https) */
+  url?: string;
+  /** Bei früheren Antworten: die gesendete Mail */
+  ref?: { accountId: string; folderId: string; id: string };
+  date?: string;
+  icon?: string;
+}
+
+/** POST /api/ai/reply-context: Hintergrund für „Antwort vorschlagen“ sammeln */
+export interface AiReplyContextRequest {
+  /** Die Mail (bzw. der Verlauf), auf die geantwortet wird – für die Stichwörter der Suche */
+  text: string;
+  /** Absenderadresse der Mail */
+  from?: string;
+  subject?: string;
+  pastReplies: boolean;
+  sources: string[];
+  timeZone?: string;
+  model?: string;
+}
+
+export interface AiReplyContextResult {
+  /** Fertiger Hintergrundtext für AiRequest.background */
+  background: string;
+  sources: AiUsedSource[];
+  /** Quellen, die nicht durchsucht werden konnten */
+  failed?: string[];
 }
 
 /** Eine Seite einer Wissensquelle (z. B. Wiki), die als Quelle in die Antwort eingeflossen ist */
@@ -291,6 +374,11 @@ export interface AiKnowledgeSource {
   location?: string;
   /** Name der Quelle, z. B. „BookStack“ */
   source: string;
+  /** ID der Quelle (für das Symbol) */
+  sourceId?: string;
+  icon?: string;
+  /** Datum des Treffers (Termin, Nachricht, Aufgabe …) */
+  date?: string;
 }
 
 /** Eine Mail, die als Quelle in die Antwort eingeflossen ist */
@@ -310,7 +398,7 @@ export interface AiChatSource {
 export type AiChatEvent =
   | { t: 'status'; text: string }
   | { t: 'sources'; items: AiChatSource[]; query: string }
-  | { t: 'knowledge'; items: AiKnowledgeSource[]; query: string }
+  | { t: 'knowledge'; items: AiKnowledgeSource[]; query: string; failed?: string[] }
   | { t: 'delta'; v: string }
   | { t: 'error'; message: string }
   | { t: 'done' };
@@ -340,8 +428,10 @@ export interface AiChatRecord {
   /** Nachricht, auf die "Als Antwort" antwortet */
   replyRef?: { accountId: string; folderId: string; id: string } | null;
   searchMailbox: boolean;
-  /** Wissensquellen (z. B. Wiki) einbeziehen */
+  /** Wissensquellen (z. B. Wiki) einbeziehen – veraltet, siehe knowledgeSources */
   searchKnowledge?: boolean;
+  /** Eingeschaltete Wissensquellen (IDs) */
+  knowledgeSources?: string[];
   model?: string | null;
   messages: AiChatStoredMessage[];
   createdAt: string;

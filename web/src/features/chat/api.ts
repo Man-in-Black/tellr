@@ -18,9 +18,14 @@ import {
   type ChatInviteCreated,
   type ChatMessage,
   type ChatMessagePage,
+  type ChatMyStatus,
+  type ChatPollInput,
   type ChatRevokedConversation,
   type ChatSettings,
+  type ChatStatusInput,
+  type ChatThreadPage,
   type ChatUser,
+  type ChatVoiceInfo,
 } from '@tellr/shared';
 import { api, apiUrl } from '@/lib/api';
 import { useAppInfo, useFeature, useSettings, useUpdateSettings } from '@/lib/queries';
@@ -37,6 +42,8 @@ export const chatKeys = {
   participants: (id: string) => ['chat', 'participants', id] as const,
   remoteUsers: (connectionId: string, q: string) => ['chat', 'remote-users', connectionId, q] as const,
   flagged: ['chat', 'flagged'] as const,
+  thread: (rootId: string) => ['chat', 'thread', rootId] as const,
+  myStatus: ['chat', 'my-status'] as const,
 };
 
 /** Ungelesen für die Anzeige: echte Zahl, mindestens 1 bei „als ungelesen markiert“ */
@@ -62,7 +69,19 @@ function describe(v: unknown): string {
 }
 
 /** Tellr-Chat: alles erlaubt; verbundene Dienste melden ihre Möglichkeiten selbst */
-export const FULL_CAPS: ChatCapabilities = { edit: true, delete: true, react: true, reply: true, files: true, typing: true, readReceipts: true, manage: true };
+export const FULL_CAPS: ChatCapabilities = {
+  edit: true,
+  delete: true,
+  react: true,
+  reply: true,
+  files: true,
+  typing: true,
+  readReceipts: true,
+  manage: true,
+  threads: true,
+  polls: true,
+  voice: true,
+};
 export const capsOf = (c: ChatConversation): ChatCapabilities => c.capabilities ?? FULL_CAPS;
 export const isExternal = (id: string | null | undefined) => !!id && id.startsWith('x~');
 
@@ -141,7 +160,22 @@ export function useRevokedConversations() {
 /** Ungelesene Nachrichten aller nicht stummgeschalteten Unterhaltungen (Badge in der Navigation) */
 export function useUnreadTotal(): number {
   const { data } = useConversations();
-  return useMemo(() => (data ?? []).reduce((n, c) => n + (c.muted ? 0 : unreadOf(c)), 0), [data]);
+  return useMemo(() => (data ?? []).reduce((n, c) => n + (c.muted ? 0 : unreadOf(c) + (c.threadUnread ?? 0)), 0), [data]);
+}
+
+/** Thread: Ausgangsnachricht und Antworten */
+export function useThread(rootId: string | null) {
+  return useQuery({
+    queryKey: chatKeys.thread(rootId ?? ''),
+    queryFn: ({ signal }) => api<ChatThreadPage>(`/chat/messages/${encodeURIComponent(rootId ?? '')}/thread`, { signal }),
+    enabled: !!rootId,
+    staleTime: 5 * 60_000,
+  });
+}
+
+/** Eigener Status (manuell und angezeigt) */
+export function useMyStatus(enabled = true) {
+  return useQuery({ queryKey: chatKeys.myStatus, queryFn: () => api<ChatMyStatus>('/chat/status'), staleTime: 60_000, enabled });
 }
 
 export function useMessages(conversationId: string) {
@@ -208,8 +242,21 @@ export const chatApi = {
     api<ChatConversation>(`/chat/conversations/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}`, { method: 'PATCH', body: { role } }),
   dismissRevoked: (id: string) => api(`/chat/conversations/revoked/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   removeMember: (id: string, userId: string) => api(`/chat/conversations/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}`, { method: 'DELETE' }),
-  send: (id: string, body: string, opts: { replyToId?: string | null; uploadIds?: string[] } = {}) =>
-    api<ChatMessage>(`/chat/conversations/${encodeURIComponent(id)}/messages`, { body: { body, ...opts } }),
+  send: (
+    id: string,
+    body: string,
+    opts: { replyToId?: string | null; uploadIds?: string[]; threadRootId?: string | null; threadBroadcast?: boolean; voice?: ChatVoiceInfo | null } = {},
+  ) => api<ChatMessage>(`/chat/conversations/${encodeURIComponent(id)}/messages`, { body: { body, ...opts } }),
+  /* Umfragen */
+  createPoll: (id: string, input: ChatPollInput) => api<ChatMessage>(`/chat/conversations/${encodeURIComponent(id)}/polls`, { body: input }),
+  vote: (messageId: string, optionIds: string[]) => api<ChatMessage>(`/chat/messages/${encodeURIComponent(messageId)}/poll/vote`, { method: 'PUT', body: { optionIds } }),
+  closePoll: (messageId: string) => api<ChatMessage>(`/chat/messages/${encodeURIComponent(messageId)}/poll/close`, { method: 'POST', body: {} }),
+  /* Threads */
+  threadRead: (rootId: string, seq?: number) => api(`/chat/messages/${encodeURIComponent(rootId)}/thread/read`, { body: seq ? { seq } : {} }),
+  threadFollow: (rootId: string, follow: boolean) => api<ChatMessage>(`/chat/messages/${encodeURIComponent(rootId)}/thread/follow`, { method: 'PUT', body: { follow } }),
+  /* Status */
+  setStatus: (input: ChatStatusInput) => api<ChatMyStatus>('/chat/status', { method: 'PUT', body: input }),
+  clearStatus: () => api<ChatMyStatus>('/chat/status', { method: 'DELETE' }),
   edit: (messageId: string, body: string) => api<ChatMessage>(`/chat/messages/${encodeURIComponent(messageId)}`, { method: 'PATCH', body: { body } }),
   remove: (messageId: string) => api<ChatMessage>(`/chat/messages/${encodeURIComponent(messageId)}`, { method: 'DELETE' }),
   react: (messageId: string, emoji: string) => api<ChatMessage>(`/chat/messages/${encodeURIComponent(messageId)}/reactions`, { body: { emoji } }),
@@ -230,9 +277,28 @@ export const chatApi = {
 
 /* ───────────────────────────── Cache-Pflege ───────────────────────────── */
 
-/** Nachricht einfügen oder ersetzen (dedupliziert über die ID – Antwort und SSE kommen beide an) */
+/** Echtzeit-Ereignisse kennen meine Markierung nicht → bisherigen Stand behalten */
+const keepFlag = (m: ChatMessage, prev: ChatMessage | undefined): ChatMessage =>
+  m.flagged === undefined && prev?.flagged !== undefined ? { ...m, flagged: prev.flagged } : m;
+
+/**
+ * Nachricht einfügen oder ersetzen (dedupliziert über die ID – Antwort und SSE kommen beide an).
+ * Thread-Antworten landen im Thread-Cache und nur mit „auch in der Unterhaltung“ im Verlauf;
+ * Ausgangsnachrichten werden zusätzlich im geöffneten Thread aktualisiert.
+ */
 export function upsertMessage(qc: QueryClient, m: ChatMessage | null | undefined) {
   if (!isMessage(m)) return;
+  // Thread-Cache: Antwort einfügen bzw. ersetzen, Ausgangsnachricht ersetzen
+  const threadKey = chatKeys.thread(m.threadRootId ?? m.id);
+  qc.setQueryData<ChatThreadPage>(threadKey, (data) => {
+    if (!data?.root) return data;
+    if (data.root.id === m.id) return { ...data, root: keepFlag(m, data.root) };
+    if (!m.threadRootId) return data;
+    const idx = data.items.findIndex((x) => x.id === m.id);
+    if (idx >= 0) return { ...data, items: data.items.map((x, i) => (i === idx ? keepFlag(m, x) : x)) };
+    return { ...data, items: [...data.items, m].sort((a, b) => a.seq - b.seq) };
+  });
+  if (m.threadRootId && !m.threadBroadcast) return;
   qc.setQueryData<MessagesData>(chatKeys.messages(m.conversationId), (data) => {
     if (!data?.pages?.length) return data;
     let found = false;
@@ -242,11 +308,13 @@ export function upsertMessage(qc: QueryClient, m: ChatMessage | null | undefined
       if (idx === -1) return p;
       found = true;
       const items = list.slice();
-      // Echtzeit-Ereignisse kennen meine Markierung nicht → bisherigen Stand behalten
-      items[idx] = m.flagged === undefined && list[idx]?.flagged !== undefined ? { ...m, flagged: list[idx]!.flagged } : m;
+      items[idx] = keepFlag(m, list[idx]);
       return { ...p, items };
     });
     if (found) return { ...data, pages };
+    // Ältere, nicht geladene Nachricht geändert (z. B. Thread-Zähler einer alten Ausgangsnachricht): nicht einfügen
+    const oldest = pages[pages.length - 1];
+    if (oldest?.hasMore && oldest.items?.[0] && m.seq < oldest.items[0].seq) return data;
     const newest = pages[0]!;
     const items = [...(newest?.items ?? []), m].sort((a, b) => a.seq - b.seq);
     return { ...data, pages: [{ ...newest, items }, ...pages.slice(1)] };
@@ -258,6 +326,12 @@ export function setMessageFlag(qc: QueryClient, conversationId: string, messageI
   qc.setQueryData<MessagesData>(chatKeys.messages(conversationId), (data) =>
     data?.pages
       ? { ...data, pages: data.pages.map((p) => (p?.items?.some((x) => x?.id === messageId) ? { ...p, items: p.items.map((x) => (x?.id === messageId ? { ...x, flagged } : x)) } : p)) }
+      : data,
+  );
+  // Geöffnete Threads (Ausgangsnachricht oder Antwort)
+  qc.setQueriesData<ChatThreadPage>({ queryKey: ['chat', 'thread'] }, (data) =>
+    data?.root && (data.root.id === messageId || data.items.some((x) => x.id === messageId))
+      ? { root: data.root.id === messageId ? { ...data.root, flagged } : data.root, items: data.items.map((x) => (x.id === messageId ? { ...x, flagged } : x)) }
       : data,
   );
   patchConversations(qc, (l) =>
@@ -277,6 +351,8 @@ export function replaceConversation(qc: QueryClient, conv: ChatConversation) {
 export function applyNewMessage(qc: QueryClient, m: ChatMessage, me: string | undefined, countUnread: boolean): boolean {
   const list = qc.getQueryData<ChatConversation[]>(chatKeys.conversations);
   if (!list?.some((c) => c.id === m.conversationId)) return false;
+  // Reine Thread-Antworten ändern weder letzte Nachricht noch Zähler der Unterhaltung
+  if (m.threadRootId && !m.threadBroadcast) return true;
   patchConversations(qc, (l) =>
     l.map((c) => {
       if (c.id !== m.conversationId) return c;
@@ -317,9 +393,13 @@ export function conversationTitle(c: ChatConversation, me: string | undefined, u
   return (other && users.get(other)?.name) || c.name || 'Ehemaliger Benutzer';
 }
 
-/** Router-Pfad einer Unterhaltung – IDs verbundener Dienste können "/", "?" oder "#" enthalten, daher kodiert */
-export function chatPath(conversationId: string, seq?: number | null): string {
-  return `/chat/${encodeURIComponent(conversationId)}${seq ? `?m=${seq}` : ''}`;
+/** Router-Pfad einer Unterhaltung – IDs verbundener Dienste können "/", "?" oder "#" enthalten, daher kodiert. thread: Thread öffnen */
+export function chatPath(conversationId: string, seq?: number | null, thread?: string | null): string {
+  const q = new URLSearchParams();
+  if (seq) q.set('m', String(seq));
+  if (thread) q.set('t', thread);
+  const qs = q.toString();
+  return `/chat/${encodeURIComponent(conversationId)}${qs ? `?${qs}` : ''}`;
 }
 
 /** Direktnachricht mit einem Gastkonto? (Gäste wählen ihren Namen selbst → Abzeichen „Gast“ vor dem Titel) */
@@ -403,7 +483,7 @@ export function useTyping(conversationId: string): string[] {
  * Tellr-Anrufs – dessen Fenster meldet neue Nachrichten selbst (Hinweis + Zähler am Chat-Knopf), solange
  * Tellr sichtbar ist; es verdeckt die Unterhaltung, auch wenn sie dahinter geöffnet ist.
  */
-export const activeChat = { id: null as string | null, call: null as string | null };
+export const activeChat = { id: null as string | null, call: null as string | null, thread: null as string | null };
 
 /* ───────────────────────────── Entwürfe ───────────────────────────── */
 

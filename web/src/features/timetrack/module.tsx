@@ -5,15 +5,19 @@
 import { lazy, Suspense } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Timer } from 'lucide-react';
-import type { WebModule } from '@/modules/types';
+import type { EventExtensionProps, WebModule } from '@/modules/types';
 import { Skeleton } from '@/components/ui';
 import { useServerEvent } from '@/lib/events';
 import { TimerNavStatus, TimerPanelStatus } from './status';
+import { useDayCloseSettings } from './day-close-api';
 
 const PageLazy = lazy(() => import('./TimePage').then((m) => ({ default: m.TimePage })));
 const PanelLazy = lazy(() => import('./TimePanel').then((m) => ({ default: m.TimePanel })));
 const SettingsLazy = lazy(() => import('./KimaiImport').then((m) => ({ default: m.TimetrackSettingsSection })));
 const AdminLazy = lazy(() => import('./TimetrackAdmin').then((m) => ({ default: m.TimetrackAdminSection })));
+const HomeWidgetLazy = lazy(() => import('./HomeWidget').then((m) => ({ default: m.TimetrackHomeWidget })));
+const BookEventLazy = lazy(() => import('./BookEvent').then((m) => ({ default: m.BookEventTimeButton })));
+const EventEndLazy = lazy(() => import('./BookEvent').then((m) => ({ default: m.EventEndWatcher })));
 
 const Fallback = () => <Skeleton className="m-4 h-40 rounded-2xl" />;
 
@@ -37,6 +41,26 @@ function TimetrackAdmin() {
   return (
     <Suspense fallback={<Fallback />}>
       <AdminLazy />
+    </Suspense>
+  );
+}
+
+/** Knopf „Als Zeit buchen“ im Termin-Detail */
+function BookEventAction(props: EventExtensionProps) {
+  return (
+    <Suspense fallback={null}>
+      <BookEventLazy {...props} />
+    </Suspense>
+  );
+}
+
+/** „Zeit buchen?“ nach Terminende – nur mit Einstellung (Vorgabe aus) */
+function EventEndService() {
+  const { settings } = useDayCloseSettings();
+  if (!settings.bookAfterEvent) return null;
+  return (
+    <Suspense fallback={null}>
+      <EventEndLazy />
     </Suspense>
   );
 }
@@ -75,7 +99,9 @@ const mod: WebModule = {
   ],
   settings: [{ id: 'timetrack', label: 'Zeiterfassung', icon: Timer, order: 70, component: TimetrackSettings }],
   admin: [{ id: 'timetrack', label: 'Zeiterfassung', icon: Timer, order: 58, component: TimetrackAdmin, permission: 'timetrack.config' }],
-  services: [TimetrackSync],
+  services: [TimetrackSync, EventEndService],
+  homeWidgets: [{ id: 'timetrack', title: 'Zeiterfassung', order: 50, component: HomeWidgetLazy }],
+  eventActions: [BookEventAction],
 };
 
 export default mod;

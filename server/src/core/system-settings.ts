@@ -89,6 +89,22 @@ export const SERVICE_FIELDS: { [K in ServiceKey]: Record<keyof ServiceConfig[K],
     adminGroup: { type: 'string', env: ['OIDC_ADMIN_GROUP'] },
     logoutAtProvider: { type: 'boolean', env: ['OIDC_LOGOUT_AT_PROVIDER'] },
   },
+  transcription: {
+    enabled: { type: 'boolean', env: ['TRANSCRIBE_ENABLED'] },
+    url: { type: 'string', env: ['TRANSCRIBE_URL'], validate: urlCheck, sendsSecret: 'apiKey' },
+    model: { type: 'string', env: ['TRANSCRIBE_MODEL'] },
+    apiKey: { type: 'secret', env: ['TRANSCRIBE_API_KEY'] },
+    language: {
+      type: 'string',
+      env: ['TRANSCRIBE_LANGUAGE'],
+      validate: (v) => (typeof v === 'string' && v !== '' && !/^(auto|[a-z]{2,3})$/i.test(v) ? 'Sprache als ISO-Code angeben, z. B. de oder en (auto = automatisch erkennen)' : null),
+    },
+    maxMb: {
+      type: 'number',
+      env: ['TRANSCRIBE_MAX_MB'],
+      validate: (v) => (typeof v === 'number' && (v < 1 || v > 2000) ? 'Höchstgröße zwischen 1 und 2000 MB' : null),
+    },
+  },
 };
 
 const KEYS = Object.keys(SERVICE_FIELDS) as ServiceKey[];
@@ -213,6 +229,7 @@ export const systemSettings = {
       search: build('search') as ServiceSettingsView['search'],
       places: build('places') as ServiceSettingsView['places'],
       sso: build('sso') as ServiceSettingsView['sso'],
+      transcription: build('transcription') as ServiceSettingsView['transcription'],
       publicUrl: config.publicUrl,
       redirectUri: config.oauthRedirectUri,
       ssoRedirectUri: config.ssoRedirectUri,

@@ -16,6 +16,7 @@ import {
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
+  AlarmClock,
   AlertTriangle,
   Archive,
   ArrowDownWideNarrow,
@@ -28,6 +29,7 @@ import {
   FolderInput,
   Forward,
   Inbox,
+  ListFilter,
   Mail,
   MailOpen,
   Paperclip,
@@ -43,6 +45,7 @@ import {
 } from 'lucide-react';
 import type { AccountInfo, MessageSummary, Task } from '@tellr/shared';
 import { errorMessage } from '@/lib/api';
+import { useFeature } from '@/lib/queries';
 import { cn, displayAddress, formatListDate } from '@/lib/utils';
 import { useCoarsePointer } from '@/lib/useIsMobile';
 import { PULL_TRIGGER, usePullToRefresh, useSwipeRow, type SwipeRowAction } from '@/lib/gestures';
@@ -57,8 +60,13 @@ import { PRIORITY_FILTER_LABELS, TriageBadge, TriagePendingBadge, conversationTr
 import { runTriageWithFeedback, useTriagePending } from './triage-pending';
 import { useFolders, useOwnAddresses } from './hooks';
 import { FolderBadge } from './components/FolderBadge';
+import { ListRowBadges, ListToolbarExtensions } from './list-extensions';
+import type { MessageListToolbarProps } from './extension-types';
 import { TaskHint, NO_TASKS } from '@/features/tasks/linked-tasks';
 import { mailTaskKey, useMailTaskIndex, useMailTaskMenu } from '@/features/tasks/mail-tasks';
+import { openSnoozeDialog } from '@/features/mailtools/dialogs';
+import { ruleFromMessage } from '@/features/mailtools/MessageActions';
+import { SnoozeBadge } from '@/features/mailtools/SnoozeBadge';
 import {
   mayHaveThread,
   selectedConversations,
@@ -134,6 +142,8 @@ export interface MessageListProps {
     onSort: (byPriority: boolean) => void;
     onPrioFilter: (f: PriorityFilter | null) => void;
   };
+  /** Zusatzfilter anderer Module (z. B. Team-Posteingang) für deren Werkzeugleisten-Erweiterungen */
+  extensionToolbar?: MessageListToolbarProps;
 }
 
 export function MessageList(p: MessageListProps) {
@@ -153,6 +163,8 @@ export function MessageList(p: MessageListProps) {
   const [moveRefs, setMoveRefs] = useState<MessageRef[] | null>(null);
   const ctx = useContextMenu();
   const actions = useMailActions();
+  // Wiedervorlage und Regeln (Modul mailtools)
+  const mailtools = useFeature('mailtools');
   // Aufgeklappte Unterhaltungen (stabiler Schlüssel – bleibt bei neuen Antworten offen)
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const toggleExpand = (k: string) =>
@@ -287,6 +299,7 @@ export function MessageList(p: MessageListProps) {
         { label: 'Als Spam markieren', icon: <ShieldAlert />, onClick: () => void run(() => moveToRole(qc, selectedRefs, 'junk').then(clearSel), plural('als Spam verschoben')) },
         { label: 'Verschieben …', icon: <FolderInput />, disabled: !sameAccount, onClick: () => setMoveRefs(selectedRefs) },
         ...(p.triage ? [{ label: 'Mit KI einordnen', icon: <Sparkles />, disabled: !triageable(selectedItems).length, onClick: () => triageNow(triageable(selectedItems)) }] : []),
+        ...(mailtools ? [{ label: 'Wiedervorlage …', icon: <AlarmClock />, hint: 'B', onClick: () => openSnoozeDialog(selectedItems) }] : []),
         { divider: true, label: '' },
         {
           label: p.permanentDelete ? 'Endgültig löschen' : 'Löschen',
@@ -312,6 +325,12 @@ export function MessageList(p: MessageListProps) {
       { label: unread ? 'Als gelesen markieren' : 'Als ungelesen markieren', icon: unread ? <MailOpen /> : <Mail />, onClick: () => void run(() => toggleConversationSeen(qc, [c])) },
       { label: c.flagged ? 'Markierung entfernen' : 'Markieren', icon: <Flag />, onClick: () => void run(() => toggleConversationFlag(qc, [c])) },
       ...(p.triage ? [{ label: 'Mit KI einordnen', icon: <Sparkles />, disabled: !triageable(c.messages).length, onClick: () => triageNow(triageable(c.messages)) }] : []),
+      ...(mailtools
+        ? [
+            { label: 'Wiedervorlage …', icon: <AlarmClock />, hint: 'B', onClick: () => openSnoozeDialog(c.messages) },
+            { label: 'Regel aus dieser Mail erstellen …', icon: <ListFilter />, onClick: () => ruleFromMessage(m) },
+          ]
+        : []),
       { divider: true, label: '' },
       ...taskMenu.items(m),
       { divider: true, label: '' },
@@ -438,6 +457,7 @@ export function MessageList(p: MessageListProps) {
               ]}
             />
             <span className="flex-1" />
+            {p.extensionToolbar && <ListToolbarExtensions {...p.extensionToolbar} />}
             {p.triage && <TriageListMenu {...p.triage} untriagedCount={untriaged.length} onTriageUntriaged={() => triageNow(untriaged)} />}
             <button
               type="button"
@@ -545,7 +565,7 @@ export function MessageList(p: MessageListProps) {
               ? `Unter den neuesten Nachrichten ist keine mit der Einordnung „${PRIORITY_FILTER_LABELS[p.triage.prioFilter]}“.`
               : p.filter === 'important'
               ? 'Unter den neuesten Nachrichten hat die KI-Triage keine als wichtig eingeordnet.'
-              : p.filter !== 'all'
+              : p.filter !== 'all' || p.extensionToolbar?.activeFilter
                 ? 'Mit dem aktuellen Filter wurden keine Nachrichten gefunden.'
                 : undefined}
           </EmptyState>
@@ -842,6 +862,8 @@ function Row({
           </span>
           {folder && <FolderBadge folder={folder} className="max-w-[40%] shrink-0 truncate py-0 leading-4" />}
           {triageWorking ? <TriagePendingBadge /> : triage && <TriageBadge triage={triage} />}
+          <ListRowBadges messages={c.messages} />
+          <SnoozeBadge messages={c.messages} />
           <SmimeIcon kind={m.smime} />
           {c.hasAttachments && <Paperclip className="h-3.5 w-3.5 shrink-0 text-muted" />}
           <TaskHint tasks={tasks} />

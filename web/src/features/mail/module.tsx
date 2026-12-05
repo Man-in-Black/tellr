@@ -12,6 +12,8 @@ import { lastMailView } from './last-view';
 const MailPage = lazy(() => import('./MailPage').then((m) => ({ default: m.MailPage })));
 const ComposeWindowPage = lazy(() => import('./compose/ComposeWindow').then((m) => ({ default: m.ComposeWindowPage })));
 const MessageWindowPage = lazy(() => import('./MessageWindow').then((m) => ({ default: m.MessageWindowPage })));
+/** Kachel auf der Startseite „Mein Tag“ */
+const MailHomeWidget = lazy(() => import('./HomeWidget').then((m) => ({ default: m.MailHomeWidget })));
 
 const fallback = (
   <div className="flex h-full items-center justify-center">
@@ -61,6 +63,7 @@ const mod: WebModule = {
     },
   ],
   services: [ComposerHost, MailDock],
+  homeWidgets: [{ id: 'mail', title: 'Wichtige Mails', order: 30, component: MailHomeWidget }],
 };
 
 export default mod;

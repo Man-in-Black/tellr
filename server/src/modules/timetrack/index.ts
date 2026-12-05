@@ -14,9 +14,12 @@ import { kvSection, parseSection, tryDecrypt, type ConfigSection } from '../../c
 import { kv } from '../../core/db.js';
 import { parse } from '../../routes/util.js';
 import { KimaiClient, importStatus, kimaiConn, normalizeKimaiUrl, startKimaiImport } from './kimai.js';
-import { cleanTagList, entries, masterData, migrations, ROUND_START_OPTIONS, ROUND_UP_OPTIONS, roundDownStart, toIso, ttAdmin, ttSettings } from './store.js';
+import { cleanTagList, entries, masterData, migrations, ROUND_START_OPTIONS, ROUND_UP_OPTIONS, roundDownStart, toIso, ttAdmin, ttSettings, ttTenant } from './store.js';
 import { hasPermission, requirePermission } from '../../routes/admin.js';
 import { transferSections } from './transfer.js';
+import { timelineSource } from './timeline.js';
+import { registerBuiltinSources, suggestionRoutes } from './suggestions.js';
+import { timetrackReviewSource } from './review.js';
 
 type IdParams = { Params: { id: string } };
 
@@ -95,6 +98,9 @@ const linkSchema = z.object({
     .regex(/^https?:\/\//i, 'nur http(s)-Links')
     .nullable(),
 });
+
+/** Neuer Eintrag darf gleich Verknüpfungen mitbringen (z. B. Termin aus dem Tagesabschluss) */
+const entryCreateSchema = entrySchema.extend({ links: z.array(linkSchema).max(20).optional() });
 
 const metaSchema = z.object({
   tags: z.array(z.string().max(100)).max(30).optional(),
@@ -219,71 +225,91 @@ export default defineModule({
   features: ['timetrack'],
   migrations,
 
+  /** Zeiteinträge im Kontakt-Zeitstrahl */
+  init(ctx) {
+    ctx.hooks.timelineSources.push(timelineSource());
+    registerBuiltinSources(ctx);
+    // Zeiteinträge im KI-Wochenrückblick
+    ctx.hooks.reviewSources.push(timetrackReviewSource);
+  },
+
   routes(app, ctx) {
+    suggestionRoutes(app, ctx);
     const changed = (userId: string) => ctx.bus.publish(userId, { type: 'timetrack.changed', scope: 'entries' });
-    /** Gemeinsame Stammdaten: alle angemeldeten Benutzer informieren */
-    const masterChanged = () => {
-      for (const id of ctx.bus.onlineUserIds()) ctx.bus.publish(id, { type: 'timetrack.changed', scope: 'masterdata' });
+    /** Gemeinsame Stammdaten des Mandanten: alle angemeldeten Benutzer dieses Mandanten informieren (ohne Mandant: alle – zentrale Vorgaben) */
+    const masterChanged = (tenantId?: string) => {
+      for (const id of ctx.bus.onlineUserIds()) {
+        if (!tenantId || ttTenant(id) === tenantId) ctx.bus.publish(id, { type: 'timetrack.changed', scope: 'masterdata' });
+      }
     };
 
-    /* ═════════════════════════════ Stammdaten ═════════════════════════════ */
+    /* ═════════════════════════════ Stammdaten (je Mandant) ═════════════════════════════ */
 
-    app.get('/masterdata', async () => masterData.all());
+    app.get('/masterdata', async (req) => masterData.all(ttTenant(req.user.id)));
 
     app.post('/customers', async (req) => {
       requireMasterEdit(req);
-      const r = masterData.saveCustomer(null, parse(customerSchema, req.body));
-      masterChanged();
+      const t = ttTenant(req.user.id);
+      const r = masterData.saveCustomer(t, null, parse(customerSchema, req.body));
+      masterChanged(t);
       return r;
     });
     app.put<IdParams>('/customers/:id', async (req) => {
       requireMasterEdit(req);
-      const r = masterData.saveCustomer(req.params.id, parse(customerSchema, req.body));
-      masterChanged();
+      const t = ttTenant(req.user.id);
+      const r = masterData.saveCustomer(t, req.params.id, parse(customerSchema, req.body));
+      masterChanged(t);
       return r;
     });
     app.delete<IdParams>('/customers/:id', async (req) => {
       requireMasterEdit(req);
-      masterData.deleteCustomer(req.params.id);
-      masterChanged();
+      const t = ttTenant(req.user.id);
+      masterData.deleteCustomer(t, req.params.id);
+      masterChanged(t);
       return { ok: true };
     });
 
     app.post('/projects', async (req) => {
       requireMasterEdit(req);
-      const r = masterData.saveProject(null, parse(projectSchema, req.body));
-      masterChanged();
+      const t = ttTenant(req.user.id);
+      const r = masterData.saveProject(t, null, parse(projectSchema, req.body));
+      masterChanged(t);
       return r;
     });
     app.put<IdParams>('/projects/:id', async (req) => {
       requireMasterEdit(req);
-      const r = masterData.saveProject(req.params.id, parse(projectSchema, req.body));
-      masterChanged();
+      const t = ttTenant(req.user.id);
+      const r = masterData.saveProject(t, req.params.id, parse(projectSchema, req.body));
+      masterChanged(t);
       return r;
     });
     app.delete<IdParams>('/projects/:id', async (req) => {
       requireMasterEdit(req);
-      masterData.deleteProject(req.params.id);
-      masterChanged();
+      const t = ttTenant(req.user.id);
+      masterData.deleteProject(t, req.params.id);
+      masterChanged(t);
       return { ok: true };
     });
 
     app.post('/activities', async (req) => {
       requireMasterEdit(req);
-      const r = masterData.saveActivity(null, parse(activitySchema, req.body));
-      masterChanged();
+      const t = ttTenant(req.user.id);
+      const r = masterData.saveActivity(t, null, parse(activitySchema, req.body));
+      masterChanged(t);
       return r;
     });
     app.put<IdParams>('/activities/:id', async (req) => {
       requireMasterEdit(req);
-      const r = masterData.saveActivity(req.params.id, parse(activitySchema, req.body));
-      masterChanged();
+      const t = ttTenant(req.user.id);
+      const r = masterData.saveActivity(t, req.params.id, parse(activitySchema, req.body));
+      masterChanged(t);
       return r;
     });
     app.delete<IdParams>('/activities/:id', async (req) => {
       requireMasterEdit(req);
-      masterData.deleteActivity(req.params.id);
-      masterChanged();
+      const t = ttTenant(req.user.id);
+      masterData.deleteActivity(t, req.params.id);
+      masterChanged(t);
       return { ok: true };
     });
 
@@ -415,8 +441,8 @@ export default defineModule({
     app.get('/tags', async (req) => entries.tags(req.user.id));
 
     app.post('/entries', async (req) => {
-      const b = parse(entrySchema, req.body);
-      const entry = entries.create(req.user.id, {
+      const b = parse(entryCreateSchema, req.body);
+      let entry = entries.create(req.user.id, {
         projectId: b.projectId,
         activityId: b.activityId ?? null,
         begin: b.begin,
@@ -427,6 +453,7 @@ export default defineModule({
         fixedRate: b.fixedRate,
         hourlyRate: b.hourlyRate,
       });
+      if (b.links?.length) entry = entries.setMeta(req.user.id, entry.id, { links: b.links });
       changed(req.user.id);
       return entry;
     });
@@ -585,7 +612,7 @@ export default defineModule({
       const status = startKimaiImport(userId, auth, {
         masterData,
         log: ctx.log,
-        notify: (scope) => (scope === 'masterdata' ? masterChanged() : ctx.bus.publish(userId, { type: 'timetrack.changed', scope })),
+        notify: (scope) => (scope === 'masterdata' ? masterChanged(ttTenant(userId)) : ctx.bus.publish(userId, { type: 'timetrack.changed', scope })),
       });
       return { status };
     });

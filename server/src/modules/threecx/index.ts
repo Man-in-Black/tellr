@@ -33,12 +33,14 @@ import { defineModule } from '../../core/module.js';
 import { parseSection, sameOriginUrl, tryDecrypt, userTableSection, type ConfigSection } from '../../core/config-transfer.js';
 import { kv } from '../../core/db.js';
 import { users } from '../../core/users.js';
-import { requirePermission } from '../../routes/admin.js';
+import { addressInScope, requirePermission, requireUserInScope, tenantScope } from '../../routes/admin.js';
+import { tenants } from '../../core/tenants.js';
 import { parse } from '../../routes/util.js';
 import { normalizeExtension, normalizeNumber, normalizeThreeCxUrl } from './client.js';
 import { activeCalls, callLog, colleagues, searchContacts, setMyProfile } from './directory.js';
 import { CallMonitor } from './monitor.js';
 import { adminConfig, extensions, migrations } from './store.js';
+import { timelineSource } from './timeline.js';
 
 type IdParams = { Params: { id: string } };
 
@@ -132,6 +134,40 @@ export default defineModule({
   },
 
   init(ctx) {
+    // Anrufe im Kontakt-Zeitstrahl (Nummernabgleich mit der eigenen Anrufliste)
+    ctx.hooks.timelineSources.push(timelineSource());
+    // Tagesabschluss der Zeiterfassung: Gespräche über zwei Minuten als Vorschläge
+    ctx.hooks.timeSuggestionSources.push({
+      id: 'threecx',
+      label: 'Anrufe',
+      available: (userId) => adminConfig.ready() && !!extensions.get(userId),
+      async suggest(userId, range) {
+        const row = extensions.get(userId);
+        if (!row) return [];
+        const from = Date.parse(range.from);
+        const to = Date.parse(range.to);
+        const days = Math.ceil((Date.now() - from) / 86_400_000);
+        if (days > 90 || from > Date.now()) return [];
+        const log = await callLog(adminConfig.client(), row.extension, Math.max(1, days));
+        return log.entries
+          .filter((c) => c.answered && c.talkSeconds > 120)
+          .map((c) => ({ c, at: Date.parse(c.start) }))
+          .filter(({ at }) => at >= from && at < to)
+          .map(({ c, at }) => {
+            const who = c.name || c.number || 'Unbekannt';
+            const title = `${c.direction === 'out' ? 'Anruf bei' : 'Anruf von'} ${who}`;
+            return {
+              id: c.id,
+              title,
+              description: title,
+              begin: new Date(at).toISOString(),
+              end: new Date(at + c.talkSeconds * 1000).toISOString(),
+              hint: c.name && c.number ? c.number : undefined,
+              link: { type: 'call', id: c.id, seriesId: c.number ?? who, label: title },
+            };
+          });
+      },
+    });
     monitor = new CallMonitor(ctx);
     // Etwas verzögert, damit der Start nicht auf die Anlage wartet
     setTimeout(() => monitor?.start(), 5_000).unref();
@@ -244,7 +280,8 @@ export default defineModule({
         }
       }
       return {
-        users: users.list().map((u) => ({ userId: u.id, name: u.name, email: u.email, extension: ext.get(u.id) ?? null })),
+        // Delegierte Verwalter sehen nur Benutzer ihres Mandanten
+        users: users.list(tenantScope(req)).map((u) => ({ userId: u.id, name: u.name, email: u.email, extension: ext.get(u.id) ?? null })),
         monitored,
         monitoredError,
       };
@@ -252,7 +289,7 @@ export default defineModule({
 
     app.put<IdParams>('/admin/assignments/:id', async (req) => {
       requirePermission(req, 'threecx.manage');
-      const u = users.get(req.params.id);
+      const u = users.get(requireUserInScope(req, req.params.id).id);
       if (!u) throw new AppError(404, 'not_found', 'Benutzer nicht gefunden');
       const b = parse(z.object({ extension: z.string().max(20).nullable() }), req.body);
       const extension = b.extension?.trim() ? normalizeExtension(b.extension) : null;
@@ -266,6 +303,19 @@ export default defineModule({
         if (current && current !== extension) throw new AppError(403, 'forbidden', 'Bestehende Zuordnungen kann nur ein Super-Admin ändern oder entfernen');
         const holder = extension ? extensions.all().find((r) => r.extension === extension && r.user_id !== u.id) : undefined;
         if (holder) throw new AppError(409, 'extension_taken', 'Diese Nebenstelle ist schon einem anderen Benutzer zugeordnet');
+        // Mandanten: nur Nebenstellen, deren E-Mail-Adresse in der Anlage zum eigenen Mandanten gehört. Ohne
+        // Konfigurations-API lässt sich das nicht prüfen → bei mehreren Mandanten nur Super-Admins
+        if (extension && tenantScope(req) && tenants.multi()) {
+          let pbxEmail: string | undefined;
+          try {
+            pbxEmail = (await adminConfig.client().users()).find((p) => p.number === extension)?.email;
+          } catch {
+            throw new AppError(403, 'forbidden', 'Nebenstelle lässt sich keinem Mandanten zuordnen (3CX-Konfigurations-API nicht erreichbar) – das kann nur ein Super-Admin');
+          }
+          if (!pbxEmail || !addressInScope(req, pbxEmail)) {
+            throw new AppError(403, 'forbidden', 'Diese Nebenstelle gehört nicht zu deinem Mandanten – das kann nur ein Super-Admin zuordnen');
+          }
+        }
       }
       extensions.set(u.id, extension);
       audit.log('threecx.extension_assigned', { req, userId: u.id, details: { extension } });
@@ -291,13 +341,18 @@ export default defineModule({
       const taken = new Set(existing.map((r) => r.extension));
       let count = 0;
       let unmatched = 0;
-      for (const u of users.list()) {
+      for (const u of users.list(tenantScope(req))) {
         if (assigned.has(u.id)) continue;
         // Nur bestätigte Adressen (von der Administration gesetzt oder per SSO bestätigt) aktiver Benutzer –
         // Gäste und selbst eingetragene Adressen (Registrierung, Profil) sind frei wählbar und dürfen keine fremde
         // Nebenstelle übernehmen (gleiche Regel wie mailcow ownMailboxOf)
         const r = users.row(u.id);
         if (!r || r.disabled || r.is_guest || r.email_self_set) {
+          unmatched++;
+          continue;
+        }
+        // Delegierte Verwalter: nur Adressen (= Nebenstellen) des eigenen Mandanten
+        if (!addressInScope(req, u.email)) {
           unmatched++;
           continue;
         }

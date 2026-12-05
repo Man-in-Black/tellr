@@ -30,6 +30,7 @@ const TYPE_SET: Record<ServerEvent['type'], true> = {
   'chat.read': true,
   'chat.typing': true,
   'chat.presence': true,
+  'chat.status': true,
   'chat.connection': true,
   'chat.categories': true,
   'chat.call': true,
@@ -38,6 +39,13 @@ const TYPE_SET: Record<ServerEvent['type'], true> = {
   'notes.changed': true,
   'meet.invite': true,
   'meet.state': true,
+  'booking.changed': true,
+  'teaminbox.changed': true,
+  'teaminbox.comment': true,
+  'teaminbox.presence': true,
+  'teaminbox.notify': true,
+  'mail.snooze': true,
+  'mail.followup': true,
 };
 const TYPES = Object.keys(TYPE_SET) as ServerEvent['type'][];
 

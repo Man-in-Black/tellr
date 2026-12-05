@@ -3,7 +3,9 @@
  * vorbelegt aus der Umgebung (LIVEKIT_URL, LIVEKIT_PUBLIC_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET).
  * Das API-Geheimnis wird verschlüsselt gespeichert und nie ausgeliefert.
  */
+import path from 'node:path';
 import type { MeetAdminConfig, MeetAdminConfigInput } from '@tellr/shared';
+import { config } from '../../config.js';
 import { decrypt, encrypt } from '../../core/crypto.js';
 import { kv } from '../../core/db.js';
 import { delegatedTarget } from '../../core/delegated-target.js';
@@ -18,6 +20,8 @@ interface StoredConfig {
   screenShare?: boolean;
   whiteboard?: boolean;
   guests?: boolean;
+  recordings?: boolean;
+  recordingRetentionDays?: number;
 }
 
 const env = (name: string) => (process.env[name] ?? '').trim();
@@ -34,8 +38,29 @@ function stored(): StoredConfig {
     screenShare: s?.screenShare ?? true,
     whiteboard: s?.whiteboard ?? true,
     guests: s?.guests ?? true,
+    recordings: s?.recordings ?? true,
+    recordingRetentionDays: s?.recordingRetentionDays ?? retentionFromEnv(),
   };
 }
+
+/** Vorgabe für die Aufbewahrung von Aufnahmen (Tage, 0 = unbegrenzt) */
+function retentionFromEnv(): number {
+  const n = Number(env('MEET_RECORDING_RETENTION_DAYS') || '30');
+  return Number.isFinite(n) && n >= 0 ? Math.min(3650, Math.floor(n)) : 30;
+}
+
+/**
+ * Aufzeichnung über LiveKit Egress (docker-compose.egress.yml): LIVEKIT_EGRESS_ENABLED=true schaltet sie frei.
+ * Egress schreibt die Dateien in sein Ausgabeverzeichnis (LIVEKIT_EGRESS_OUTPUT_DIR, im Egress-Container, Standard /out),
+ * Tellr liest dasselbe Volume unter MEET_RECORDINGS_DIR (Standard <DATA_DIR>/recordings).
+ */
+export const egressConfig = {
+  configured: () => env('LIVEKIT_EGRESS_ENABLED').toLowerCase() === 'true',
+  outputDir: () => (env('LIVEKIT_EGRESS_OUTPUT_DIR') || '/out').replace(/\/+$/, '') || '/out',
+  recordingsDir: () => path.resolve(env('MEET_RECORDINGS_DIR') || path.join(config.dataDir, 'recordings')),
+  /** Layout der Videoaufnahme (Egress-Vorlage: speaker, grid, single-speaker; mit -light hell) */
+  layout: () => (/^[a-z-]{1,40}$/.test(env('LIVEKIT_EGRESS_LAYOUT')) ? env('LIVEKIT_EGRESS_LAYOUT') : 'speaker'),
+};
 
 /** http(s)/ws(s)-Adresse ohne abschließenden Schrägstrich */
 export function normalizeUrl(raw: string): string {
@@ -62,6 +87,9 @@ export const meetConfig = {
       screenShare: s.screenShare !== false,
       whiteboard: s.whiteboard !== false,
       guests: s.guests !== false,
+      recordings: s.recordings !== false,
+      recordingRetentionDays: s.recordingRetentionDays ?? 30,
+      egressConfigured: egressConfig.configured(),
     };
   },
 
@@ -87,6 +115,8 @@ export const meetConfig = {
       screenShare: input.screenShare,
       whiteboard: input.whiteboard,
       guests: input.guests,
+      recordings: input.recordings ?? prev.recordings,
+      recordingRetentionDays: input.recordingRetentionDays ?? prev.recordingRetentionDays,
     } satisfies StoredConfig);
   },
 
@@ -98,6 +128,11 @@ export const meetConfig = {
     } catch {
       return null; // APP_SECRET geändert?
     }
+  },
+
+  /** Aufzeichnung möglich: Anbindung bereit, Egress eingerichtet und im Admin-Bereich erlaubt */
+  recordingReady(): boolean {
+    return this.ready() && egressConfig.configured() && this.get().recordings;
   },
 
   /** Vollständig eingerichtet? */

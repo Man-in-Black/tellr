@@ -27,13 +27,15 @@ export default function ChatPanel() {
   const qc = useQueryClient();
   const [openId, setOpenIdState] = useState<string | null>(lastOpen);
   const [jumpSeq, setJumpSeq] = useState<number | null>(null);
+  const [jumpThread, setJumpThread] = useState<string | null>(null);
   const [newChat, setNewChat] = useState<NewChatMode | null>(null);
   const { data: list, isLoading, error } = useConversations();
 
-  const setOpenId = (id: string | null, seq?: number) => {
+  const setOpenId = (id: string | null, seq?: number, thread?: string) => {
     lastOpen = id;
     setOpenIdState(id);
     setJumpSeq(seq ?? null);
+    setJumpThread(thread ?? null);
   };
 
   // Unterhaltung nicht in der Liste (z. B. leere Direktnachricht eines anderen) → einzeln laden
@@ -63,7 +65,16 @@ export default function ChatPanel() {
       <div className="min-h-0 flex-1">
         {conversation ? (
           <ErrorBoundary key={conversation.id} label="Unterhaltung">
-            <ConversationView conversation={conversation} onBack={() => setOpenId(null)} jumpSeq={jumpSeq} onJumpDone={() => setJumpSeq(null)} />
+            <ConversationView
+              conversation={conversation}
+              onBack={() => setOpenId(null)}
+              jumpSeq={jumpSeq}
+              jumpThread={jumpThread}
+              onJumpDone={() => {
+                setJumpSeq(null);
+                setJumpThread(null);
+              }}
+            />
           </ErrorBoundary>
         ) : openId && (isLoading || single.isLoading) ? (
           <div className="flex h-full items-center justify-center">
@@ -76,7 +87,7 @@ export default function ChatPanel() {
             error={error}
             activeId={openId}
             onNew={setNewChat}
-            onOpen={(id, seq) => setOpenId(id, seq)}
+            onOpen={(id, seq, thread) => setOpenId(id, seq, thread)}
             headerExtra={
               <IconButton label="Im Chat öffnen" onClick={openFull}>
                 <Maximize2 className="h-4 w-4" />

@@ -6,7 +6,7 @@ import { useState } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Sparkles } from 'lucide-react';
-import type { AiAction, AiRequest, MessageDetail, MessageSummary } from '@tellr/shared';
+import type { AiAction, AiReplyContextRequest, AiRequest, MessageDetail, MessageSummary } from '@tellr/shared';
 import { errorMessage } from '@/lib/api';
 import { Button, Dropdown, IconButton, Spinner } from '@/components/ui';
 import type { ConversationExtensionProps } from '@/features/mail/extension-types';
@@ -16,7 +16,8 @@ import { useOwnAddresses } from '@/features/mail/hooks';
 import { htmlToPlain } from '@/features/mail/sanitize';
 import { isEncryptedMessage } from '@/features/mail/components/MessageBody';
 import { AiResultModal, useAiDefaults } from './AiResultModal';
-import { InstructionDialog } from './InstructionDialog';
+import { ReplyDialog, type ReplyOptions } from './ReplyDialog';
+import { browserTimeZone } from './sources';
 import { openAiChat } from './chat-store';
 import { useEncryptedAiGuard } from './encrypted-guard';
 
@@ -77,6 +78,7 @@ export function AiConversationActions({ messages }: ConversationExtensionProps) 
   const actions = useMailActions();
   const own = useOwnAddresses();
   const [request, setRequest] = useState<AiRequest | null>(null);
+  const [contextRequest, setContextRequest] = useState<AiReplyContextRequest | null>(null);
   const [replyTo, setReplyTo] = useState<MessageDetail | null>(null);
   const [askReply, setAskReply] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -104,7 +106,7 @@ export function AiConversationActions({ messages }: ConversationExtensionProps) 
     }
   };
 
-  const run = async (action: AiAction, instruction?: string) => {
+  const run = async (action: AiAction, instruction?: string, reply?: ReplyOptions) => {
     setLoading(true);
     try {
       const details = await loadDetails(qc, messages);
@@ -114,6 +116,11 @@ export function AiConversationActions({ messages }: ConversationExtensionProps) 
         // Antwort auf die neueste Nachricht, die nicht von mir ist
         const target = [...details].sort((a, b) => Date.parse(b.date) - Date.parse(a.date)).find((d) => !own.has(d.from?.address?.toLowerCase() ?? '')) ?? details[0]!;
         setReplyTo(target);
+        setContextRequest(
+          reply && (reply.pastReplies || reply.sources.length)
+            ? { text: text.slice(-8000), from: target.from?.address, subject: target.subject, pastReplies: reply.pastReplies, sources: reply.sources, timeZone: browserTimeZone(), model: defaults.model }
+            : null,
+        );
         const hint = 'Der Text ist ein E-Mail-Verlauf (älteste zuerst). Antworte auf die letzte Nachricht, die nicht mit „(ich)“ markiert ist, und berücksichtige den gesamten Verlauf.';
         setRequest({ action, text, instruction: instruction ? `${hint} ${instruction}` : hint, language: defaults.language, model: defaults.model, html: true });
       } else {
@@ -143,17 +150,11 @@ export function AiConversationActions({ messages }: ConversationExtensionProps) 
         ]}
       />
       {guard.dialog}
-      <InstructionDialog
-        open={askReply}
-        kind="instruction"
-        title="Antwort auf die Unterhaltung vorschlagen"
-        placeholder="Optional: Worauf soll die Antwort hinauslaufen? z. B. „höflich absagen“ oder „Termin bestätigen“"
-        onClose={() => setAskReply(false)}
-        onSubmit={(v) => void run('reply', v || undefined)}
-      />
+      <ReplyDialog open={askReply} title="Antwort auf die Unterhaltung vorschlagen" onClose={() => setAskReply(false)} onSubmit={(o) => void run('reply', o.instruction, o)} />
       <AiResultModal
         open={!!request}
         request={request}
+        contextRequest={request?.action === 'reply' ? contextRequest : null}
         title={request ? (TITLES[request.action] ?? 'KI-Assistent') : ''}
         onClose={() => setRequest(null)}
         renderActions={(result, done) =>

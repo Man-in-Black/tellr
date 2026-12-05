@@ -7,10 +7,10 @@ import { useMemo, useState, type DragEvent, type MouseEvent as ReactMouseEvent, 
 import { Link, useNavigate } from 'react-router-dom';
 import { useQueryClient, type QueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { AlertTriangle, ArrowDown, ArrowUp, CalendarClock, ChevronDown, ChevronRight, FolderPlus, Inbox, Pencil, Pin, PinOff, Settings, SlidersHorizontal, Star, Trash2, Users } from 'lucide-react';
+import { AlarmClock, AlertTriangle, ArrowDown, ArrowUp, CalendarClock, ChevronDown, ChevronRight, FolderPlus, Inbox, MailMinus, Pencil, Pin, PinOff, Settings, SlidersHorizontal, Star, Trash2, Users } from 'lucide-react';
 import { DEFAULT_USER_SETTINGS, type AccountInfo, type FavoriteFolder, type FolderListResult, type MailFolder, type UserSettings } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
-import { qk, useSettings, useUpdateSettings } from '@/lib/queries';
+import { qk, useFeature, useSettings, useUpdateSettings } from '@/lib/queries';
 import { cn } from '@/lib/utils';
 import { Button, ColorDot, Spinner, useConfirm, type MenuItem } from '@/components/ui';
 import { buildFolderTree, folderLabel, folderPath, mailKeys, moveMessages, pathId, type FolderNode, type ListView, type MessageRef } from './api';
@@ -20,6 +20,7 @@ import { FolderIcon } from './components/FolderIcon';
 import { UnifiedInboxDialog } from './components/UnifiedInboxDialog';
 import { openComposer } from './compose/store';
 import { MailTasksSection } from '@/features/tasks/mail-tasks';
+import { useDueFollowUpCount } from '@/features/mailtools/hooks';
 
 export const DRAG_MIME = 'application/x-tellr-mail';
 /** Interne Drag-Typen zum Umsortieren (nur Kleinbuchstaben – dataTransfer.types ist kleingeschrieben) */
@@ -111,7 +112,7 @@ function saveCollapsed(s: Set<string>) {
   }
 }
 
-type Current = ListView | 'scheduled';
+type Current = ListView | 'scheduled' | 'snoozed' | 'newsletters';
 
 const FAVORITES_KEY = '__favorites';
 const TASKS_KEY = '__tasks';
@@ -215,6 +216,9 @@ export function MailSidebar({ current }: { current: Current }) {
 
   const isUnified = typeof current === 'object' && current.kind === 'unified';
   const isFlagged = isUnified && !!current.flaggedOnly;
+  // Wiedervorlage & Newsletter (Modul mailtools)
+  const mailtools = useFeature('mailtools');
+  const dueFollowUps = useDueFollowUpCount();
 
   return (
     <aside className="flex h-full w-60 shrink-0 flex-col border-r border-border bg-surface">
@@ -238,6 +242,12 @@ export function MailSidebar({ current }: { current: Current }) {
         />
         <SideLink to="/mail/flagged" active={isFlagged} icon={<Star className="h-4 w-4" />} label="Markiert" />
         <SideLink to="/mail/scheduled" active={current === 'scheduled'} icon={<CalendarClock className="h-4 w-4" />} label="Geplant" />
+        {mailtools && (
+          <>
+            <SideLink to="/mail/snoozed" active={current === 'snoozed'} icon={<AlarmClock className="h-4 w-4" />} label="Wiedervorlage" count={dueFollowUps} />
+            <SideLink to="/mail/newsletters" active={current === 'newsletters'} icon={<MailMinus className="h-4 w-4" />} label="Newsletter aufräumen" />
+          </>
+        )}
 
         <MailTasksSection closed={collapsed.has(TASKS_KEY)} onToggle={() => toggle(TASKS_KEY)} />
 

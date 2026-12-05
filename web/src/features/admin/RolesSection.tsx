@@ -233,7 +233,14 @@ function RoleDialog({
                           className="flex w-full gap-3 rounded-lg px-1 py-1 hover:bg-hover"
                           label={
                             <span className="min-w-0 flex-1">
-                              <span className="block text-sm">{p.label}</span>
+                              <span className="flex flex-wrap items-center gap-1.5 text-sm">
+                                {p.label}
+                                {p.instanceWide && (
+                                  <span title="Wirkt für die ganze Instanz, also über alle Mandanten hinweg">
+                                    <Badge tone="warning">instanzweit</Badge>
+                                  </span>
+                                )}
+                              </span>
                               {p.description && <span className="block text-xs text-muted">{p.description}</span>}
                             </span>
                           }

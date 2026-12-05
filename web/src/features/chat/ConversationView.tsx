@@ -40,6 +40,9 @@ import { ConversationAvatar, PRESENCE_LABEL, presenceOf } from './components';
 import { ConversationInfo } from './ConversationInfo';
 import { bodyOf, dayLabel, previewOf, sameDay, timeOf } from './format';
 import { MessageItem } from './MessageItem';
+import { PollDialog } from './PollCard';
+import { activeStatus, statusLine, useMinuteTick } from './status';
+import { ThreadPanel } from './ThreadPanel';
 
 const GROUP_GAP_MS = 5 * 60_000;
 
@@ -59,6 +62,7 @@ export function ConversationView({
   onBack,
   onClose,
   jumpSeq,
+  jumpThread,
   onJumpDone,
 }: {
   conversation: ChatConversation;
@@ -66,6 +70,8 @@ export function ConversationView({
   /** Im Anruf-Fenster eingebettet: schmale Kopfzeile ohne Anruf-, Favoriten- und Markierungsknöpfe, dafür „Schließen“ */
   onClose?: () => void;
   jumpSeq?: number | null;
+  /** Thread dieser Nachricht öffnen (Suche, Benachrichtigung) */
+  jumpThread?: string | null;
   onJumpDone?: () => void;
 }) {
   const qc = useQueryClient();
@@ -84,6 +90,10 @@ export function ConversationView({
   const [showJump, setShowJump] = useState(false);
   const [newBelow, setNewBelow] = useState(0);
   const [taskDialog, setTaskDialog] = useState<{ source: ChatTaskSource } | null>(null);
+  /** Geöffneter Thread (ID der Ausgangsnachricht bzw. einer Antwort darin) */
+  const [thread, setThread] = useState<string | null>(jumpThread ?? null);
+  const [pollKind, setPollKind] = useState<'poll' | 'schedule' | null>(null);
+  useMinuteTick();
   const navigate = useNavigate();
   const guest = useIsGuest();
   const taskIndex = useChatTaskIndex();
@@ -286,6 +296,13 @@ export function ConversationView({
   }, [jumpTarget, messages]);
 
   useEffect(() => {
+    if (!jumpThread) return;
+    setThread(jumpThread);
+    if (!jumpSeq) onJumpDone?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpThread]);
+
+  useEffect(() => {
     if (!jumpSeq || !q.data) return;
     void jump((m) => m.seq === jumpSeq).finally(() => onJumpDone?.());
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -323,6 +340,7 @@ export function ConversationView({
     [qc],
   );
   const onJump = useCallback((id: string) => void jump((m) => m.id === id), [jump]);
+  const onThread = useCallback((m: ChatMessage) => setThread(m.threadRootId ?? m.id), []);
 
   /* Markierung „wichtig“ und Aufgaben aus Nachrichten */
   const usersRef = useRef(baseUsers);
@@ -376,7 +394,8 @@ export function ConversationView({
 
   const editLast = () => {
     if (!caps.edit) return;
-    const mine = [...messages].reverse().find((m) => m.senderId === me && m.kind === 'text' && !m.deleted);
+    // Umfragen und Sprachnachrichten lassen sich nicht bearbeiten
+    const mine = [...messages].reverse().find((m) => m.senderId === me && m.kind === 'text' && !m.deleted && !m.poll && !m.attachments.some((a) => a.voice));
     if (mine) onEdit(mine);
   };
 
@@ -412,9 +431,11 @@ export function ConversationView({
     : c.kind === 'direct'
       ? other?.disabled
         ? 'Gesperrt'
-        : other?.online
-          ? 'Online'
-          : [other?.jobTitle, other?.department].filter(Boolean).join(' · ') || other?.email || ''
+        : other?.foreign
+          ? 'Anderer Mandant – nur lesbar'
+          : [statusLine(activeStatus(other)), other?.online ? 'Online' : [other?.jobTitle, other?.department].filter(Boolean).join(' · ') || other?.email || '']
+            .filter(Boolean)
+            .join(' · ')
       : `${c.members.length} ${c.members.length === 1 ? 'Mitglied' : 'Mitglieder'}${onlineCount ? ` · ${onlineCount} online` : ''}`;
 
   // Lesestatus unter der letzten eigenen Nachricht
@@ -441,245 +462,277 @@ export function ConversationView({
   const tellrCall = c.call?.tellr ? c.call : null;
   const onJoinCall = useCallback(() => void joinCall(c.id), [c.id]);
 
+  const memberIds = useMemo(() => c.members.map((m) => m.userId), [c.members]);
+
   return (
-    <div
-      className="relative flex h-full min-h-0 flex-col bg-bg"
-      onDragOver={(e) => {
-        if (!caps.files || !e.dataTransfer.types.includes('Files')) return;
-        e.preventDefault();
-        setDragging(true);
-      }}
-      onDragLeave={(e) => {
-        if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-        setDragging(false);
-      }}
-      onDrop={(e) => {
-        if (!e.dataTransfer.files.length) return;
-        e.preventDefault();
-        setDragging(false);
-        composer.current?.addFiles([...e.dataTransfer.files]);
-      }}
-    >
-      {/* Kopfzeile */}
-      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border bg-surface px-2 sm:px-4">
-        {onBack && (
-          <IconButton label="Zurück" onClick={onBack}>
-            <ArrowLeft className="h-5 w-5" />
-          </IconButton>
-        )}
-        <button type="button" onClick={() => setInfoOpen(true)} className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-1.5 py-1 text-left hover:bg-hover">
-          <ConversationAvatar conversation={c} users={users} me={me} size={36} />
-          <span className="min-w-0">
-            <span className="flex min-w-0 items-center gap-1.5 text-[15px] font-semibold leading-5">
-              {guestPeer && <GuestBadge />}
-              <span className="min-w-0 truncate">{title}</span>
+    <div className="@container relative flex h-full min-h-0 bg-bg">
+      <div
+        className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col"
+        onDragOver={(e) => {
+          if (!caps.files || !e.dataTransfer.types.includes('Files')) return;
+          e.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+          setDragging(false);
+        }}
+        onDrop={(e) => {
+          if (!e.dataTransfer.files.length) return;
+          e.preventDefault();
+          setDragging(false);
+          composer.current?.addFiles([...e.dataTransfer.files]);
+        }}
+      >
+        {/* Kopfzeile */}
+        <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border bg-surface px-2 sm:px-4">
+          {onBack && (
+            <IconButton label="Zurück" onClick={onBack}>
+              <ArrowLeft className="h-5 w-5" />
+            </IconButton>
+          )}
+          <button type="button" onClick={() => setInfoOpen(true)} className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-1.5 py-1 text-left hover:bg-hover">
+            <ConversationAvatar conversation={c} users={users} me={me} size={36} />
+            <span className="min-w-0">
+              <span className="flex min-w-0 items-center gap-1.5 text-[15px] font-semibold leading-5">
+                {guestPeer && <GuestBadge />}
+                <span className="min-w-0 truncate">{title}</span>
+              </span>
+              <span className={cn('block truncate text-xs', typingText ? 'text-primary' : 'text-muted')}>{typingText ?? subtitle}</span>
             </span>
-            <span className={cn('block truncate text-xs', typingText ? 'text-primary' : 'text-muted')}>{typingText ?? subtitle}</span>
-          </span>
-        </button>
-        {meet && !onClose && (
-          <>
+          </button>
+          {meet && !onClose && (
+            <>
+              <IconButton
+                label={inThisCall ? 'Zum Anruf' : tellrCall ? 'Anruf beitreten' : 'Audioanruf starten'}
+                onClick={() => void joinCall(c.id)}
+                className={cn((tellrCall || inThisCall) && 'text-success hover:text-success')}
+              >
+                <Phone className="h-[18px] w-[18px]" />
+              </IconButton>
+              {!tellrCall && !inThisCall && (
+                <IconButton label="Videoanruf starten" onClick={() => void joinCall(c.id, { video: true })}>
+                  <Video className="h-[18px] w-[18px]" />
+                </IconButton>
+              )}
+            </>
+          )}
+          {caps.calls && callUrl && !onClose && (
             <IconButton
-              label={inThisCall ? 'Zum Anruf' : tellrCall ? 'Anruf beitreten' : 'Audioanruf starten'}
-              onClick={() => void joinCall(c.id)}
-              className={cn((tellrCall || inThisCall) && 'text-success hover:text-success')}
+              label={c.call ? 'Anruf beitreten' : `Anruf in ${c.source ? sourceShort(c.source.type) : 'Mattermost'} starten`}
+              onClick={() => openExternal(callUrl)}
+              className={cn(c.call && 'text-success hover:text-success')}
             >
               <Phone className="h-[18px] w-[18px]" />
             </IconButton>
-            {!tellrCall && !inThisCall && (
-              <IconButton label="Videoanruf starten" onClick={() => void joinCall(c.id, { video: true })}>
-                <Video className="h-[18px] w-[18px]" />
-              </IconButton>
-            )}
-          </>
-        )}
-        {caps.calls && callUrl && !onClose && (
-          <IconButton
-            label={c.call ? 'Anruf beitreten' : `Anruf in ${c.source ? sourceShort(c.source.type) : 'Mattermost'} starten`}
-            onClick={() => openExternal(callUrl)}
-            className={cn(c.call && 'text-success hover:text-success')}
-          >
-            <Phone className="h-[18px] w-[18px]" />
-          </IconButton>
-        )}
-        {!onClose && (
-          <>
-            <IconButton
-              label={c.pinned ? 'Aus Favoriten entfernen' : 'Zu Favoriten hinzufügen'}
-              onClick={() => void setPrefs({ pinned: !c.pinned })}
-              className={cn(c.pinned && 'text-warning hover:text-warning')}
-            >
-              <Star className={cn('h-[18px] w-[18px]', c.pinned && 'fill-current')} />
-            </IconButton>
-            <IconButton
-              label={c.important ? 'Markierung „wichtig“ entfernen' : 'Als wichtig markieren'}
-              onClick={() => void setPrefs({ important: !c.important })}
-              className={cn(c.important && 'text-danger hover:text-danger')}
-            >
-              <Flag className={cn('h-[18px] w-[18px]', c.important && 'fill-current')} />
-            </IconButton>
-          </>
-        )}
-        <IconButton label={c.muted ? 'Benachrichtigungen einschalten' : 'Stummschalten'} onClick={() => void setPrefs({ muted: !c.muted })} className={cn(c.muted && 'text-warning')}>
-          {c.muted ? <BellOff className="h-[18px] w-[18px]" /> : <Bell className="h-[18px] w-[18px]" />}
-        </IconButton>
-        {c.source && webUrl && !onClose && (
-          <IconButton label={`In ${c.source.label} öffnen`} onClick={() => openExternal(webUrl)}>
-            <ExternalLink className="h-[18px] w-[18px]" />
-          </IconButton>
-        )}
-        <IconButton label="Details" onClick={() => setInfoOpen(true)}>
-          <Info className="h-[18px] w-[18px]" />
-        </IconButton>
-        {onClose && (
-          <IconButton label="Chat schließen" onClick={onClose}>
-            <X className="h-[18px] w-[18px]" />
-          </IconButton>
-        )}
-      </header>
-
-      <ConversationTasksBar tasks={tasksOf(taskIndex.byConversation, c.id)} onJump={onJump} />
-
-      {c.call && !inThisCall && (
-        <CallBanner
-          call={c.call}
-          users={users}
-          me={me}
-          joinUrl={tellrCall ? null : callUrl}
-          onJoin={tellrCall && meet ? onJoinCall : undefined}
-          service={c.source?.label ?? 'Mattermost'}
-        />
-      )}
-
-      {/* Verlauf */}
-      <div className="relative min-h-0 flex-1">
-        <div ref={scroller} onScroll={onScroll} className="h-full overflow-y-auto overscroll-contain pb-4 pt-2">
-          {q.isLoading ? (
-            <div className="flex h-full items-center justify-center">
-              <Spinner />
-            </div>
-          ) : q.error ? (
-            <div className="p-6 text-center text-sm">
-              <div className="text-danger">{errorMessage(q.error)}</div>
-              {c.source && webUrl && (
-                <a className="mt-2 inline-flex items-center gap-1 text-primary hover:underline" href={webUrl} target="_blank" rel="noopener noreferrer">
-                  In {c.source.type === 'teams' ? 'Teams' : c.source.label} öffnen <ExternalLink className="h-3.5 w-3.5" />
-                </a>
-              )}
-            </div>
-          ) : (
+          )}
+          {!onClose && (
             <>
-              {q.hasNextPage ? (
-                <div className="flex h-10 items-center justify-center">{q.isFetchingNextPage && <Spinner className="h-4 w-4" />}</div>
-              ) : (
-                <div className="flex flex-col items-center gap-2 px-6 pb-4 pt-8 text-center">
-                  <ConversationAvatar conversation={c} users={users} me={me} size={64} />
-                  <div className="flex max-w-full items-center gap-1.5 text-base font-semibold">
-                    {guestPeer && <GuestBadge />}
-                    <span className="min-w-0 truncate">{title}</span>
-                  </div>
-                  <div className="max-w-sm text-sm text-muted">
-                    {c.kind === 'direct' ? `Das ist der Anfang deiner Unterhaltung mit ${title}.` : c.description || `Willkommen in der Gruppe „${title}“.`}
-                  </div>
-                  {c.source && <div className="text-xs text-subtle">Unterhaltung aus {c.source.label}</div>}
-                </div>
-              )}
-
-              {/* Je Tag ein eigener Abschnitt: die Datums-Pille klebt nur innerhalb ihres Tages
-                  und wird vom nächsten Tag weggeschoben, statt sich oben zu stapeln */}
-              {dayGroups(messages).map((day) => (
-                <section key={new Date(day[0]!.m.createdAt).toDateString()}>
-                  <div className="sticky top-0 z-[5] flex justify-center py-2">
-                    <span className="rounded-full border border-border bg-surface/90 px-3 py-0.5 text-[11px] font-medium text-muted shadow-soft backdrop-blur">{dayLabel(day[0]!.m.createdAt)}</span>
-                  </div>
-                  {day.map(({ m, i }) => {
-                    const prev = messages[i - 1];
-                    const first =
-                      i === day[0]!.i ||
-                      !prev ||
-                      m.id === dividerId ||
-                      prev.kind !== 'text' ||
-                      prev.senderId !== m.senderId ||
-                      new Date(m.createdAt).getTime() - new Date(prev.createdAt).getTime() > GROUP_GAP_MS;
-                    return (
-                      <Fragment key={m.id}>
-                        {m.id === dividerId && (
-                          <div className="my-2 flex items-center gap-3 px-5 text-[11px] font-semibold uppercase tracking-wide text-danger">
-                            <span className="h-px flex-1 bg-danger/40" />
-                            Neue Nachrichten
-                            <span className="h-px flex-1 bg-danger/40" />
-                          </div>
-                        )}
-                        <MessageItem
-                          message={m}
-                          me={me}
-                          users={users}
-                          isGroup={c.kind === 'group'}
-                          first={first}
-                          canModerate={canModerate}
-                          readState={m.id === lastMine?.id ? readState : null}
-                          highlighted={highlight === m.id}
-                          caps={caps}
-                          onReply={onReply}
-                          onEdit={onEdit}
-                          onDelete={onDelete}
-                          onReact={onReact}
-                          onJump={onJump}
-                          onMediaLoad={onMediaLoad}
-                          callJoinUrl={c.call && !tellrCall ? callUrl : null}
-                          onJoinCall={tellrCall && meet ? onJoinCall : undefined}
-                          onFlag={onFlag}
-                          onTask={guest ? undefined : onTask}
-                          tasks={tasksOf(taskIndex.byMessage, m.id)}
-                        />
-                      </Fragment>
-                    );
-                  })}
-                </section>
-              ))}
+              <IconButton
+                label={c.pinned ? 'Aus Favoriten entfernen' : 'Zu Favoriten hinzufügen'}
+                onClick={() => void setPrefs({ pinned: !c.pinned })}
+                className={cn(c.pinned && 'text-warning hover:text-warning')}
+              >
+                <Star className={cn('h-[18px] w-[18px]', c.pinned && 'fill-current')} />
+              </IconButton>
+              <IconButton
+                label={c.important ? 'Markierung „wichtig“ entfernen' : 'Als wichtig markieren'}
+                onClick={() => void setPrefs({ important: !c.important })}
+                className={cn(c.important && 'text-danger hover:text-danger')}
+              >
+                <Flag className={cn('h-[18px] w-[18px]', c.important && 'fill-current')} />
+              </IconButton>
             </>
+          )}
+          <IconButton label={c.muted ? 'Benachrichtigungen einschalten' : 'Stummschalten'} onClick={() => void setPrefs({ muted: !c.muted })} className={cn(c.muted && 'text-warning')}>
+            {c.muted ? <BellOff className="h-[18px] w-[18px]" /> : <Bell className="h-[18px] w-[18px]" />}
+          </IconButton>
+          {c.source && webUrl && !onClose && (
+            <IconButton label={`In ${c.source.label} öffnen`} onClick={() => openExternal(webUrl)}>
+              <ExternalLink className="h-[18px] w-[18px]" />
+            </IconButton>
+          )}
+          <IconButton label="Details" onClick={() => setInfoOpen(true)}>
+            <Info className="h-[18px] w-[18px]" />
+          </IconButton>
+          {onClose && (
+            <IconButton label="Chat schließen" onClick={onClose}>
+              <X className="h-[18px] w-[18px]" />
+            </IconButton>
+          )}
+        </header>
+
+        <ConversationTasksBar tasks={tasksOf(taskIndex.byConversation, c.id)} onJump={onJump} />
+
+        {c.call && !inThisCall && (
+          <CallBanner
+            call={c.call}
+            users={users}
+            me={me}
+            joinUrl={tellrCall ? null : callUrl}
+            onJoin={tellrCall && meet ? onJoinCall : undefined}
+            service={c.source?.label ?? 'Mattermost'}
+          />
+        )}
+
+        {/* Verlauf */}
+        <div className="relative min-h-0 flex-1">
+          <div ref={scroller} onScroll={onScroll} className="h-full overflow-y-auto overscroll-contain pb-4 pt-2">
+            {q.isLoading ? (
+              <div className="flex h-full items-center justify-center">
+                <Spinner />
+              </div>
+            ) : q.error ? (
+              <div className="p-6 text-center text-sm">
+                <div className="text-danger">{errorMessage(q.error)}</div>
+                {c.source && webUrl && (
+                  <a className="mt-2 inline-flex items-center gap-1 text-primary hover:underline" href={webUrl} target="_blank" rel="noopener noreferrer">
+                    In {c.source.type === 'teams' ? 'Teams' : c.source.label} öffnen <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                )}
+              </div>
+            ) : (
+              <>
+                {q.hasNextPage ? (
+                  <div className="flex h-10 items-center justify-center">{q.isFetchingNextPage && <Spinner className="h-4 w-4" />}</div>
+                ) : (
+                  <div className="flex flex-col items-center gap-2 px-6 pb-4 pt-8 text-center">
+                    <ConversationAvatar conversation={c} users={users} me={me} size={64} />
+                    <div className="flex max-w-full items-center gap-1.5 text-base font-semibold">
+                      {guestPeer && <GuestBadge />}
+                      <span className="min-w-0 truncate">{title}</span>
+                    </div>
+                    <div className="max-w-sm text-sm text-muted">
+                      {c.kind === 'direct' ? `Das ist der Anfang deiner Unterhaltung mit ${title}.` : c.description || `Willkommen in der Gruppe „${title}“.`}
+                    </div>
+                    {c.source && <div className="text-xs text-subtle">Unterhaltung aus {c.source.label}</div>}
+                  </div>
+                )}
+
+                {/* Je Tag ein eigener Abschnitt: die Datums-Pille klebt nur innerhalb ihres Tages
+                    und wird vom nächsten Tag weggeschoben, statt sich oben zu stapeln */}
+                {dayGroups(messages).map((day) => (
+                  <section key={new Date(day[0]!.m.createdAt).toDateString()}>
+                    <div className="sticky top-0 z-[5] flex justify-center py-2">
+                      <span className="rounded-full border border-border bg-surface/90 px-3 py-0.5 text-[11px] font-medium text-muted shadow-soft backdrop-blur">{dayLabel(day[0]!.m.createdAt)}</span>
+                    </div>
+                    {day.map(({ m, i }) => {
+                      const prev = messages[i - 1];
+                      const first =
+                        i === day[0]!.i ||
+                        !prev ||
+                        m.id === dividerId ||
+                        prev.kind !== 'text' ||
+                        prev.senderId !== m.senderId ||
+                        new Date(m.createdAt).getTime() - new Date(prev.createdAt).getTime() > GROUP_GAP_MS;
+                      return (
+                        <Fragment key={m.id}>
+                          {m.id === dividerId && (
+                            <div className="my-2 flex items-center gap-3 px-5 text-[11px] font-semibold uppercase tracking-wide text-danger">
+                              <span className="h-px flex-1 bg-danger/40" />
+                              Neue Nachrichten
+                              <span className="h-px flex-1 bg-danger/40" />
+                            </div>
+                          )}
+                          <MessageItem
+                            message={m}
+                            me={me}
+                            users={users}
+                            isGroup={c.kind === 'group'}
+                            first={first}
+                            canModerate={canModerate}
+                            readState={m.id === lastMine?.id ? readState : null}
+                            highlighted={highlight === m.id}
+                            caps={caps}
+                            onReply={onReply}
+                            onEdit={onEdit}
+                            onDelete={onDelete}
+                            onReact={onReact}
+                            onJump={onJump}
+                            onMediaLoad={onMediaLoad}
+                            callJoinUrl={c.call && !tellrCall ? callUrl : null}
+                            onJoinCall={tellrCall && meet ? onJoinCall : undefined}
+                            onFlag={onFlag}
+                            onTask={guest ? undefined : onTask}
+                            tasks={tasksOf(taskIndex.byMessage, m.id)}
+                            onThread={caps.threads ? onThread : undefined}
+                            memberIds={memberIds}
+                          />
+                        </Fragment>
+                      );
+                    })}
+                  </section>
+                ))}
+              </>
+            )}
+          </div>
+
+          {(showJump || newBelow > 0) && (
+            <button
+              type="button"
+              onClick={() => scrollToBottom(true)}
+              className="absolute bottom-4 right-4 flex h-10 animate-scale-in items-center gap-1.5 rounded-full border border-border bg-surface px-3 text-sm font-medium shadow-pop hover:bg-hover"
+            >
+              <ArrowDown className="h-4 w-4" />
+              {newBelow > 0 ? `${newBelow} neu` : 'Ans Ende'}
+            </button>
           )}
         </div>
 
-        {(showJump || newBelow > 0) && (
-          <button
-            type="button"
-            onClick={() => scrollToBottom(true)}
-            className="absolute bottom-4 right-4 flex h-10 animate-scale-in items-center gap-1.5 rounded-full border border-border bg-surface px-3 text-sm font-medium shadow-pop hover:bg-hover"
-          >
-            <ArrowDown className="h-4 w-4" />
-            {newBelow > 0 ? `${newBelow} neu` : 'Ans Ende'}
-          </button>
+        {/* Direktnachricht mit einer Person aus einem anderen Mandanten: nur noch lesbar (der Server lehnt Neues ab) */}
+        {!c.source && c.kind === 'direct' && other?.foreign ? (
+          <div className="border-t border-border px-4 py-3 text-center text-sm text-muted">
+            {other.name} gehört zu einem anderen Mandanten – die Unterhaltung bleibt lesbar, neue Nachrichten sind nicht möglich.
+          </div>
+        ) : (
+          <Composer
+            key={c.id}
+            ref={composer}
+            conversationId={c.id}
+            me={me}
+            users={users}
+            replyTo={replyTo}
+            onCancelReply={() => setReplyTo(null)}
+            editing={editing}
+            onCancelEdit={() => setEditing(null)}
+            onEditLast={editLast}
+            onSent={() => scrollToBottom()}
+            caps={caps}
+            kind={c.kind}
+            source={c.source?.type}
+            onPoll={caps.polls ? setPollKind : undefined}
+          />
         )}
+
+        {dragging && (
+          <div className="pointer-events-none absolute inset-2 z-30 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-primary bg-primary-soft/90 text-primary">
+            <Upload className="h-8 w-8" />
+            <span className="text-sm font-medium">Dateien zum Senden hier ablegen</span>
+          </div>
+        )}
+
+        {infoOpen && <ConversationInfo conversation={c} onClose={() => setInfoOpen(false)} />}
+        {taskDialog && <ChatTaskDialog source={taskDialog.source} onClose={() => setTaskDialog(null)} onShow={() => navigate('/tasks')} />}
+        {pollKind && <PollDialog conversationId={c.id} me={me} initialKind={pollKind} onClose={() => setPollKind(null)} onCreated={() => scrollToBottom()} />}
+        {dialog}
       </div>
-
-      <Composer
-        key={c.id}
-        ref={composer}
-        conversationId={c.id}
-        me={me}
-        users={users}
-        replyTo={replyTo}
-        onCancelReply={() => setReplyTo(null)}
-        editing={editing}
-        onCancelEdit={() => setEditing(null)}
-        onEditLast={editLast}
-        onSent={() => scrollToBottom()}
-        caps={caps}
-        kind={c.kind}
-        source={c.source?.type}
-      />
-
-      {dragging && (
-        <div className="pointer-events-none absolute inset-2 z-30 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-primary bg-primary-soft/90 text-primary">
-          <Upload className="h-8 w-8" />
-          <span className="text-sm font-medium">Dateien zum Senden hier ablegen</span>
-        </div>
+      {thread && caps.threads && (
+        <ThreadPanel
+          key={thread}
+          rootId={thread}
+          conversation={c}
+          title={title}
+          me={me}
+          users={users}
+          caps={caps}
+          canModerate={canModerate}
+          onClose={() => setThread(null)}
+          onDelete={onDelete}
+          onReact={onReact}
+          onFlag={onFlag}
+          onTask={guest ? undefined : onTask}
+        />
       )}
-
-      {infoOpen && <ConversationInfo conversation={c} onClose={() => setInfoOpen(false)} />}
-      {taskDialog && <ChatTaskDialog source={taskDialog.source} onClose={() => setTaskDialog(null)} onShow={() => navigate('/tasks')} />}
-      {dialog}
     </div>
   );
 }

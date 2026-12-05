@@ -82,10 +82,13 @@ const ALIVE = `(expires_at IS NULL OR expires_at > ${NOW})`;
 const db = () => getDb();
 
 export const meetings = {
-  /** Meeting anlegen; adhoc = spontan (ohne Termin), verfällt nach ADHOC_DAYS Tagen */
-  create(ownerId: string, title: string, opts: { adhoc?: boolean } = {}): Meeting {
+  /**
+   * Meeting anlegen; adhoc = spontan (ohne Termin), verfällt nach ADHOC_DAYS Tagen; expiresAt = eigener Ablauf
+   * (z. B. Meetings aus Terminbuchungen: Terminende + Puffer) – danach wird es wie ein spontanes aufgeräumt
+   */
+  create(ownerId: string, title: string, opts: { adhoc?: boolean; expiresAt?: string } = {}): Meeting {
     const id = randomUUID();
-    const expires = opts.adhoc ? new Date(Date.now() + ADHOC_DAYS * 86_400_000).toISOString() : null;
+    const expires = opts.expiresAt ?? (opts.adhoc ? new Date(Date.now() + ADHOC_DAYS * 86_400_000).toISOString() : null);
     db()
       .prepare('INSERT INTO meet_meetings (id, token, title, owner_id, expires_at) VALUES (?, ?, ?, ?, ?)')
       .run(id, newLinkToken(), title, ownerId, expires);
@@ -128,7 +131,7 @@ export const meetings = {
     db().prepare('DELETE FROM meet_meetings WHERE id = ?').run(id);
   },
 
-  /** Abgelaufene spontane Meetings entfernen – außer solchen mit laufendem Anruf */
+  /** Abgelaufene Meetings (spontane, aus Buchungen) entfernen – außer solchen mit laufendem Anruf */
   deleteExpired(active: (id: string) => boolean): number {
     const expired = db().prepare(`SELECT id FROM meet_meetings WHERE expires_at IS NOT NULL AND expires_at <= ${NOW}`).all() as { id: string }[];
     let n = 0;

@@ -125,6 +125,63 @@ export const roles = {
     db().prepare('DELETE FROM roles WHERE id = ?').run(id);
   },
 
+  /** Direkt (nicht über Gruppen) zugewiesene Rollen eines Benutzers */
+  directRoleIds(userId: string): string[] {
+    return (db().prepare('SELECT role_id FROM role_users WHERE user_id = ?').all(userId) as { role_id: string }[]).map((r) => r.role_id);
+  },
+
+  /**
+   * Rollen, die jemand mit diesen Berechtigungen vergeben darf: null = alle (Super-Admin), sonst nur Rollen, deren
+   * Berechtigungen vollständig in den eigenen enthalten sind – niemand verschafft anderen mehr Rechte als er selbst hat
+   */
+  assignable(own: string[] | null): Role[] {
+    const all = this.list();
+    if (!own) return all;
+    const mine = new Set(own);
+    return all.filter((r) => r.permissions.every((p) => mine.has(p)));
+  },
+
+  /**
+   * Direkte Rollen eines Benutzers setzen. allowed: Rollen-IDs, die geändert werden dürfen (null = alle) – andere
+   * zugewiesene Rollen bleiben unverändert, andere gewünschte werden ignoriert. Gäste erhalten keine Rollen.
+   * Liefert hinzugefügte und entfernte Rollen-IDs.
+   */
+  setUserRoles(userId: string, desired: string[], allowed: Set<string> | null): { added: string[]; removed: string[] } {
+    const known = new Set(this.list().map((r) => r.id));
+    const may = (id: string) => known.has(id) && (!allowed || allowed.has(id));
+    const current = new Set(this.directRoleIds(userId));
+    const guest = !!(db().prepare('SELECT is_guest FROM users WHERE id = ?').get(userId) as { is_guest: number } | undefined)?.is_guest;
+    const want = new Set(guest ? [] : desired.filter(may));
+    const added = [...want].filter((id) => !current.has(id));
+    const removed = [...current].filter((id) => may(id) && !want.has(id));
+    db().transaction(() => {
+      const ins = db().prepare('INSERT OR IGNORE INTO role_users (role_id, user_id) VALUES (?, ?)');
+      const del = db().prepare('DELETE FROM role_users WHERE role_id = ? AND user_id = ?');
+      for (const id of added) ins.run(id, userId);
+      for (const id of removed) del.run(id, userId);
+    })();
+    return { added, removed };
+  },
+
+  /**
+   * Alle Berechtigungen aus den Rollen eines Benutzers (direkt oder über Gruppen) – UNABHÄNGIG davon, ob das Konto
+   * gesperrt oder Gast ist. Für Prüfungen „darf X diesen Benutzer verwalten?“: Wer ein gesperrtes Konto entsperrt
+   * oder dessen Passwort setzt, bekäme sonst dessen (ruhende) Rechte.
+   */
+  assignedPermissionsFor(userId: string): string[] {
+    const rows = db()
+      .prepare(
+        `SELECT r.permissions_json FROM roles r
+         WHERE r.id IN (
+             SELECT role_id FROM role_users WHERE user_id = ?
+             UNION
+             SELECT rg.role_id FROM role_groups rg JOIN user_group_members m ON m.group_id = rg.group_id WHERE m.user_id = ?
+           )`,
+      )
+      .all(userId, userId) as { permissions_json: string }[];
+    return [...new Set(rows.flatMap((r) => parsePermissions(r.permissions_json)))].sort();
+  },
+
   /**
    * Berechtigungen eines Benutzers aus allen Rollen (direkt oder über Gruppen). Gäste und gesperrte Konten: keine.
    * Super-Admins: hier ebenfalls leer – sie werden an den Prüfstellen gesondert behandelt.

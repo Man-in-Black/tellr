@@ -69,3 +69,24 @@ export interface AttachmentExtensionProps {
   attachment: AttachmentInfo;
   msgRef: MessageRef;
 }
+
+/** Kennzeichen an einer Zeile der Mailliste (z. B. Zuständige im Team-Posteingang) */
+export interface MessageListBadgeProps {
+  /** Nachrichten der Zeile (Unterhaltung bzw. eine einzelne Nachricht) */
+  messages: MessageSummary[];
+}
+
+/** Zusätzlicher clientseitiger Filter der Mailliste (URL-Parameter ?xf=<id>) */
+export interface MessageListFilterDef {
+  /** Eindeutig über alle Module, z. B. "team-mine" */
+  id: string;
+  /** Zeile (Unterhaltung bzw. Nachricht) anzeigen? */
+  match: (messages: MessageSummary[], ctx: { userId?: string }) => boolean;
+}
+
+/** Erweiterung in der Werkzeugleiste der Mailliste (z. B. Filtermenü des Team-Posteingangs) */
+export interface MessageListToolbarProps {
+  /** Aktiver Zusatzfilter (ID aus messageListFilters) oder null */
+  activeFilter: string | null;
+  setFilter: (id: string | null) => void;
+}

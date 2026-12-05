@@ -35,6 +35,7 @@ RUN mkdir -p /out/app/shared /out/app/server /out/app/web /out/data \
  && cp -r /app/shared/src shared/src \
  && cp -r /app/server/dist server/dist \
  && cp -r /app/server/assets server/assets \
+ && cp -r /app/server/scripts server/scripts \
  && cp -r /app/web/dist web/dist
 
 # Systempakete je Zielarchitektur nach /out/rootfs-<arch> entpacken (ohne sie auszuführen):

@@ -25,11 +25,14 @@ import {
   useUserMap,
 } from './api';
 import { ConversationAvatar, PRESENCE_LABEL, UserAvatar, UserPicker, presenceOf } from './components';
+import { activeStatus, statusLine, useMinuteTick } from './status';
 
 const PRESENCE_TONE = { online: 'success', away: 'warning', dnd: 'danger', offline: 'neutral' } as const;
 import { GuestInviteDialog } from './GuestInviteDialog';
 
 export function ConversationInfo({ conversation: c, onClose }: { conversation: ChatConversation; onClose: () => void }) {
+  // Abgelaufene Statusnachrichten ausblenden
+  useMinuteTick();
   return (
     <Modal open onClose={onClose} title={c.kind === 'group' ? 'Gruppendetails' : 'Kontakt'} size="md">
       {c.source ? <ExternalInfo c={c} /> : c.kind === 'group' ? <GroupInfo c={c} onClose={onClose} /> : <DirectInfo c={c} />}
@@ -120,8 +123,15 @@ function DirectInfo({ c }: { c: ChatConversation }) {
         </div>
         <div className="text-sm text-muted">{u.email}</div>
         {(u.jobTitle || u.department) && <div className="mt-1 text-sm">{[u.jobTitle, u.department].filter(Boolean).join(' · ')}</div>}
+        {!u.disabled && activeStatus(u) && <div className="mt-1 text-sm">{statusLine(activeStatus(u))}</div>}
         <div className="mt-2 flex justify-center gap-1.5">
-          {u.disabled ? <Badge tone="danger">Gesperrt</Badge> : <Badge tone={PRESENCE_TONE[presenceOf(u)]}>{PRESENCE_LABEL[presenceOf(u)]}</Badge>}
+          {u.disabled ? (
+            <Badge tone="danger">Gesperrt</Badge>
+          ) : u.foreign ? (
+            <Badge>Anderer Mandant</Badge>
+          ) : (
+            <Badge tone={PRESENCE_TONE[presenceOf(u)]}>{PRESENCE_LABEL[presenceOf(u)]}</Badge>
+          )}
         </div>
       </div>
       {canCompose() && (
@@ -306,7 +316,7 @@ function GroupInfo({ c, onClose }: { c: ChatConversation; onClose: () => void })
                         {self && <span className="font-normal text-muted"> (du)</span>}
                       </span>
                     </span>
-                    <span className="block truncate text-xs text-muted">{u?.email}</span>
+                    <span className="block truncate text-xs text-muted">{statusLine(activeStatus(u)) || u?.email}</span>
                   </span>
                   {m.role === 'owner' && <Badge tone="primary">Admin</Badge>}
                   {isOwner && !self && (

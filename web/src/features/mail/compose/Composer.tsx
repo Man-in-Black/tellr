@@ -131,6 +131,8 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
   const [importance, setImportance] = useState<Importance>(init.message?.importance ?? 'normal');
   const [readReceipt, setReadReceipt] = useState(!!init.message?.requestReadReceipt);
   const [sendAt, setSendAt] = useState<string | null>(init.message?.sendAt ?? null);
+  // Nachfassen (Modul mailtools): wird nur mitgeschickt, der Server merkt es sich nach dem Versand
+  const [followUp, setFollowUp] = useState<OutgoingMessage['followUp']>(init.message?.followUp ?? null);
   const [smime, setSmime] = useState<{ sign: boolean; encrypt: boolean }>({
     sign: !!init.message?.smime?.sign,
     encrypt: !!init.message?.smime?.encrypt,
@@ -278,9 +280,10 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
       sendAt,
       // Verschlüsselte Herkunft mitführen: übersteht „Rückgängig“ bzw. das Zurückholen eines geplanten Versands (restoreInit)
       encryptedSource: sourceEncrypted || undefined,
+      followUp: followUp || undefined,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [current?.key, to, cc, bcc, subject, html, importance, readReceipt, smime, sendAt, smimeEnabled, sourceEncrypted],
+    [current?.key, to, cc, bcc, subject, html, importance, readReceipt, smime, sendAt, smimeEnabled, sourceEncrypted, followUp],
   );
 
   const buildOutgoing = useCallback((): OutgoingMessage => {
@@ -662,6 +665,7 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
     if (patch.importance) setImportance(patch.importance);
     if (patch.requestReadReceipt !== undefined) setReadReceipt(patch.requestReadReceipt);
     if (patch.sendAt !== undefined) setSendAt(patch.sendAt);
+    if (patch.followUp !== undefined) setFollowUp(patch.followUp);
     if (patch.smime) setSmime({ sign: !!patch.smime.sign, encrypt: !!patch.smime.encrypt });
     if (patch.attachments) setAttachments((prev) => [...prev, ...patch.attachments!.map((a) => ({ ...a, key: akey() }))]);
   }, []);

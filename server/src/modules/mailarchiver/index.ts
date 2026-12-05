@@ -29,6 +29,7 @@ import { requirePermission } from '../../routes/admin.js';
 import { parse, sendFile } from '../../routes/util.js';
 import { ArchiverClient, normalizeArchiverUrl } from './client.js';
 import { adminConfig, credentials, migrations } from './store.js';
+import { timelineSource } from './timeline.js';
 
 type IdParams = { Params: { id: string } };
 
@@ -91,8 +92,12 @@ export default defineModule({
   permissions: [{ kind: 'config', description: 'Adresse des Mail-Archivers festlegen, Modul ein-/ausschalten, Verbindung testen' }],
   description: 'Archivierte E-Mails aus Mail-Archiver durchsuchen und öffnen',
   migrations,
-  /** Bestand einmalig an die aktuelle Admin-URL binden (nur nötig, wenn diese aus der Umgebung stammt) */
-  init: () => credentials.bindLegacy(),
+  /** Bestand einmalig an die aktuelle Admin-URL binden (nur nötig, wenn diese aus der Umgebung stammt), Quelle für den Zeitstrahl */
+  init(ctx) {
+    credentials.bindLegacy();
+    // Archivierte Mails im Kontakt-Zeitstrahl
+    ctx.hooks.timelineSources.push(timelineSource());
+  },
   /** Feature-Flag nur, wenn der Admin die Anbindung aktiviert hat */
   get features() {
     try {

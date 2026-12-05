@@ -7,10 +7,10 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Link2, MoreHorizontal, Pencil, Plus, Search, Trash2, UserRoundPlus, UsersRound } from 'lucide-react';
-import type { AdminUser, ChatInvite, UserGroup } from '@tellr/shared';
+import type { AdminUser, ChatInvite, Tenant, UserGroup } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
-import { useFeature } from '@/lib/queries';
-import { Avatar, Badge, Button, Card, Checkbox, Dropdown, EmptyState, Field, Input, Modal, PageHeader, Skeleton, Textarea, useConfirm } from '@/components/ui';
+import { useAppInfo, useFeature } from '@/lib/queries';
+import { Avatar, Badge, Button, Card, Checkbox, Dropdown, EmptyState, Field, Input, Modal, PageHeader, Select, Skeleton, Textarea, useConfirm } from '@/components/ui';
 import { relativeTime } from '@/features/profile/format';
 import { GuestInviteDialog } from '@/features/chat/GuestInviteDialog';
 import { chatApi } from '@/features/chat/api';
@@ -19,6 +19,7 @@ import { cn } from '@/lib/utils';
 const groupsKey = ['admin', 'groups'] as const;
 const usersKey = ['admin', 'users'] as const;
 const invitesKey = ['admin', 'invites'] as const;
+const tenantsKey = ['admin', 'tenants'] as const;
 
 export function GuestsSection() {
   const qc = useQueryClient();
@@ -27,6 +28,11 @@ export function GuestsSection() {
   const { data: groups, isLoading } = useQuery({ queryKey: groupsKey, queryFn: () => api<UserGroup[]>('/admin/groups') });
   const { data: users } = useQuery({ queryKey: usersKey, queryFn: () => api<AdminUser[]>('/admin/users') });
   const { data: invites } = useQuery({ queryKey: invitesKey, queryFn: () => chatApi.invites(true), enabled: chatOn });
+  const { data: tenants } = useQuery({ queryKey: tenantsKey, queryFn: () => api<Tenant[]>('/admin/tenants') });
+  const tenantName = useMemo(() => new Map((tenants ?? []).map((t) => [t.id, t.name])), [tenants]);
+  const multiTenant = (tenants?.length ?? 0) > 1;
+  // Gäste gehören zum Mandanten der einladenden Person – nur Gruppen des eigenen Mandanten zur Auswahl
+  const myTenant = useAppInfo().data?.user?.tenantId ?? 'default';
   const [editing, setEditing] = useState<UserGroup | 'new' | null>(null);
   const [inviting, setInviting] = useState(false);
 
@@ -92,6 +98,7 @@ export function GuestsSection() {
                   <button type="button" className="min-w-0 flex-1 text-left" onClick={() => setEditing(g)}>
                     <div className="truncate text-sm font-medium">{g.name}</div>
                     <div className="truncate text-xs text-muted">
+                      {multiTenant && g.tenantId ? `${tenantName.get(g.tenantId) ?? g.tenantId} · ` : ''}
                       {g.memberIds.length} Mitglieder{guestCount ? ` · davon ${guestCount} ${guestCount === 1 ? 'Gast' : 'Gäste'}` : ''}
                       {g.description ? ` · ${g.description}` : ''}
                     </div>
@@ -179,6 +186,7 @@ export function GuestsSection() {
         <GroupDialog
           group={editing === 'new' ? null : editing}
           users={users ?? []}
+          tenants={multiTenant ? (tenants ?? []) : []}
           onClose={() => setEditing(null)}
           onSaved={() => {
             void qc.invalidateQueries({ queryKey: groupsKey });
@@ -187,7 +195,7 @@ export function GuestsSection() {
         />
       )}
       {inviting && (
-        <GuestInviteDialog adminGroups={groups ?? []} onCreated={() => void qc.invalidateQueries({ queryKey: invitesKey })} onClose={() => setInviting(false)} />
+        <GuestInviteDialog adminGroups={(groups ?? []).filter((g) => !multiTenant || g.tenantId === myTenant)} onCreated={() => void qc.invalidateQueries({ queryKey: invitesKey })} onClose={() => setInviting(false)} />
       )}
       {dialog}
     </div>
@@ -227,14 +235,30 @@ function InviteRow({ invite: i, open, groups, onRevoke }: { invite: ChatInvite; 
   );
 }
 
-function GroupDialog({ group, users, onClose, onSaved }: { group: UserGroup | null; users: AdminUser[]; onClose: () => void; onSaved: () => void }) {
+function GroupDialog({
+  group,
+  users: allUsers,
+  tenants,
+  onClose,
+  onSaved,
+}: {
+  group: UserGroup | null;
+  users: AdminUser[];
+  /** Mandanten (nur bei mehreren) – Mitglieder stammen nur aus dem Mandanten der Gruppe */
+  tenants: Tenant[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
   const [name, setName] = useState(group?.name ?? '');
   const [description, setDescription] = useState(group?.description ?? '');
+  const [tenantId, setTenantId] = useState(group?.tenantId ?? 'default');
   const [members, setMembers] = useState<string[]>(group?.memberIds ?? []);
   const [q, setQ] = useState('');
+  const users = useMemo(() => (tenants.length ? allUsers.filter((u) => (u.tenantId ?? 'default') === tenantId) : allUsers), [allUsers, tenants, tenantId]);
   const save = useMutation({
     mutationFn: () => {
-      const body = { name: name.trim(), description: description.trim() || null, memberIds: members };
+      const inTenant = new Set(users.map((u) => u.id));
+      const body = { name: name.trim(), description: description.trim() || null, memberIds: members.filter((id) => inTenant.has(id)), ...(tenants.length ? { tenantId } : {}) };
       return group ? api(`/admin/groups/${group.id}`, { method: 'PATCH', body }) : api('/admin/groups', { method: 'POST', body });
     },
     onSuccess: () => {
@@ -276,6 +300,17 @@ function GroupDialog({ group, users, onClose, onSaved }: { group: UserGroup | nu
         <Field label="Beschreibung (optional)">
           <Textarea value={description} maxLength={500} rows={2} className="min-h-0" onChange={(e) => setDescription(e.target.value)} />
         </Field>
+        {tenants.length > 0 && (
+          <Field label="Mandant" hint="Mitglieder nur aus diesem Mandanten">
+            <Select value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
+              {tenants.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
         <Field label={`Mitglieder (${members.length})`} hint="Alle Mitglieder sehen sich gegenseitig im Chat">
           <div className="space-y-2">
             <div className="relative">

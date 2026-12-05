@@ -14,6 +14,7 @@ import { TimeRangeEditor, type TimeRangeValue } from './TimeRangeEditor';
 import { DayTimeline } from './DayTimeline';
 import { CopyTextButton, DoneToggle, EntryChips, TagMenu, useEntryMeta, useQuickTags } from './EntryTags';
 import { useExtensions } from '@/modules/context';
+import { DayCloseButton } from './DayClose';
 import { formatClock, formatDuration, formatMoney, roundUpSeconds, useActiveEntries, useElapsed, useEntryActions, useLiveTotal, useMasterLookup, useRecent, useTags, useTtSettings } from './api';
 
 /* ═════════════════════════════ Auswahl ═════════════════════════════ */
@@ -529,6 +530,7 @@ function DaySection({
       <header className={cn('flex items-center justify-between gap-2', compact ? 'px-1 pb-1' : 'bg-surface-2/50 px-4 pb-1 pt-2')}>
         <span className="text-xs font-semibold uppercase tracking-wide text-muted">{dayLabel(day)}</span>
         <span className="flex items-center gap-1">
+          {!compact && <DayCloseButton day={day} entries={list} />}
           {extensions.map((Ext, i) => (
             <Ext key={i} day={day} entries={list} addLink={addLink} doneTag={doneTag} compact={compact} />
           ))}
@@ -849,13 +851,21 @@ export function EntryEditor({
   entry,
   defaultDate,
   defaultRange,
+  defaults,
+  title: titleOverride,
   onClose,
+  onSaved,
 }: {
   entry: TtEntry | null;
   defaultDate?: Date;
   /** Neuer Eintrag für einen bestimmten Zeitraum (z. B. eine Lücke im Zeitstrahl) */
   defaultRange?: { begin: Date; duration: number };
+  /** Vorbelegung eines neuen Eintrags (z. B. aus einem Termin); projectId fehlt/null = Projekt leer lassen */
+  defaults?: { description?: string; projectId?: string | null; activityId?: string | null; links?: TtLink[] };
+  /** Eigener Titel des Dialogs */
+  title?: string;
   onClose: () => void;
+  onSaved?: (entry: TtEntry) => void;
 }) {
   const { save } = useEntryActions();
   const { projects, activities, customers } = useMasterLookup();
@@ -870,10 +880,10 @@ export function EntryEditor({
     return d;
   })();
 
-  const [projectId, setProjectId] = useState(entry?.projectId ?? recent?.[0]?.projectId ?? '');
-  const [activityId, setActivityId] = useState(entry?.activityId ?? (entry ? '' : (recent?.[0]?.activityId ?? '')));
+  const [projectId, setProjectId] = useState(entry?.projectId ?? (defaults ? (defaults.projectId ?? '') : (recent?.[0]?.projectId ?? '')));
+  const [activityId, setActivityId] = useState(entry?.activityId ?? (entry ? '' : defaults ? (defaults.activityId ?? '') : (recent?.[0]?.activityId ?? '')));
   const [range, setRange] = useState<TimeRangeValue>(() => ({ begin: initialBegin, duration: running ? null : entry ? entry.duration : (defaultRange?.duration ?? 3600) }));
-  const [description, setDescription] = useState(entry?.description ?? '');
+  const [description, setDescription] = useState(entry?.description ?? (defaults?.description ?? '').slice(0, TT_DESCRIPTION_MAX));
   const [tags, setTags] = useState((entry?.tags ?? []).join(', '));
   const [billable, setBillable] = useState(entry?.billable ?? true);
   const [billableTouched, setBillableTouched] = useState(!!entry);
@@ -917,8 +927,17 @@ export function EntryEditor({
       billable,
       fixedRate: fixedRate ?? null,
       hourlyRate: hourlyRate ?? null,
+      ...(!entry && defaults?.links?.length ? { links: defaults.links } : {}),
     };
-    save.mutate({ id: entry?.id ?? null, body }, { onSuccess: onClose });
+    save.mutate(
+      { id: entry?.id ?? null, body },
+      {
+        onSuccess: (saved) => {
+          onSaved?.(saved);
+          onClose();
+        },
+      },
+    );
   };
 
   return (
@@ -926,7 +945,7 @@ export function EntryEditor({
       open
       size="lg"
       onClose={onClose}
-      title={entry ? (running ? 'Laufenden Eintrag bearbeiten' : 'Zeiteintrag bearbeiten') : 'Zeit nachtragen'}
+      title={titleOverride ?? (entry ? (running ? 'Laufenden Eintrag bearbeiten' : 'Zeiteintrag bearbeiten') : 'Zeit nachtragen')}
       footer={
         <>
           <Button onClick={onClose}>Abbrechen</Button>
@@ -983,6 +1002,7 @@ export function EntryEditor({
             className="pb-2"
           />
         </div>
+        {!entry && !!defaults?.links?.length && <p className="text-xs text-muted">Wird verknüpft mit: {defaults.links.map((l) => l.label).join(', ')}</p>}
         {entry?.imported && <p className="text-xs text-muted">Aus Kimai übernommen – ein erneuter Import überschreibt Änderungen an diesem Eintrag.</p>}
         <button type="submit" hidden />
       </form>

@@ -124,7 +124,7 @@ export function PeoplePanel({ call, state }: { call: ActiveCall; state: MeetCall
   const candidates = useMemo(() => {
     const q = query.trim().toLowerCase();
     return (directory ?? [])
-      .filter((u) => u.id !== me && !u.disabled && !inCall.has(u.id) && !invited.has(u.id))
+      .filter((u) => u.id !== me && !u.disabled && !u.foreign && !inCall.has(u.id) && !invited.has(u.id))
       .filter((u) => !q || u.name.toLowerCase().includes(q) || (u.email ?? '').toLowerCase().includes(q))
       .sort((a, b) => a.name.localeCompare(b.name, 'de'));
     // eslint-disable-next-line react-hooks/exhaustive-deps

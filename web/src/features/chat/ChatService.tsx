@@ -58,8 +58,8 @@ export function ChatService() {
     return true;
   };
 
-  const notify = (conversationId: string, title: string, body: string) => {
-    const url = chatPath(conversationId);
+  const notify = (conversationId: string, title: string, body: string, thread?: string | null) => {
+    const url = chatPath(conversationId, null, thread);
     // Zählt im Fenstertitel mit – in der Desktop-App der rote Punkt im Infobereich
     bumpUnseen('chat');
     if (systemAlert(title, body, `chat-${conversationId}`, url)) {
@@ -73,8 +73,11 @@ export function ChatService() {
     if (!isMessage(m)) return;
     upsertMessage(qc, m);
     if (m.senderId) typingStore.stop(e.conversationId, m.senderId);
-    const viewing = activeChat.id === e.conversationId && !document.hidden;
+    // Reine Thread-Antwort: zählt nicht im Verlauf, sondern nur für Folgende des Threads
+    const threadOnly = !!m.threadRootId && !m.threadBroadcast;
+    const viewing = activeChat.id === e.conversationId && !document.hidden && (!threadOnly || activeChat.thread === m.threadRootId);
     if (!applyNewMessage(qc, m, me, !viewing)) void qc.invalidateQueries({ queryKey: chatKeys.conversations });
+    if (threadOnly && m.threadFollowing && m.senderId !== me) void qc.invalidateQueries({ queryKey: chatKeys.conversations });
 
     // Offene Unterhaltung in einem Fenster ohne Fokus meldet sich trotzdem – sonst bemerkt man sie nicht
     const looking = viewing && document.hasFocus();
@@ -85,6 +88,8 @@ export function ChatService() {
     const conv = qc.getQueryData<ChatConversation[]>(chatKeys.conversations)?.find((c) => c.id === e.conversationId);
     // Erwähnung: verbundene Dienste melden sie selbst, im Tellr-Chat @kürzel bzw. @all
     const mentioned = conv?.source ? !!m.mention : mentionsHandle(m.body, users.get(me ?? '')?.mention);
+    // Thread-Antworten: nur wer dem Thread folgt (oder erwähnt wird)
+    if (threadOnly && !m.threadFollowing && !mentioned) return;
     // Stummgeschaltet: nur bei Erwähnung
     if (conv?.muted && !mentioned) return;
     // Gruppen/Kanäle aus Mattermost/Talk/Teams: nur bei Erwähnung (sonst würde jeder Kanal-Beitrag melden)
@@ -92,8 +97,8 @@ export function ChatService() {
     const from = users.get(m.senderId);
     // Gäste wählen ihren Namen selbst → in Benachrichtigungen (nur Text) als „Gast: …“ kennzeichnen
     const sender = from ? (from.guest ? `Gast: ${from.name}` : from.name) : (m.senderName ?? 'Neue Nachricht');
-    const title = conv?.kind === 'group' ? `${sender} in ${conversationTitle(conv, me, users)}` : sender;
-    notify(e.conversationId, title, previewOf(bodyOf(m), m.attachments.length) || 'Neue Nachricht');
+    const title = `${conv?.kind === 'group' ? `${sender} in ${conversationTitle(conv, me, users)}` : sender}${threadOnly ? ' (Thread)' : ''}`;
+    notify(e.conversationId, title, previewOf(bodyOf(m), m.attachments) || 'Neue Nachricht', threadOnly ? m.threadRootId : null);
   });
 
   useServerEvent('chat.message.updated', (e) => {
@@ -179,6 +184,14 @@ export function ChatService() {
     void qc.invalidateQueries({ queryKey: chatKeys.conversations });
     // Neue Mitglieder könnten im Verzeichnis noch fehlen
     void qc.invalidateQueries({ queryKey: chatKeys.users });
+  });
+
+  // Statusnachricht einer Person geändert (manuell oder automatisch)
+  useServerEvent('chat.status', (e) => {
+    const patch = (list: ChatUser[] | undefined) => (Array.isArray(list) ? list.map((u) => (u.id === e.userId ? { ...u, status: e.status } : u)) : list);
+    qc.setQueryData<ChatUser[]>(chatKeys.users, patch);
+    qc.setQueriesData<ChatUser[]>({ queryKey: ['chat', 'participants'] }, patch);
+    if (e.userId === me) void qc.invalidateQueries({ queryKey: chatKeys.myStatus });
   });
 
   useServerEvent('chat.presence', (e) => {

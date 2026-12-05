@@ -101,9 +101,9 @@ interface GAttachment {
 }
 
 const LIST_SELECT =
-  'id,conversationId,parentFolderId,subject,from,toRecipients,ccRecipients,receivedDateTime,bodyPreview,isRead,flag,hasAttachments,importance,categories';
-const THREAD_SELECT = `${LIST_SELECT},internetMessageId,isDraft`;
-const DETAIL_SELECT = `${LIST_SELECT},bccRecipients,replyTo,body,internetMessageId,internetMessageHeaders,sentDateTime,isDraft`;
+  'id,conversationId,parentFolderId,subject,from,toRecipients,ccRecipients,receivedDateTime,bodyPreview,isRead,flag,hasAttachments,importance,categories,internetMessageId';
+const THREAD_SELECT = `${LIST_SELECT},isDraft`;
+const DETAIL_SELECT = `${LIST_SELECT},bccRecipients,replyTo,body,internetMessageHeaders,sentDateTime,isDraft`;
 const FOLDER_SELECT = 'id,displayName,parentFolderId,childFolderCount,unreadItemCount,totalItemCount';
 /** MAPI-Nachrichtenklasse (PidTagMessageClass): IPM.Note.SMIME.MultipartSigned = signiert, IPM.Note.SMIME = verschlüsselt/opak */
 const MESSAGE_CLASS = 'String 0x001A';
@@ -303,6 +303,8 @@ export class GraphMailProvider implements MailProvider {
       smime: smimeOfClass(m),
       importance: m.importance,
       categories: m.categories?.length ? m.categories : undefined,
+      // Message-ID schon in Listen (Unterhaltungen, Team-Posteingang)
+      messageIdHeader: m.internetMessageId || undefined,
     };
   }
 
@@ -497,6 +499,12 @@ export class GraphMailProvider implements MailProvider {
 
   async getSpecialFolderId(role: FolderRole): Promise<string | undefined> {
     return this.getMailboxFolderId('me', role);
+  }
+
+  /** Freigegebenes Postfach eines Ordners (Ordner-IDs kodieren das Postfach), null = eigenes */
+  mailboxAddressOf(folderId: string): string | null {
+    const { mb } = decId(folderId);
+    return mb !== 'me' && this.sharedMailboxes().includes(mb.toLowerCase()) ? mb.toLowerCase() : null;
   }
 
   async getMailboxFolderId(mailboxId: string, role: FolderRole): Promise<string | undefined> {

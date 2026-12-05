@@ -39,7 +39,7 @@ import { settingsRoutes } from './routes/settings.js';
 
 /**
  * Geheimnisse in URLs fürs Request-Log schwärzen: Einladungs-Tokens im Pfad (Chat-Beitritt, Anruf-Links,
- * Beitrittsseiten /join/<token> und /invite/<token> der Web-Oberfläche) und Query-Parameter wie
+ * Beitrittsseiten /join/<token> und /invite/<token> der Web-Oberfläche, Storno-Links der Terminbuchung) und Query-Parameter wie
  * secret/token/code/state (Gast-Wartebereich, OAuth/SSO-Rückleitung).
  */
 export function redactUrl(url: string): string {
@@ -47,6 +47,8 @@ export function redactUrl(url: string): string {
   let pathPart = q === -1 ? url : url.slice(0, q);
   pathPart = pathPart.replace(/^(\/api\/(?:chat\/join|meet\/links)\/)[^/?#]+/i, '$1***');
   pathPart = pathPart.replace(/^(\/(?:join|invite)\/)[^/?#]+/i, '$1***');
+  // Storno-Links der Terminbuchung (/book/cancel/<token>, /api/booking/public/cancel/<token>)
+  pathPart = pathPart.replace(/^(\/(?:api\/booking\/public|book)\/cancel\/)[^/?#]+/i, '$1***');
   if (q === -1) return pathPart;
   const query = url
     .slice(q + 1)

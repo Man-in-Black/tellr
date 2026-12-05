@@ -84,6 +84,19 @@ const REAP_START_MS = 20_000;
 const isGuest = (identity: string) => identity.startsWith(GUEST_PREFIX);
 
 /**
+ * Anbindung der Aufzeichnung (recordings.ts) ohne gegenseitigen Import: Die Egress-Teilnehmenden einer laufenden
+ * Aufnahme gehören in den Raum (sie zählen nicht als Tellr-Benutzer), und beim Anrufende wird die Aufnahme beendet.
+ */
+export const callRecordingHooks: {
+  /** Gehört diese LiveKit-Identität zu einer laufenden Aufnahme des Anrufs? */
+  isRecorder?: (callId: string, identity: string) => boolean;
+  /** Der Anruf endet – Aufnahme beenden, bevor der Raum geschlossen wird */
+  callEnding?: (callId: string) => Promise<void>;
+} = {};
+
+const isRecorder = (c: ActiveCall, identity: string) => !!callRecordingHooks.isRecorder?.(c.id, identity);
+
+/**
  * LiveKit-Identität eines Tellr-Benutzers: Benutzer-ID plus Gerätekennung. LiveKit wirft bei
  * doppelter Identität die ältere Verbindung hinaus – so kann man mit Laptop und Handy zugleich drin sein.
  */
@@ -237,6 +250,7 @@ function mayStay(c: ActiveCall, userId: string): boolean {
 
 /** Darf diese LiveKit-Identität im Raum sein? Gäste: zugelassen und nicht entfernt; Tellr-Benutzer: mayStay */
 function identityAllowed(c: ActiveCall, identity: string, may: (userId: string) => boolean = (id) => mayStay(c, id)): boolean {
+  if (isRecorder(c, identity)) return true;
   if (isGuest(identity)) return c.guests.has(identity) && !c.removed.has(identity);
   return may(userOfIdentity(identity));
 }
@@ -572,6 +586,13 @@ async function end(c: ActiveCall, reason: 'empty' | 'no_answer' | 'declined' | '
     }
   }
 
+  // Laufende Aufnahme sauber beenden (Datei abschließen), bevor der Raum schließt
+  try {
+    await callRecordingHooks.callEnding?.(c.id);
+  } catch (err) {
+    ctxRef?.log.warn({ err, callId: c.id }, 'Aufnahme ließ sich beim Anrufende nicht beenden');
+  }
+
   if (reason !== 'shutdown') {
     try {
       await livekit.deleteRoom(c.room);
@@ -703,7 +724,7 @@ async function syncCall(c: ActiveCall) {
     return ok;
   };
   for (const identity of present) {
-    if (isGuest(identity)) continue;
+    if (isGuest(identity) || isRecorder(c, identity)) continue;
     if (identityAllowed(c, identity, may)) next.add(userOfIdentity(identity));
     else kick(c, identity, 'Abgleich');
   }
@@ -811,6 +832,8 @@ export interface CallJoin {
   host: boolean;
   /** LiveKit-Raum gerade beim Start angelegt (ensureRoom entfällt) */
   roomReady?: boolean;
+  /** Darf aufzeichnen (siehe mayRecord) */
+  canRecord?: boolean;
 }
 
 /** Besitzer des Meetings (bei Meetings) */
@@ -821,12 +844,25 @@ function isHost(c: ActiveCall, userId: string): boolean {
   return c.ownerId === userId || ownsMeeting(c, userId);
 }
 
+/**
+ * Darf diese Person den Anruf aufzeichnen? Nur Anrufe in Unterhaltungen (die Aufnahme landet als Karte im Verlauf),
+ * nur aus Tellr (keine Gastkonten) und nur wer den Anruf gestartet hat bzw. Admin der Gruppe ist – und selbst
+ * noch Mitglied der Unterhaltung ist.
+ */
+function mayRecord(c: ActiveCall, userId: string): boolean {
+  if (!c.conversationId || isGuestAccount(userId)) return false;
+  const member = chatStore.member(c.conversationId, userId);
+  if (!member) return false;
+  return c.ownerId === userId || member.role === 'owner';
+}
+
 const joinInfo = (c: ActiveCall, userId: string): CallJoin => ({
   callId: c.id,
   room: c.room,
   conversationId: c.conversationId,
   title: c.meetingId ? c.title : c.conversationId && chatStore.member(c.conversationId, userId) ? '' : callTitle(c, userId),
   host: isHost(c, userId),
+  canRecord: mayRecord(c, userId),
 });
 
 export const meetCalls = {
@@ -876,6 +912,8 @@ export const meetCalls = {
       enter(c, userId);
       return joinInfo(c, userId);
     }
+    // Direktnachricht mit einer Person aus einem anderen Mandanten: nur noch lesbar, kein neuer Anruf
+    chatStore.requireWritable(conversationId, userId);
     const started = create({ key: convKey(conversationId), conversationId, meetingId: null, title: '', ownerId: userId });
     await startWithRoom(started, announceConversationCall);
     return { ...joinInfo(started, userId), roomReady: true };
@@ -1001,8 +1039,8 @@ export const meetCalls = {
     let win = inviteRingWindows.get(byUserId);
     if (!win || now - win.start >= 60_000) inviteRingWindows.set(byUserId, (win = { start: now, n: 0 }));
     const notRung: string[] = [];
-    // Nur Personen, die man auch im Chat sieht (Gäste sehen nicht alle Benutzer)
-    const visible = chatStore.visibleUserIds(byUserId);
+    // Nur Personen, die man auch im Chat erreicht (Gäste sehen nicht alle Benutzer; nur der eigene Mandant)
+    const visible = chatStore.visibleUserIds(byUserId, { reach: true });
     for (const id of new Set(userIds)) {
       if (!visible.has(id)) continue;
       const u = users.get(id);
@@ -1227,6 +1265,23 @@ export const meetCalls = {
     if (!c) return;
     if (r.guestIdentity) c.guests.delete(r.guestIdentity);
     if (wasWaiting || r.guestIdentity) publishState(c);
+  },
+
+  /**
+   * Anruf für die Aufzeichnung: nur wer selbst im Anruf ist und aufzeichnen darf (mayRecord). Liefert Raum und
+   * Unterhaltung; wirft 410, wenn der Anruf vorbei ist, bzw. 403 ohne Berechtigung.
+   */
+  recordingTarget(callId: string, userId: string): { callId: string; room: string; conversationId: string } {
+    const c = requireCall(callId);
+    requireParticipant(c, userId);
+    if (!c.conversationId) throw new AppError(400, 'recording_unsupported', 'Aufnahmen gibt es nur für Anrufe in Unterhaltungen');
+    if (!mayRecord(c, userId)) throw new AppError(403, 'recording_forbidden', 'Nur wer den Anruf gestartet hat oder die Gruppe verwaltet, kann aufzeichnen');
+    return { callId: c.id, room: c.room, conversationId: c.conversationId };
+  },
+
+  /** Läuft der Anruf noch? (Aufnahme-Abgleich) */
+  active(callId: string): boolean {
+    return byId.has(callId);
   },
 
   /** Laufender Anruf einer Unterhaltung (für Prüfungen) */

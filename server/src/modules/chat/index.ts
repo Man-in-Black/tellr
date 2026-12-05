@@ -12,6 +12,9 @@
 import { z } from 'zod';
 import type { FastifyRequest } from 'fastify';
 import {
+  CHAT_POLL_MAX_OPTIONS,
+  CHAT_STATUS_MAX_TEXT,
+  CHAT_VOICE_WAVEFORM,
   DEFAULT_CHAT_SETTINGS,
   mentionHandle,
   mentionsHandle,
@@ -21,9 +24,11 @@ import {
   type ChatInviteCreated,
   type ChatInvitePublic,
   type ChatMessage,
+  type ChatMyStatus,
   type ChatRing,
   type ChatSettings,
   type ChatUser,
+  type ChatUserStatus,
   type LoginResult,
   type ServerEvent,
 } from '@tellr/shared';
@@ -38,6 +43,7 @@ import { defineModule, type ModuleContext } from '../../core/module.js';
 import { userTableSection } from '../../core/config-transfer.js';
 import { uploads } from '../../core/uploads.js';
 import { sessions, users } from '../../core/users.js';
+import { tenantOf } from '../../core/tenants.js';
 import { isAdminReq } from '../../routes/admin.js';
 import { parse, sendFile } from '../../routes/util.js';
 import { pushStore } from '../notifications/push.js';
@@ -46,7 +52,10 @@ import { gifFile } from './bridges/gif.js';
 import { BridgeManager, requireBridgeUser, syncUserBridges } from './bridges/manager.js';
 import { callHooks } from './calls.js';
 import { MAX_FLAG_EXCERPT, chatMarks, markMigrations } from './marks.js';
+import { MAX_OPTION_LABEL, MAX_QUESTION, pollMigrations } from './polls.js';
+import { chatStatus, startAutoStatus, statusMigrations, stopAutoStatus } from './status.js';
 import { MAX_ATTACHMENTS, MAX_BODY, PAGE_SIZE, chatInvites, chatStore, migrations } from './store.js';
+import { chatKnowledgeSource } from './knowledge.js';
 
 /**
  * Rate-Limits angemeldeter Routen je Benutzer statt je Netz: Hinter NAT teilen sich sonst viele Benutzer ein Limit,
@@ -126,8 +135,9 @@ function chatSettings(userId: string): ChatSettings {
 }
 
 function publishTo(userIds: Iterable<string>, event: ServerEvent) {
-  // Systemnachrichten (Anruf-Karte) je Empfänger aufbereiten – Gastkonten sehen nicht alle Teilnehmenden
-  if ((event.type === 'chat.message' || event.type === 'chat.message.updated') && event.message.kind === 'system') {
+  // Nachrichten des Tellr-Chats je Empfänger aufbereiten: Anruf-Karten (Gastkonten sehen nicht alle Teilnehmenden),
+  // eigene Stimmen in Umfragen, ungelesene Thread-Antworten
+  if ((event.type === 'chat.message' || event.type === 'chat.message.updated') && !isExternalId(event.conversationId)) {
     for (const id of userIds) ctxRef!.bus.publish(id, { ...event, message: chatStore.messageFor(event.message, id) });
     return;
   }
@@ -145,6 +155,26 @@ function publishMessage(message: ChatMessage) {
   publishToMembers(message.conversationId, { type: 'chat.message', conversationId: message.conversationId, message });
 }
 
+/** Geänderte Nachricht an alle Mitglieder; bei Thread-Antworten auch die Ausgangsnachricht (Zähler, zuletzt …) */
+function publishUpdated(message: ChatMessage) {
+  publishToMembers(message.conversationId, { type: 'chat.message.updated', conversationId: message.conversationId, message });
+  if (message.threadRootId) publishThreadRoot(message.threadRootId);
+}
+
+function publishThreadRoot(rootId: string) {
+  try {
+    const root = chatStore.message(rootId);
+    publishToMembers(root.conversationId, { type: 'chat.message.updated', conversationId: root.conversationId, message: root });
+  } catch {
+    /* Ausgangsnachricht nicht mehr vorhanden */
+  }
+}
+
+/** Status an die Person selbst und alle verbundenen Benutzer, die sie sehen dürfen */
+function publishStatus(userId: string, status: ChatUserStatus | null) {
+  publishTo([userId, ...presenceRecipients(userId)], { type: 'chat.status', userId, status });
+}
+
 function previewText(m: ChatMessage): string {
   const text = m.body
     .replace(/```[\s\S]*?```/g, '[Code]')
@@ -152,6 +182,7 @@ function previewText(m: ChatMessage): string {
     .replace(/\s+/g, ' ')
     .trim();
   if (text) return text.length > 140 ? `${text.slice(0, 139)}…` : text;
+  if (m.attachments.length === 1 && m.attachments[0]!.voice) return '🎤 Sprachnachricht';
   if (m.attachments.length === 1) return `📎 ${m.attachments[0]!.filename}`;
   if (m.attachments.length > 1) return `📎 ${m.attachments.length} Dateien`;
   return '';
@@ -167,18 +198,23 @@ async function pushNewMessage(message: ChatMessage) {
   const sender = users.get(message.senderId);
   // Gäste wählen ihren Namen selbst → im Push-Text (ohne Abzeichen) als „Gast: …“ kennzeichnen
   const senderName = sender ? (sender.isGuest ? `Gast: ${sender.name}` : sender.name) : undefined;
+  // Reine Thread-Antworten: nur wer dem Thread folgt oder erwähnt wird
+  const threadOnly = !!message.threadRootId && !message.threadBroadcast;
+  const followers = threadOnly ? new Set(chatStore.threadFollowerIds(message.threadRootId!)) : null;
   for (const userId of chatStore.memberIds(message.conversationId)) {
     if (userId === message.senderId) continue;
     const member = chatStore.member(message.conversationId, userId);
     if (!member || !chatSettings(userId).notify) continue;
+    const mentioned = mentionsHandle(message.body, mentionHandle(users.get(userId)?.email));
+    if (followers && !followers.has(userId) && !mentioned) continue;
     // Stummgeschaltet: nur bei Erwähnung (@name, @all …)
-    if (member.muted && !mentionsHandle(message.body, mentionHandle(users.get(userId)?.email))) continue;
+    if (member.muted && !mentioned) continue;
     if (!pushStore.hasSubscriptions(userId)) continue;
     try {
       await pushStore.send(userId, {
-        title: conv.kind === 'group' ? `${senderName ?? 'Jemand'} in ${conv.name ?? 'Gruppe'}` : (senderName ?? 'Neue Chatnachricht'),
+        title: `${conv.kind === 'group' ? `${senderName ?? 'Jemand'} in ${conv.name ?? 'Gruppe'}` : (senderName ?? 'Neue Chatnachricht')}${threadOnly ? ' (Thread)' : ''}`,
         body: previewText(message),
-        url: `/chat/${encodeURIComponent(message.conversationId)}`,
+        url: `/chat/${encodeURIComponent(message.conversationId)}${threadOnly ? `?t=${encodeURIComponent(message.threadRootId!)}` : ''}`,
         tag: `chat-${message.conversationId}`,
       });
     } catch (err) {
@@ -232,14 +268,15 @@ async function pushRing(userId: string, conversationId: string, info: ChatRing) 
   }
 }
 
-/** Verbundene Benutzer, die userId sehen dürfen (Gäste erfahren nur etwas über ihre Kontakte) */
+/** Verbundene Benutzer, die userId sehen dürfen (Gäste erfahren nur etwas über ihre Kontakte; nur der eigene Mandant) */
 function presenceRecipients(userId: string): string[] {
   const guest = (id: string) => !!users.row(id)?.is_guest;
+  const tenant = tenantOf(userId);
   // Interne sehen sich immer gegenseitig (schneller Weg); sonst wie im Verzeichnis prüfen
   const internal = !guest(userId);
   return ctxRef!.bus
     .onlineUserIds()
-    .filter((id) => id !== userId && ((internal && !guest(id)) || chatStore.visibleUserIds(id).has(userId)));
+    .filter((id) => id !== userId && tenantOf(id) === tenant && ((internal && !guest(id)) || chatStore.visibleUserIds(id).has(userId)));
 }
 
 /** Online-Status an alle verbundenen Benutzer melden, die die Person sehen dürfen (Abmelden leicht verzögert, damit Reloads nicht flackern) */
@@ -301,6 +338,37 @@ const sendSchema = z.object({
   body: z.string().max(MAX_BODY).default(''),
   replyToId: z.string().nullish(),
   uploadIds: z.array(z.string()).max(MAX_ATTACHMENTS).optional(),
+  /** Antwort im Thread dieser Nachricht (nur Tellr-Chat) */
+  threadRootId: z.string().max(100).nullish(),
+  /** Thread-Antwort zusätzlich im Verlauf der Unterhaltung zeigen */
+  threadBroadcast: z.boolean().optional(),
+  /** Sprachnachricht: genau eine Audio-Datei */
+  voice: z
+    .object({ durationMs: z.number().nonnegative().max(3_600_000), waveform: z.array(z.number().min(0).max(100)).max(CHAT_VOICE_WAVEFORM).optional() })
+    .nullish(),
+});
+
+const pollSchema = z.object({
+  kind: z.enum(['poll', 'schedule']).default('poll'),
+  question: z.string().max(MAX_QUESTION * 2),
+  options: z
+    .array(z.object({ label: z.string().max(MAX_OPTION_LABEL * 2).optional(), start: z.string().max(40).optional() }))
+    .min(2)
+    .max(CHAT_POLL_MAX_OPTIONS * 2),
+  multiple: z.boolean().default(false),
+  anonymous: z.boolean().default(false),
+  endsAt: z.string().max(40).nullish(),
+  durationMin: z.number().int().min(5).max(24 * 60).nullish(),
+});
+
+const statusSchema = z.object({
+  emoji: z
+    .string()
+    .max(16)
+    .refine((s) => !s || (/\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(s) && !/\s/.test(s)), 'Kein gültiges Emoji')
+    .nullish(),
+  text: z.string().max(CHAT_STATUS_MAX_TEXT * 2).default(''),
+  expiresAt: z.string().max(40).nullish(),
 });
 
 type IdParams = { Params: { id: string } };
@@ -316,7 +384,7 @@ export default defineModule({
   name: 'Team-Chat',
   description: 'Direktnachrichten und Gruppen zwischen Tellr-Benutzern mit Echtzeit, Dateien und Reaktionen',
   features: bridgesEnabled() ? ['chat', 'chatBridges'] : ['chat'],
-  migrations: [...migrations, ...bridgeMigrations, ...markMigrations],
+  migrations: [...migrations, ...bridgeMigrations, ...markMigrations, ...pollMigrations, ...statusMigrations],
   configSections: [
     userTableSection({
       id: 'chat.connections',
@@ -352,6 +420,8 @@ export default defineModule({
 
   init(ctx) {
     ctxRef = ctx;
+    // Tellr-eigene Chats als Wissensquelle im KI-Chat
+    ctx.hooks.knowledgeSources.push(chatKnowledgeSource);
     ctx.bus.internal.on('user.connection', onConnection);
     if (bridgesEnabled()) {
       manager = new BridgeManager(
@@ -362,11 +432,14 @@ export default defineModule({
       // Etwas verzögert, damit der Start nicht auf entfernte Server wartet
       setTimeout(() => manager?.startAll(), 3_000).unref();
     }
+    // Automatischer Status (Kalender, Telefonanlage) – Änderungen sofort an alle, die die Person sehen
+    startAutoStatus(ctx, chatSettings, publishStatus);
     const cleanup = () => {
       try {
         const n = chatStore.cleanupOrphans();
         if (n) ctx.log.info(`Chat: ${n} verwaiste Unterhaltung(en) entfernt`);
         chatInvites.cleanup();
+        chatStatus.cleanup();
       } catch (err) {
         ctx.log.warn({ err }, 'Chat-Aufräumen fehlgeschlagen');
       }
@@ -378,6 +451,7 @@ export default defineModule({
 
   shutdown() {
     manager?.stopAll();
+    stopAutoStatus();
     if (cleanupTimer) clearInterval(cleanupTimer);
     for (const t of offlineTimers.values()) clearTimeout(t);
     offlineTimers.clear();
@@ -388,6 +462,25 @@ export default defineModule({
 
     /** Sichtbare Benutzer mit Online-Status (Verzeichnis für neue Chats und Namen) – Gäste sehen nur gemeinsame Kontakte */
     app.get('/users', async (req) => chatStore.directory(new Set(ctx.bus.onlineUserIds()), req.user.id));
+
+    /* ─────────── Statusnachricht ─────────── */
+
+    app.get('/status', async (req): Promise<ChatMyStatus> => ({ manual: chatStatus.manual(req.user.id), effective: chatStatus.effective(req.user.id) }));
+
+    app.put('/status', { config: userLimit(30) }, async (req): Promise<ChatMyStatus> => {
+      const body = parse(statusSchema, req.body);
+      const manual = chatStatus.set(req.user.id, body);
+      const effective = chatStatus.effective(req.user.id);
+      publishStatus(req.user.id, effective);
+      return { manual, effective };
+    });
+
+    app.delete('/status', async (req): Promise<ChatMyStatus> => {
+      chatStatus.clear(req.user.id);
+      const effective = chatStatus.effective(req.user.id);
+      publishStatus(req.user.id, effective);
+      return { manual: null, effective };
+    });
 
     /* ─────────── Unterhaltungen ─────────── */
 
@@ -442,7 +535,8 @@ export default defineModule({
       }
       chatStore.requireMember(req.params.id, req.user.id);
       const ids = new Set(chatStore.memberIds(req.params.id));
-      return chatStore.directory(new Set(ctx.bus.onlineUserIds())).filter((u) => ids.has(u.id));
+      // Mitglieder aus anderen Mandanten (nach dem Verschieben) ohne Online-Status/Statusnachricht, als „foreign“
+      return chatStore.directory(new Set(ctx.bus.onlineUserIds()), undefined, { viewerTenant: req.user.tenantId }).filter((u) => ids.has(u.id));
     });
 
     app.patch<IdParams>('/conversations/:id', async (req) => {
@@ -546,6 +640,7 @@ export default defineModule({
     app.post<IdParams>('/conversations/:id/messages', { config: userLimit(120) }, async (req) => {
       const body = parse(sendSchema, req.body);
       if (isExternalId(req.params.id)) {
+        if (body.threadRootId) throw new BadRequestError('Threads gibt es nur im Tellr-Chat');
         const { bridge, remote } = extConv(req.user.id, req.params.id);
         const text = body.body.replace(/(?<!\s)\s+$/, '');
         const uploadIds = [...new Set(body.uploadIds ?? [])];
@@ -564,10 +659,78 @@ export default defineModule({
       }
       const message = chatStore.send(req.params.id, req.user.id, body);
       publishMessage(message);
-      // Lesestand des Absenders an die anderen melden (Lesebestätigungen)
+      if (message.threadRootId) publishThreadRoot(message.threadRootId);
+      // Lesestand des Absenders an die anderen melden (Lesebestätigungen) – nur für Nachrichten im Verlauf
+      if (!message.threadRootId || message.threadBroadcast) {
+        publishToMembers(req.params.id, { type: 'chat.read', conversationId: req.params.id, userId: req.user.id, seq: message.seq });
+      }
+      void pushNewMessage(message).catch((err) => ctx.log.debug({ err }, 'Chat-Push fehlgeschlagen'));
+      return chatStore.messageFor(message, req.user.id);
+    });
+
+    /* ─────────── Umfragen ─────────── */
+
+    /** Umfrage bzw. Terminabstimmung in einer Unterhaltung anlegen (nur Tellr-Chat) */
+    app.post<IdParams>('/conversations/:id/polls', { config: userLimit(30) }, async (req) => {
+      notExternal(req.params.id);
+      const body = parse(pollSchema, req.body);
+      const message = chatStore.createPoll(req.params.id, req.user.id, body);
+      publishMessage(message);
       publishToMembers(req.params.id, { type: 'chat.read', conversationId: req.params.id, userId: req.user.id, seq: message.seq });
       void pushNewMessage(message).catch((err) => ctx.log.debug({ err }, 'Chat-Push fehlgeschlagen'));
-      return message;
+      return chatStore.messageFor(message, req.user.id);
+    });
+
+    /** Abstimmen bzw. Stimme ändern (leere Liste = zurückziehen) */
+    app.put<IdParams>('/messages/:id/poll/vote', { config: userLimit(120) }, async (req) => {
+      notExternal(req.params.id);
+      const body = parse(z.object({ optionIds: z.array(z.string().max(100)).max(CHAT_POLL_MAX_OPTIONS) }), req.body);
+      const message = chatStore.votePoll(req.params.id, req.user.id, body.optionIds);
+      publishUpdated(message);
+      return chatStore.messageFor(message, req.user.id);
+    });
+
+    /** Umfrage beenden (nur wer sie erstellt hat) */
+    app.post<IdParams>('/messages/:id/poll/close', async (req) => {
+      notExternal(req.params.id);
+      const message = chatStore.closePoll(req.params.id, req.user.id);
+      publishUpdated(message);
+      return chatStore.messageFor(message, req.user.id);
+    });
+
+    /* ─────────── Threads ─────────── */
+
+    /** Thread einer Nachricht: Ausgangsnachricht und Antworten */
+    app.get<IdParams>('/messages/:id/thread', async (req) => {
+      notExternal(req.params.id);
+      const page = chatStore.thread(req.params.id, req.user.id);
+      return { ...page, root: chatMarks.applyToMessages(req.user.id, page.root.conversationId, [page.root])[0]!, items: chatMarks.applyToMessages(req.user.id, page.root.conversationId, page.items) };
+    });
+
+    /** Thread gelesen (bis seq bzw. ganz) */
+    app.post<IdParams>('/messages/:id/thread/read', async (req) => {
+      notExternal(req.params.id);
+      const body = parse(z.object({ seq: z.number().int().positive().optional() }), req.body ?? {});
+      const rootId = chatStore.threadRootOf(req.params.id);
+      if (!rootId) throw new NotFoundError('Nachricht');
+      if (chatStore.markThreadRead(rootId, req.user.id, body.seq)) {
+        const root = chatStore.message(rootId);
+        // Eigene andere Tabs: Zähler an der Ausgangsnachricht und in der Liste aktualisieren
+        publishTo([req.user.id], { type: 'chat.message.updated', conversationId: root.conversationId, message: root });
+        publishTo([req.user.id], { type: 'chat.conversation', conversationId: root.conversationId });
+      }
+      return { ok: true };
+    });
+
+    /** Thread folgen / nicht mehr folgen */
+    app.put<IdParams>('/messages/:id/thread/follow', async (req) => {
+      notExternal(req.params.id);
+      const body = parse(z.object({ follow: z.boolean() }), req.body);
+      chatStore.setThreadFollow(req.params.id, req.user.id, body.follow);
+      const root = chatStore.message(req.params.id);
+      publishTo([req.user.id], { type: 'chat.message.updated', conversationId: root.conversationId, message: root });
+      publishTo([req.user.id], { type: 'chat.conversation', conversationId: root.conversationId });
+      return chatStore.messageFor(root, req.user.id);
     });
 
     app.post<IdParams>('/conversations/:id/read', async (req) => {
@@ -617,7 +780,7 @@ export default defineModule({
       }
       const message = chatStore.edit(req.params.id, req.user.id, body.body);
       publishToMembers(message.conversationId, { type: 'chat.message.updated', conversationId: message.conversationId, message });
-      return message;
+      return chatStore.messageFor(message, req.user.id);
     });
 
     app.delete<IdParams>('/messages/:id', async (req) => {
@@ -628,8 +791,9 @@ export default defineModule({
         return message;
       }
       const message = chatStore.delete(req.params.id, req.user.id);
-      publishToMembers(message.conversationId, { type: 'chat.message.updated', conversationId: message.conversationId, message });
-      return message;
+      // Gelöschte Thread-Antwort: Zähler an der Ausgangsnachricht nachziehen
+      publishUpdated(message);
+      return chatStore.messageFor(message, req.user.id);
     });
 
     /** Reaktion umschalten (gleiches Emoji erneut = entfernen) */
@@ -644,7 +808,7 @@ export default defineModule({
       const body = parse(z.object({ emoji: emojiSchema }), req.body);
       const message = chatStore.toggleReaction(req.params.id, req.user.id, body.emoji);
       publishToMembers(message.conversationId, { type: 'chat.message.updated', conversationId: message.conversationId, message });
-      return message;
+      return chatStore.messageFor(message, req.user.id);
     });
 
     /** Nachricht für mich als wichtig markieren (nur in Tellr; Eckdaten schickt der Client mit) */

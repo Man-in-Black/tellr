@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { addDays, format, isSameDay, isToday, isTomorrow, startOfDay } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { CalendarDays, ChevronLeft, ChevronRight, Maximize2, MapPin, Plus, Repeat, Video } from 'lucide-react';
+import { CalendarDays, ChevronLeft, ChevronRight, ClipboardList, Maximize2, MapPin, Plus, Repeat, Video } from 'lucide-react';
 import type { CalendarEvent } from '@tellr/shared';
 import { Button, IconButton, Spinner } from '@/components/ui';
 import { errorMessage } from '@/lib/api';
@@ -21,6 +21,7 @@ import { MiniMonth } from './MiniMonth';
 import { isRecurring } from './series';
 import { eventColor, eventMeeting, tellrJoinPath, meetingLabel, parseEventDate } from './utils';
 import { HIDDEN_KEY, usePersistentSet } from './visibility';
+import { usePrepAvailable } from '@/features/timeline/MeetingPrep';
 
 const DAYS = 7;
 
@@ -73,6 +74,8 @@ export default function CalendarPanel() {
   const hasEvents = groups.some((g) => g.events.length > 0);
 
   const [detail, setDetail] = useState<CalendarEvent | null>(null);
+  /** Detail aus „Vorbereiten“ geöffnet: Abschnitt „Vorbereitung“ aufgeklappt */
+  const [prepare, setPrepare] = useState(false);
   const [editor, setEditor] = useState<EditorInit | null>(null);
 
   // Vergangene Termine abblenden – einmal pro Minute neu bewerten
@@ -166,7 +169,14 @@ export default function CalendarPanel() {
                           day={g.day}
                           now={now}
                           color={eventColor(ev, calendarMap.get(calKey({ accountId: ev.accountId, calendarId: ev.calendarId })), accountMap.get(ev.accountId))}
-                          onOpen={() => setDetail(ev)}
+                          onOpen={() => {
+                            setPrepare(false);
+                            setDetail(ev);
+                          }}
+                          onPrepare={() => {
+                            setPrepare(true);
+                            setDetail(ev);
+                          }}
                         />
                       ))}
                     </ul>
@@ -184,6 +194,7 @@ export default function CalendarPanel() {
           event={detail}
           calendar={calendarMap.get(calKey({ accountId: detail.accountId, calendarId: detail.calendarId }))}
           account={accountMap.get(detail.accountId)}
+          prepare={prepare}
           onClose={() => setDetail(null)}
           onEdit={(ev, split) => {
             setEditor({ event: ev, split });
@@ -198,8 +209,10 @@ export default function CalendarPanel() {
   );
 }
 
-function AgendaItem({ ev, day, now, color, onOpen }: { ev: CalendarEvent; day: Date; now: number; color: string; onOpen: () => void }) {
+function AgendaItem({ ev, day, now, color, onOpen, onPrepare }: { ev: CalendarEvent; day: Date; now: number; color: string; onOpen: () => void; onPrepare: () => void }) {
   const navigate = useNavigate();
+  // „Vorbereiten“: Mails, Aufgaben und Notizen zu externen Teilnehmern (Kontakt-Zeitstrahl)
+  const canPrepare = usePrepAvailable(ev, now);
   const meeting = eventMeeting(ev);
   const start = parseEventDate(ev.start);
   const end = parseEventDate(ev.end);
@@ -250,6 +263,21 @@ function AgendaItem({ ev, day, now, color, onOpen }: { ev: CalendarEvent; day: D
             )}
           </div>
         </div>
+        {canPrepare && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onPrepare();
+            }}
+            title="Vorbereiten: Mails, Aufgaben und Notizen zu den externen Teilnehmern"
+            aria-label="Vorbereiten"
+            className="flex h-7 shrink-0 items-center gap-1 self-center rounded-md px-1.5 text-xs text-muted opacity-70 transition-colors hover:bg-hover hover:text-fg group-hover:opacity-100 pointer-coarse:opacity-100"
+          >
+            <ClipboardList className="h-3.5 w-3.5" />
+            <span>Vorbereiten</span>
+          </button>
+        )}
         {meeting && !past && !cancelled && (
           <a
             href={meeting.url}

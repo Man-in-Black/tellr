@@ -6,6 +6,8 @@ import { MailTaskAction, MailTasksBanner } from './mail-tasks';
 import { tasksSearch } from './search';
 
 const TasksPage = lazy(() => import('./TasksPage'));
+/** Kachel auf der Startseite „Mein Tag“ */
+const TasksHomeWidget = lazy(() => import('./HomeWidget').then((m) => ({ default: m.TasksHomeWidget })));
 
 const mod: WebModule = {
   id: 'tasks',
@@ -29,6 +31,7 @@ const mod: WebModule = {
   ],
   messageActions: [MailTaskAction],
   messageBanners: [MailTasksBanner],
+  homeWidgets: [{ id: 'tasks', title: 'Fällige Aufgaben', order: 20, component: TasksHomeWidget }],
 };
 
 export default mod;

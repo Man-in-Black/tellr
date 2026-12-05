@@ -13,6 +13,7 @@ import { api, errorMessage } from '@/lib/api';
 import { Button, Card, Field, Input, PageHeader, Progress, Select, Skeleton, Tabs, useConfirm } from '@/components/ui';
 import { formatDateTime } from '@/lib/utils';
 import { ttk, useKimai, useTtSettings } from './api';
+import { DayCloseSettingsCard } from './DayCloseSettings';
 
 const PHASES: Record<TtImportStatus['phase'], string> = {
   customers: 'Kunden',
@@ -217,9 +218,10 @@ function ImportStatusCard({ status }: { status: TtImportStatus }) {
 export function TimetrackSettingsSection() {
   return (
     <div className="space-y-5">
-      <PageHeader icon={<Timer />} title="Zeiterfassung" description="Rundung, Status-Schlagworte und Übernahme aus Kimai" />
+      <PageHeader icon={<Timer />} title="Zeiterfassung" description="Rundung, Status-Schlagworte, Tagesabschluss und Übernahme aus Kimai" />
       <RoundingCard />
       <QuickTagsCard />
+      <DayCloseSettingsCard />
       <Card title="Import aus Kimai" icon={<Upload />}>
         <KimaiImportForm />
       </Card>

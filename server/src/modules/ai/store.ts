@@ -49,6 +49,11 @@ export const migrations = [
     id: 'ai-003-search-knowledge',
     sql: `ALTER TABLE ai_chats ADD COLUMN search_knowledge INTEGER NOT NULL DEFAULT 0;`,
   },
+  {
+    // Eingeschaltete Wissensquellen je Chat (JSON-Liste von IDs: Wiki, Notizen, Team-Chat, Kalender …)
+    id: 'ai-004-knowledge-sources',
+    sql: `ALTER TABLE ai_chats ADD COLUMN knowledge_sources TEXT;`,
+  },
 ];
 
 interface Row {
@@ -61,6 +66,7 @@ interface Row {
   reply_ref_json: string | null;
   search_mailbox: number;
   search_knowledge: number;
+  knowledge_sources: string | null;
   model: string | null;
   messages_json: string;
   message_count: number;
@@ -86,6 +92,7 @@ const toRecord = (r: Row): AiChatRecord => ({
   replyRef: json<AiChatRecord['replyRef']>(r.reply_ref_json),
   searchMailbox: !!r.search_mailbox,
   searchKnowledge: !!r.search_knowledge,
+  knowledgeSources: json<string[]>(r.knowledge_sources) ?? (r.search_knowledge ? ['bookstack'] : []),
   model: r.model,
   messages: json<AiChatStoredMessage[]>(r.messages_json) ?? [],
   createdAt: r.created_at,
@@ -150,6 +157,7 @@ export const chatStore = {
         replyRef: c.replyRef ? JSON.stringify(c.replyRef) : null,
         search: c.searchMailbox ? 1 : 0,
         knowledge: c.searchKnowledge ? 1 : 0,
+        sources: c.knowledgeSources ? JSON.stringify(c.knowledgeSources) : null,
         model: c.model ?? null,
         messages: JSON.stringify(c.messages),
         count: c.messages.length,
@@ -169,12 +177,12 @@ export const chatStore = {
         throw new AppError(413, 'ai_chat_quota', `Gespeicherte KI-Chats belegen mehr als ${MAX_CHAT_TOTAL_BYTES / 1024 / 1024} MB – bitte ältere Chats löschen`);
       }
       db.prepare(
-        `INSERT INTO ai_chats (id, user_id, title, title_manual, context_key, context_json, reply_ref_json, search_mailbox, search_knowledge, model, messages_json, message_count, size_bytes, created_at, updated_at)
-         VALUES (@id, @userId, @title, @titleManual, @contextKey, @context, @replyRef, @search, @knowledge, @model, @messages, @count, @size, @createdAt, @now)
+        `INSERT INTO ai_chats (id, user_id, title, title_manual, context_key, context_json, reply_ref_json, search_mailbox, search_knowledge, knowledge_sources, model, messages_json, message_count, size_bytes, created_at, updated_at)
+         VALUES (@id, @userId, @title, @titleManual, @contextKey, @context, @replyRef, @search, @knowledge, @sources, @model, @messages, @count, @size, @createdAt, @now)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title, title_manual = excluded.title_manual, context_key = excluded.context_key,
            context_json = excluded.context_json, reply_ref_json = excluded.reply_ref_json, search_mailbox = excluded.search_mailbox,
-           search_knowledge = excluded.search_knowledge,
+           search_knowledge = excluded.search_knowledge, knowledge_sources = excluded.knowledge_sources,
            model = excluded.model, messages_json = excluded.messages_json, message_count = excluded.message_count,
            size_bytes = excluded.size_bytes, updated_at = excluded.updated_at`,
       ).run(row);

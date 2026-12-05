@@ -1,3 +1,5 @@
+import type { ChatRecordingRef } from './recording';
+
 /* ───────────────────────────── Team-Chat ───────────────────────────── */
 
 /** Anwesenheit im Detail (verbundene Dienste: Mattermost, Teams) */
@@ -21,6 +23,65 @@ export interface ChatUser {
   mention?: string;
   /** Gast (per Einladung, kein Mitarbeiter) */
   guest?: boolean;
+  /** Statusnachricht (manuell oder automatisch aus Kalender/Telefon) – nur Tellr-Benutzer */
+  status?: ChatUserStatus | null;
+  /**
+   * Gehört (inzwischen) zu einem anderen Mandanten – nur als Mitglied bestehender Unterhaltungen sichtbar,
+   * ohne Online-Status und Statusnachricht, nicht auswählbar (neue Chats, Mitglieder, Anrufe, Erwähnungen)
+   */
+  foreign?: boolean;
+}
+
+/* ───────────────────────────── Statusnachricht ───────────────────────────── */
+
+/** Statusnachricht einer Person (Tellr-Chat) */
+export interface ChatUserStatus {
+  emoji: string | null;
+  text: string;
+  /** Läuft ab (ISO); null = bleibt, bis man ihn ändert */
+  expiresAt: string | null;
+  /** Automatischer Status: 'calendar' = im Termin (bis `until`), 'phone' = im Gespräch (3CX) */
+  auto?: 'calendar' | 'phone';
+  /** Nur bei auto = 'calendar': Ende des Termins (ISO) – die Uhrzeit formatiert der Browser */
+  until?: string | null;
+}
+
+export interface ChatStatusInput {
+  emoji?: string | null;
+  text: string;
+  expiresAt?: string | null;
+}
+
+/** Eigener Status: manuell gesetzter und gerade angezeigter (ggf. automatischer) */
+export interface ChatMyStatus {
+  manual: ChatUserStatus | null;
+  effective: ChatUserStatus | null;
+}
+
+export const CHAT_STATUS_MAX_TEXT = 100;
+
+/** Vorschläge im Status-Dialog */
+export const CHAT_STATUS_PRESETS: { emoji: string; text: string; expires: 'h1' | 'today' | 'week' | 'never' }[] = [
+  { emoji: '📅', text: 'In einem Meeting', expires: 'h1' },
+  { emoji: '🍽️', text: 'Mittagspause', expires: 'h1' },
+  { emoji: '🚗', text: 'Unterwegs', expires: 'today' },
+  { emoji: '🏠', text: 'Homeoffice', expires: 'today' },
+  { emoji: '🤒', text: 'Krank', expires: 'today' },
+  { emoji: '🌴', text: 'Im Urlaub', expires: 'week' },
+  { emoji: '🎯', text: 'Konzentriert – bitte nur Dringendes', expires: 'h1' },
+];
+
+/** Anzeigetext eines Status (Uhrzeit des automatischen Termin-Status im lokalen Format) */
+export function statusLabel(s: ChatUserStatus | null | undefined, timeOf: (iso: string) => string): string {
+  if (!s) return '';
+  if (s.auto === 'calendar') return s.until ? `Im Termin bis ${timeOf(s.until)}` : 'Im Termin';
+  if (s.auto === 'phone') return 'Im Gespräch';
+  return s.text;
+}
+
+/** Status noch gültig? */
+export function statusActive(s: ChatUserStatus | null | undefined, now = Date.now()): s is ChatUserStatus {
+  return !!s && (!s.expiresAt || new Date(s.expiresAt).getTime() > now);
 }
 
 export interface ChatMember {
@@ -36,6 +97,92 @@ export interface ChatAttachment {
   filename: string;
   contentType: string;
   size: number;
+  /** Sprachnachricht (Aufnahme im Chat): Dauer und Wellenform */
+  voice?: ChatVoiceInfo | null;
+}
+
+/** Kennzeichnung einer Audio-Datei als Sprachnachricht */
+export interface ChatVoiceInfo {
+  durationMs: number;
+  /** Stützwerte der Wellenform (0–100), höchstens CHAT_VOICE_WAVEFORM Werte */
+  waveform?: number[];
+}
+
+/** Höchstdauer einer Sprachnachricht */
+export const CHAT_VOICE_MAX_MS = 5 * 60_000;
+/** Anzahl Wellenform-Stützwerte */
+export const CHAT_VOICE_WAVEFORM = 64;
+
+/* ───────────────────────────── Umfragen ───────────────────────────── */
+
+export interface ChatPollOption {
+  id: string;
+  /** Text der Option (bei Terminabstimmungen leer – Anzeige aus start) */
+  label: string;
+  /** Terminabstimmung: vorgeschlagener Beginn (ISO) */
+  start?: string | null;
+  votes: number;
+  /** Wer gestimmt hat (fehlt bei anonymen Umfragen) */
+  voterIds?: string[];
+}
+
+/** Umfrage bzw. Terminabstimmung an einer Nachricht */
+export interface ChatPoll {
+  kind: 'poll' | 'schedule';
+  question: string;
+  multiple: boolean;
+  anonymous: boolean;
+  /** Terminabstimmung: Dauer der vorgeschlagenen Termine in Minuten */
+  durationMin?: number | null;
+  /** Endet automatisch (ISO) */
+  endsAt: string | null;
+  /** Vom Ersteller beendet (ISO) */
+  closedAt: string | null;
+  createdBy: string | null;
+  options: ChatPollOption[];
+  /** Anzahl Personen, die abgestimmt haben */
+  voterCount: number;
+  /** Meine Stimmen (Options-IDs) */
+  myVotes: string[];
+}
+
+export interface ChatPollInput {
+  kind: 'poll' | 'schedule';
+  question: string;
+  /** Umfrage: label · Terminabstimmung: start (ISO) */
+  options: { label?: string; start?: string }[];
+  multiple: boolean;
+  anonymous: boolean;
+  endsAt?: string | null;
+  durationMin?: number | null;
+}
+
+export const CHAT_POLL_MIN_OPTIONS = 2;
+export const CHAT_POLL_MAX_OPTIONS = 10;
+
+/** Umfrage beendet (vom Ersteller oder Enddatum erreicht)? */
+export function pollClosed(p: Pick<ChatPoll, 'closedAt' | 'endsAt'>, now = Date.now()): boolean {
+  return !!p.closedAt || (!!p.endsAt && new Date(p.endsAt).getTime() <= now);
+}
+
+/* ───────────────────────────── Threads ───────────────────────────── */
+
+/** Zusammenfassung der Antworten im Thread einer Nachricht */
+export interface ChatThreadSummary {
+  count: number;
+  lastAt: string | null;
+  /** Zuletzt Antwortende (höchstens 5) */
+  participantIds: string[];
+  /** Für mich: ungelesene Antworten (nur wenn ich dem Thread folge) */
+  unread?: number;
+  /** Ich folge dem Thread (Ausgangsnachricht geschrieben, geantwortet oder erwähnt) */
+  following?: boolean;
+}
+
+/** Thread: Ausgangsnachricht und alle Antworten (aufsteigend) */
+export interface ChatThreadPage {
+  root: ChatMessage;
+  items: ChatMessage[];
 }
 
 export interface ChatReaction {
@@ -50,13 +197,16 @@ export interface ChatSystemEvent {
   /** 'text' = fertiger Text eines verbundenen Dienstes (Mattermost, Talk, Teams) */
   /** 'call' = Tellr-Anruf (Modul meet): wird als Anruf-Karte angezeigt */
   /** 'joined' = über einen Einladungslink beigetreten (actorId = neue Person, userIds = [wer eingeladen hat]) */
-  action: 'created' | 'added' | 'removed' | 'left' | 'renamed' | 'text' | 'call' | 'joined';
+  /** 'recording' = Aufnahme eines Tellr-Anrufs (Modul meet): wird als Aufnahme-Karte angezeigt */
+  action: 'created' | 'added' | 'removed' | 'left' | 'renamed' | 'text' | 'call' | 'joined' | 'recording';
   actorId: string;
   userIds?: string[];
   name?: string;
   text?: string;
   /** Nur bei 'call' */
   call?: ChatCallInfo;
+  /** Nur bei 'recording' */
+  recording?: ChatRecordingRef;
 }
 
 export interface ChatMessage {
@@ -87,6 +237,16 @@ export interface ChatMessage {
   bot?: boolean;
   /** Von mir als wichtig markiert (nur in Tellr gespeichert; fehlt bei Echtzeit-Ereignissen = unverändert) */
   flagged?: boolean;
+  /** Umfrage bzw. Terminabstimmung (Tellr-Chat) */
+  poll?: ChatPoll | null;
+  /** Ausgangsnachricht eines Threads: Anzahl Antworten usw. */
+  thread?: ChatThreadSummary | null;
+  /** Antwort in einem Thread: ID der Ausgangsnachricht */
+  threadRootId?: string | null;
+  /** Thread-Antwort, die zusätzlich im Verlauf der Unterhaltung steht */
+  threadBroadcast?: boolean;
+  /** Thread-Antwort: ich folge diesem Thread (für Benachrichtigungen) */
+  threadFollowing?: boolean;
 }
 
 /** Als wichtig markierte Nachricht mit Kopie der Eckdaten (Liste „Wichtig“, auch wenn der Verlauf nicht geladen ist) */
@@ -208,6 +368,10 @@ export interface ChatCapabilities {
   manage: boolean;
   /** Anrufe sind beim Dienst verfügbar (Beitreten/Starten öffnet den Dienst) */
   calls?: boolean;
+  /** Threads, Umfragen, Sprachnachrichten (nur Tellr-Chat) */
+  threads?: boolean;
+  polls?: boolean;
+  voice?: boolean;
 }
 
 /** Verbindung eines Benutzers zu einem externen Chat-Dienst */
@@ -272,6 +436,8 @@ export interface ChatConversation {
   important?: boolean;
   /** Anzahl meiner als wichtig markierten Nachrichten darin */
   flaggedCount?: number;
+  /** Ungelesene Antworten in Threads, denen ich folge (zählen nicht zu unread) */
+  threadUnread?: number;
 }
 
 /** Persönliche Markierungen einer Unterhaltung (PUT /chat/conversations/:id/prefs) */
@@ -325,9 +491,13 @@ export interface ChatSettings {
   enterToSend: boolean;
   /** Sortierung der Unterhaltungsliste (Abschnitte verbundener Dienste folgen deren Einstellung) */
   listSort: 'recent' | 'alpha';
+  /** Automatischer Status „Im Termin bis …“ aus dem eigenen Kalender */
+  autoStatusCalendar: boolean;
+  /** Automatischer Status „Im Gespräch“ aus der Telefonanlage (3CX) */
+  autoStatusPhone: boolean;
 }
 
-export const DEFAULT_CHAT_SETTINGS: ChatSettings = { notify: true, sound: true, enterToSend: true, listSort: 'recent' };
+export const DEFAULT_CHAT_SETTINGS: ChatSettings = { notify: true, sound: true, enterToSend: true, listSort: 'recent', autoStatusCalendar: false, autoStatusPhone: false };
 
 /* ───────────────────────────── Erwähnungen ───────────────────────────── */
 

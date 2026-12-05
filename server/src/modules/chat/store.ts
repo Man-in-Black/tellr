@@ -113,9 +113,39 @@ export const migrations = [
       CREATE INDEX chat_revoked_user ON chat_revoked(user_id);
     `,
   },
+  {
+    // Kontingent für Chat-Dateien je Benutzer (Summe bei jedem Senden mit Anhang)
+    id: 'chat-005-files-user',
+    sql: `CREATE INDEX IF NOT EXISTS chat_files_user ON chat_files(user_id);`,
+  },
 ];
 
 const fileDir = path.join(config.dataDir, 'chat-files');
+
+/** Freier Platz, der für Datenbank & Co. immer bleiben muss */
+const MIN_FREE_BYTES = 512 * 1024 * 1024;
+
+/**
+ * Chat-Anhänge bleiben dauerhaft liegen (der Upload wird danach gelöscht und zählt nicht mehr zum Upload-Kontingent) –
+ * ohne eigene Grenze ließe sich über Upload → Senden in einer Schleife der Datenträger füllen.
+ */
+function assertChatFileSpace(userId: string, bytes: number) {
+  if (config.chatFileQuotaMb > 0) {
+    const guest = (db().prepare('SELECT is_guest FROM users WHERE id = ?').get(userId) as { is_guest: number } | undefined)?.is_guest;
+    const quota = Math.max(Math.round((config.chatFileQuotaMb * 1024 * 1024) / (guest ? 10 : 1)), config.uploadMaxMb * 1024 * 1024);
+    const used = (db().prepare('SELECT COALESCE(SUM(size), 0) AS n FROM chat_files WHERE user_id = ?').get(userId) as { n: number }).n;
+    if (used + bytes > quota) {
+      throw new AppError(413, 'chat_file_quota', `Speicher für Chat-Dateien erschöpft (höchstens ${Math.round(quota / 1024 / 1024)} MB) – bitte alte Anhänge löschen`);
+    }
+  }
+  try {
+    fs.mkdirSync(fileDir, { recursive: true });
+    const st = fs.statfsSync(fileDir);
+    if (st.bavail * st.bsize - bytes < MIN_FREE_BYTES) throw new AppError(507, 'storage_full', 'Auf dem Server ist nicht genug Speicherplatz frei');
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+  }
+}
 fs.mkdirSync(fileDir, { recursive: true });
 
 export const MAX_BODY = 10_000;
@@ -617,6 +647,10 @@ export const chatStore = {
     if (actor.role !== 'owner') throw new AppError(403, 'forbidden', 'Nur Gruppen-Admins können Rollen ändern');
     this.requireNotGuest(actorId, 'Gäste können keine Rollen ändern');
     if (!this.member(conversationId, targetId)) throw new NotFoundError('Mitglied');
+    if (role === 'owner') {
+      const guest = (db().prepare('SELECT is_guest FROM users WHERE id = ?').get(targetId) as { is_guest: number } | undefined)?.is_guest;
+      if (guest) throw new BadRequestError('Gäste können keine Gruppen-Admins werden');
+    }
     if (role === 'member') {
       const owners = (db().prepare(`SELECT COUNT(*) AS n FROM chat_members WHERE conversation_id = ? AND role = 'owner'`).get(conversationId) as { n: number }).n;
       const target = this.member(conversationId, targetId)!;
@@ -694,6 +728,7 @@ export const chatStore = {
     }
     // Uploads vorab lesen (wirft 404 bei fremden/abgelaufenen IDs, bevor etwas gespeichert wird)
     const files = uploadIds.map((id) => ({ uploadId: id, ...uploads.get(userId, id) }));
+    if (files.length) assertChatFileSpace(userId, files.reduce((n, f) => n + f.data.length, 0));
 
     const id = uuid();
     const ts = now();
@@ -733,6 +768,8 @@ export const chatStore = {
     const own = r.user_id === userId;
     // Gruppen-Admins dürfen fremde Nachrichten löschen (Moderation), aber nicht bearbeiten
     if (!own && !(mode === 'delete' && member.role === 'owner')) throw new AppError(403, 'forbidden', 'Nur eigene Nachrichten können geändert werden');
+    // Moderation nur für interne Benutzer (Owner-Rolle kann von vor einer Herabstufung zum Gast stammen)
+    if (!own) this.requireNotGuest(userId, 'Gäste können keine fremden Nachrichten löschen');
     return r;
   },
 
@@ -926,7 +963,12 @@ export const chatInvites = {
     db().transaction(() => {
       const res = db().prepare(`UPDATE chat_invites SET used_at = ?, used_by = ? WHERE id = ? AND used_at IS NULL`).run(now(), userId, r.id);
       if (res.changes !== 1) throw inviteGone();
-      userGroups.addUser(userId, JSON.parse(r.group_ids_json || '[]') as string[]);
+      // Sichtbarkeitsgruppen nur für Gastkonten (an Gruppen können Rollen hängen – ein Vollbenutzer mit dem
+      // weitergegebenen Link bekäme sonst deren Rechte) und nur, solange die einladende Person noch Admin ist
+      const flags = db().prepare('SELECT u.is_guest, c.is_admin AS creator_admin FROM users u, users c WHERE u.id = ? AND c.id = ?').get(userId, r.created_by) as
+        | { is_guest: number; creator_admin: number }
+        | undefined;
+      if (flags?.is_guest && flags.creator_admin) userGroups.addUser(userId, JSON.parse(r.group_ids_json || '[]') as string[]);
       if (r.conversation_id && !this.isMemberAlready(r.conversation_id, userId)) {
         db()
           .prepare('INSERT INTO chat_members (conversation_id, user_id, role, last_read_seq) VALUES (?, ?, ?, ?)')

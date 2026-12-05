@@ -671,9 +671,15 @@ export class MattermostBridge extends BridgeBase implements ChatBridge {
           }
         : { id: this.msgId(p.channel_id, p.root_id), senderId: null, body: '', deleted: false, hasAttachments: false };
     }
-    const override = typeof p.props?.override_username === 'string' && p.props.override_username.trim() ? p.props.override_username.trim() : null;
     const webhook = isTrue(p.props?.from_webhook);
-    const bot = webhook || isTrue(p.props?.from_bot) || !!this.users.get(p.user_id)?.is_bot;
+    const botUser = !!this.users.get(p.user_id)?.is_bot;
+    // Abweichender Anzeigename nur bei Webhook- bzw. Bot-Beiträgen (wie in Mattermost selbst) und dann vorn als Bot
+    // gekennzeichnet – sonst könnte jeder per API einen Beitrag unter fremdem Namen (z. B. der Chefin) zeigen bzw. pushen
+    const override =
+      (webhook || botUser) && typeof p.props?.override_username === 'string' && p.props.override_username.trim()
+        ? `Bot: ${p.props.override_username.trim().slice(0, 100)}`
+        : null;
+    const bot = webhook || isTrue(p.props?.from_bot) || botUser;
     const cards = deleted || system || call ? [] : this.cards(p);
     // GIF-Auswahl von Mattermost fügt ![Titel](https://media.giphy.com/…) ein → als Bild-Anhang
     const content = deleted || system || call ? { body: '', attachments: [] } : extractMarkdownImages(replaceShortcodes(String(p.message ?? '').slice(0, BRIDGE_TEXT_MAX)), (ref) => this.fileId(ref));

@@ -11,6 +11,8 @@
  *
  * Vorbelegung per Umgebung: THREECX_URL, THREECX_CLIENT_ID, THREECX_API_KEY
  */
+import { delegatedTarget } from '../../core/delegated-target.js';
+import { assertDelegatedTarget } from '../../core/safe-fetch.js';
 import { z } from 'zod';
 import type { FastifyRequest } from 'fastify';
 import type {
@@ -89,7 +91,9 @@ const configSections: ConfigSection[] = [
       if (!secret && prev.secretConfigured && baseUrl && !sameOriginUrl(baseUrl, prev.baseUrl)) {
         throw new BadRequestError('Die Adresse der Anlage weicht ab – sie wird nur zusammen mit dem API-Schlüssel übernommen (Export mit Passphrase)');
       }
+      // Systemimport nur durch Super-Admins: geänderte Adresse gilt als von ihnen gesetzt
       adminConfig.set({ enabled: v.enabled, baseUrl, clientId: v.clientId.trim(), plusPrefix: v.plusPrefix, secret });
+      delegatedTarget.record('threecx', { isAdmin: true }, baseUrl, prev.baseUrl);
       monitor?.start();
     },
   },
@@ -166,7 +170,11 @@ export default defineModule({
         plusPrefix: b.plusPrefix,
         secret: b.secret?.trim() || undefined,
       };
+      const prevUrl = adminConfig.get().baseUrl;
+      await assertDelegatedTarget(req.user, cfg.baseUrl, prevUrl);
       adminConfig.set(cfg);
+      // Erst nach erfolgreichem Speichern (set wirft ohne Schlüssel für eine neue Adresse)
+      delegatedTarget.record('threecx', req.user, cfg.baseUrl, prevUrl);
       // Neue Zugangsdaten bzw. an/aus → Anruf-Überwachung neu aufbauen
       monitor?.start();
       audit.log('threecx.config_updated', { req, details: { enabled: cfg.enabled, baseUrl: cfg.baseUrl, clientId: cfg.clientId, secretChanged: !!cfg.secret } });
@@ -177,11 +185,18 @@ export default defineModule({
     app.post('/admin/test', async (req): Promise<ThreeCxTestResult> => {
       requirePermission(req, 'threecx.config');
       const b = parse(z.object({ baseUrl: z.string().max(500).optional(), clientId: z.string().max(200).optional(), secret: z.string().max(500).optional() }), req.body ?? {});
-      const client = adminConfig.client({
-        baseUrl: b.baseUrl?.trim() ? normalizeThreeCxUrl(b.baseUrl) : undefined,
-        clientId: b.clientId?.trim() || undefined,
-        secret: b.secret?.trim() || undefined,
-      });
+      const saved = adminConfig.get().baseUrl;
+      const testUrl = b.baseUrl?.trim() ? normalizeThreeCxUrl(b.baseUrl) : saved;
+      const delegated = delegatedTarget.restricted('threecx');
+      await assertDelegatedTarget(req.user, testUrl, delegated ? undefined : saved);
+      const client = adminConfig.client(
+        {
+          baseUrl: b.baseUrl?.trim() ? normalizeThreeCxUrl(b.baseUrl) : undefined,
+          clientId: b.clientId?.trim() || undefined,
+          secret: b.secret?.trim() || undefined,
+        },
+        { restricted: delegatedTarget.testRestricted('threecx', req.user, testUrl, saved) },
+      );
       const entities = await client.entities();
       const monitored = entities.map((e) => e.dn).filter(Boolean).sort((a, b) => a.localeCompare(b, 'de', { numeric: true }));
       // Konfigurations-API getrennt prüfen (Schnelltest laut 3CX-Doku) – sie ist optional
@@ -241,6 +256,17 @@ export default defineModule({
       if (!u) throw new AppError(404, 'not_found', 'Benutzer nicht gefunden');
       const b = parse(z.object({ extension: z.string().max(20).nullable() }), req.body);
       const extension = b.extension?.trim() ? normalizeExtension(b.extension) : null;
+      // Delegierte Rolle: keine Nebenstelle für sich selbst und keine schon vergebene (sonst Anrufliste,
+      // Anrufe und Präsenz der Geschäftsführung übernehmen) – das darf nur ein Super-Admin
+      // Auch Entfernen/Ändern bestehender Zuordnungen nur Super-Admins – sonst ließe sich eine vergebene Nebenstelle
+      // in zwei Schritten (entfernen, neu vergeben) doch übernehmen
+      if (!req.user.isAdmin) {
+        if (u.id === req.user.id) throw new AppError(403, 'forbidden', 'Die eigene Nebenstelle kann nur ein Super-Admin zuordnen');
+        const current = extensions.get(u.id)?.extension ?? null;
+        if (current && current !== extension) throw new AppError(403, 'forbidden', 'Bestehende Zuordnungen kann nur ein Super-Admin ändern oder entfernen');
+        const holder = extension ? extensions.all().find((r) => r.extension === extension && r.user_id !== u.id) : undefined;
+        if (holder) throw new AppError(409, 'extension_taken', 'Diese Nebenstelle ist schon einem anderen Benutzer zugeordnet');
+      }
       extensions.set(u.id, extension);
       audit.log('threecx.extension_assigned', { req, userId: u.id, details: { extension } });
       return { ok: true };

@@ -10,13 +10,18 @@ const clampInt = (v: number | undefined, fallback: number, min: number, max: num
  * Audit-Log für sicherheitsrelevante Vorgänge (Login, 2FA, Admin-Aktionen,
  * API-Tokens, Konten). Einsehbar im Admin-Bereich.
  */
+/** Details ca. 4 KB (Einträge bleiben ein Jahr – Freitexte aus Anfragen sollen das Log nicht aufblähen) */
+const MAX_DETAILS = 4096;
+// Der Ausschnitt wird erneut als JSON-String kodiert (Escapes) – daher nur die Hälfte übernehmen, damit es bei ≤ ~4 KB bleibt
+const clipDetails = (json: string) => (json.length <= MAX_DETAILS ? json : JSON.stringify({ truncated: true, start: json.slice(0, MAX_DETAILS / 2) }));
+
 export const audit = {
   log(action: string, opts: { req?: FastifyRequest; actorId?: string | null; userId?: string | null; details?: Record<string, unknown> } = {}) {
     try {
       const actor = opts.actorId !== undefined ? opts.actorId : ((opts.req as { user?: { id: string } } | undefined)?.user?.id ?? null);
       getDb()
         .prepare('INSERT INTO audit_log (action, actor_id, user_id, ip, details_json) VALUES (?, ?, ?, ?, ?)')
-        .run(action, actor, opts.userId ?? actor, opts.req?.ip ?? null, opts.details ? JSON.stringify(opts.details) : null);
+        .run(action, actor, opts.userId ?? actor, opts.req?.ip ?? null, opts.details ? clipDetails(JSON.stringify(opts.details)) : null);
     } catch {
       /* Audit darf nie den eigentlichen Vorgang verhindern */
     }

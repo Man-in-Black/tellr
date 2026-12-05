@@ -16,6 +16,7 @@ import { getDb, sha256Hex } from './db.js';
 import { decrypt, encrypt, hashPassword, randomId, uuid, verifyPassword } from './crypto.js';
 import { AppError, BadRequestError, NotFoundError } from './errors.js';
 import { policies } from './policies.js';
+import { uploads } from './uploads.js';
 import { hashCode } from './totp.js';
 
 declare module 'fastify' {
@@ -94,6 +95,9 @@ const row = (id: string) => getDb().prepare('SELECT * FROM users WHERE id = ?').
  */
 const RELEASABLE_SQL = `email_self_set = 1 AND is_admin = 0 AND sso_subject IS NULL AND (is_guest = 1 OR (last_login_at IS NULL
     AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = users.id)))`;
+
+/** kv-Bereiche, deren Schlüssel eine Benutzer-ID ist (beim Löschen des Benutzers mit entfernen – nur diese, nie System-Schlüssel) */
+const USER_KV_SCOPES = ['timetrack.settings', 'timetrack.kimai'];
 
 export const users = {
   count(): number {
@@ -353,7 +357,13 @@ export const users = {
   },
 
   delete(id: string) {
-    getDb().prepare('DELETE FROM users WHERE id = ?').run(id);
+    // Dateien offener Uploads und benutzerbezogene kv-Einträge (z. B. Kimai-Zugang, Zeiterfassungs-Einstellungen –
+    // Schlüssel = Benutzer-ID, ohne Fremdschlüssel) mit entfernen
+    uploads.purgeUser(id);
+    getDb().transaction(() => {
+      getDb().prepare(`DELETE FROM kv WHERE key = ? AND scope IN (${USER_KV_SCOPES.map(() => '?').join(', ')})`).run(id, ...USER_KV_SCOPES);
+      getDb().prepare('DELETE FROM users WHERE id = ?').run(id);
+    })();
   },
 
   touchLogin(id: string) {

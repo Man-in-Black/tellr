@@ -52,7 +52,8 @@ export default defineModule({
     app.get('/status', async (req): Promise<SearchStatus> => ({
       available: ix().available,
       enabled: ix().configured,
-      error: ix().configured && !ix().available ? ix().error : null,
+      // Rohe Fehler (interne Adresse von Meilisearch, Socket-Fehler) nur für Admins
+      error: ix().configured && !ix().available ? (req.user.isAdmin ? ix().error : 'Suchindex derzeit nicht erreichbar') : null,
       accounts: ix().configured ? await ix().userStatus(req.user.id) : [],
     }));
 

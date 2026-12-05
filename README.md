@@ -616,6 +616,7 @@ gemeinsamer Posteingang, Suche, Benachrichtigungen, S/MIME usw. funktionieren da
 - Geänderte Dienst-Adressen (KI, Suchindex, SSO-Issuer) übernehmen gespeicherte Geheimnisse nicht – sie müssen neu
   eingegeben werden; das Geheimnis aus der `.env` geht nur an die Adresse aus der `.env`
 - Offene Uploads je Benutzer begrenzt (500 MB, Gäste 100 MB; mindestens `UPLOAD_MAX_MB`), Upload-Route 60/min je IP
+- Chat-Anhänge je Benutzer begrenzt (`CHAT_FILE_QUOTA_MB`, Standard 5120 MB, Gäste ein Zehntel; 0 = unbegrenzt), Versand nur mit mindestens 512 MB freiem Speicher
 - Sicherheits-Header (CSP, `nosniff`, `frame-ancestors`/`X-Frame-Options`, HSTS bei HTTPS, `no-store` für die API)
 - OAuth mit PKCE und State
 

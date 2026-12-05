@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import { WEBHOOK_EVENTS, type ServiceKey, type ServiceSettingsPatch, type UserSettings } from '@tellr/shared';
 import { ACCOUNT_SETTINGS_MAX_BYTES } from '../core/accounts.js';
+import { HARD_MAX_ACCOUNTS } from './accounts.js';
 import { parseSection, tryDecrypt, userTableSection, type ConfigSection } from '../core/config-transfer.js';
 import { uuid } from '../core/crypto.js';
 import { getDb, kv } from '../core/db.js';
@@ -32,6 +33,23 @@ function remapIds<T>(value: T, idMap: Map<string, string>): T {
 const jsonBytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v ?? null));
 
 /* ═════════════════════════════ Benutzer ═════════════════════════════ */
+
+/**
+ * Mitgliederliste beim Import: zugeordnete Benutzer plus bisherige Mitglieder, deren Adresse in der Datei steht.
+ * Unbestätigte Adressen ordnet der Import nicht neu zu – wer schon Mitglied ist, soll beim Wiederherstellen auf
+ * derselben Instanz aber nicht herausfallen (die Liste wird ersetzt).
+ */
+function keepExistingMembers(fileEmails: string[], mapped: string[], current: string[] | undefined): string[] {
+  if (!current?.length) return mapped;
+  const wanted = new Set(fileEmails.map((e) => e.trim().toLowerCase()));
+  const emailOf = getDb().prepare('SELECT email FROM users WHERE id = ?');
+  const out = new Set(mapped);
+  for (const id of current) {
+    const row = emailOf.get(id) as { email: string } | undefined;
+    if (row && wanted.has(row.email.toLowerCase())) out.add(id);
+  }
+  return [...out];
+}
 
 /** Konfigurationsschlüssel, die das Ziel der Zugangsdaten bestimmen (wie bei /api/accounts/:id/credentials) */
 const TARGET_KEY = /host|url|server|port|security|selfsigned|instance|tenant|endpoint|domain/i;
@@ -103,7 +121,7 @@ const accountsSection: ConfigSection = {
       }
 
       if (!ctx.byAdmin) {
-        const max = policies.get().maxAccountsPerUser;
+        const max = policies.get().maxAccountsPerUser || HARD_MAX_ACCOUNTS;
         if (max > 0 && own.length >= max) return ctx.warn(`${label}: höchstens ${max} Konten erlaubt – übersprungen`);
       }
       const id = accounts.findById(row.id) ? uuid() : row.id;
@@ -377,9 +395,13 @@ const groupsSection: ConfigSection = {
     const existing = userGroups.list();
     let missing = 0;
     for (const g of rows) {
-      const memberIds = g.members.map((e) => ctx.userIdByEmail(e)).filter((x): x is string => !!x);
-      missing += g.members.length - memberIds.length;
       const match = existing.find((x) => x.id === g.id) ?? existing.find((x) => x.name.toLowerCase() === g.name.toLowerCase());
+      const memberIds = keepExistingMembers(
+        g.members,
+        g.members.map((e) => ctx.userIdByEmail(e, { allowGuests: true })).filter((x): x is string => !!x),
+        match?.memberIds,
+      );
+      missing += g.members.length - memberIds.length;
       if (match) userGroups.update(match.id, { name: g.name, description: g.description ?? null, memberIds });
       else userGroups.create({ name: g.name, description: g.description ?? null, memberIds });
     }
@@ -434,12 +456,12 @@ const rolesSection: ConfigSection = {
     let missing = 0;
     let unknown = 0;
     for (const r of rows) {
-      const userIds = r.members.map((e) => ctx.userIdByEmail(e)).filter((x): x is string => !!x);
+      const match = existing.find((x) => x.id === r.id) ?? existing.find((x) => x.name.toLowerCase() === r.name.toLowerCase());
+      const userIds = keepExistingMembers(r.members, r.members.map((e) => ctx.userIdByEmail(e)).filter((x): x is string => !!x), match?.userIds);
       const groupIds = r.groups.map((n) => groupByName.get(n.toLowerCase())).filter((x): x is string => !!x);
       missing += r.members.length - userIds.length + r.groups.length - groupIds.length;
       unknown += r.permissions.filter((p) => !known.has(p)).length;
       const input = { name: r.name, description: r.description ?? null, permissions: r.permissions, userIds, groupIds };
-      const match = existing.find((x) => x.id === r.id) ?? existing.find((x) => x.name.toLowerCase() === r.name.toLowerCase());
       if (match) roles.update(match.id, input, known);
       else roles.create(input, known);
     }

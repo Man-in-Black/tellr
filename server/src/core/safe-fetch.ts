@@ -212,6 +212,29 @@ export async function assertUrlAllowed(url: string): Promise<void> {
   await assertHostAllowed(u.hostname, Number(u.port) || (u.protocol === 'https:' ? 443 : 80));
 }
 
+/**
+ * Server-Adresse einer Anbindung, die eine delegierte Rolle (`<modul>.config`) setzt oder testet: Super-Admins dürfen
+ * jedes Ziel (auch intern), andere nur die schon gespeicherte Adresse oder Ziele, die auch Benutzer erreichen dürfen
+ * (öffentlich bzw. unter „Interne Ziele“ freigegeben) – sonst ließe sich über Test/Speichern das interne Netz abtasten.
+ */
+export async function assertDelegatedTarget(user: { isAdmin: boolean }, url: string | undefined, savedUrl: string | undefined): Promise<void> {
+  if (!url || user.isAdmin || (savedUrl && sameTarget(url, savedUrl))) return;
+  await assertUrlAllowed(url);
+}
+
+/** Gleiches Ziel trotz Schreibweise (Groß-/Kleinschreibung des Hosts, Standard-Port, abschließende Schrägstriche) */
+export function sameTarget(a: string, b: string): boolean {
+  const norm = (v: string) => {
+    try {
+      const u = new URL(v.trim());
+      return `${u.protocol}//${u.host.toLowerCase()}${u.pathname.replace(/\/+$/, '')}${u.search}`;
+    } catch {
+      return v.trim();
+    }
+  };
+  return norm(a) === norm(b);
+}
+
 /** DNS-Auflösung, die interne Ziele ablehnt (für net/tls/http-Agents); mit Port gelten auch Admin-Ziele */
 export function lookupFor(port?: number): LookupFunction {
   return (hostname, options, callback) => safeLookupImpl(hostname, options, callback, port);

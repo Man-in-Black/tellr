@@ -101,6 +101,13 @@ export const uploads = {
     return { id, filename, contentType: contentType || 'application/octet-stream', size: data.length };
   },
 
+  /** Größe eines eigenen Uploads ohne die Datei zu lesen (wirft 404 wie get) */
+  sizeOf(userId: string, id: string): number {
+    const row = getDb().prepare('SELECT size FROM uploads WHERE id = ? AND user_id = ?').get(id, userId) as { size: number } | undefined;
+    if (!row) throw new NotFoundError('Upload');
+    return row.size;
+  },
+
   get(userId: string, id: string): BinaryContent & { size: number } {
     const row = getDb()
       .prepare(`SELECT filename, content_type, size, sensitive, (${SENSITIVE_EXPIRED}) AS expired FROM uploads WHERE id = ? AND user_id = ?`)
@@ -152,6 +159,13 @@ export const uploads = {
       const file = fileOf(r.id);
       if (file) fs.rmSync(file, { force: true });
     }
+  },
+
+  /** Alle Uploads eines Benutzers samt Dateien entfernen (Benutzer wird gelöscht – die Zeilen verschwinden sonst nur per FK, die Dateien blieben liegen) */
+  purgeUser(userId: string) {
+    const rows = getDb().prepare('SELECT id FROM uploads WHERE user_id = ?').all(userId) as { id: string }[];
+    getDb().prepare('DELETE FROM uploads WHERE user_id = ?').run(userId);
+    for (const r of rows) fs.rmSync(path.join(dir, r.id), { force: true });
   },
 
   /** Entfernt Uploads älter als 2 Tage (sofern nicht für geplanten Versand reserviert) und abgelaufene entschlüsselte */

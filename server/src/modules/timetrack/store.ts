@@ -128,7 +128,34 @@ export const migrations = [
       UPDATE tt_entries SET rate_manual = 1 WHERE ext_source IS NOT NULL AND hourly_rate IS NOT NULL;
     `,
   },
+  {
+    // Kimai-Herkunft eines Zeiteintrags je Benutzer eindeutig (jeder importiert mit eigenem Kimai-Zugang nur
+    // eigene Zeiten). Global eindeutig konnte ein Benutzer per Konfig-Import fremde Kimai-IDs vorab belegen –
+    // beim Kimai-Import der Kollegen fielen deren Zeiten dann still weg.
+    id: 'timetrack-004',
+    sql: `
+      DROP INDEX IF EXISTS tt_entries_ext;
+      CREATE UNIQUE INDEX tt_entries_ext ON tt_entries(user_id, ext_source, ext_id) WHERE ext_source IS NOT NULL;
+    `,
+  },
 ];
+
+/* Obergrenzen (Datenbank nicht beliebig füllbar): Stammdaten sind global, Einträge je Benutzer */
+export const MAX_MASTER_ROWS = 20_000;
+export const MAX_ENTRIES_PER_USER = 200_000;
+
+export function masterFull(table: 'tt_customers' | 'tt_projects' | 'tt_activities'): boolean {
+  return (db().prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n >= MAX_MASTER_ROWS;
+}
+
+function assertMasterRoom(table: 'tt_customers' | 'tt_projects' | 'tt_activities') {
+  if (masterFull(table)) throw new AppError(413, 'tt_quota', `Höchstens ${MAX_MASTER_ROWS} Einträge je Stammdatenart möglich`);
+}
+
+export function assertEntryRoom(userId: string, add: number) {
+  const n = (db().prepare('SELECT COUNT(*) AS n FROM tt_entries WHERE user_id = ?').get(userId) as { n: number }).n;
+  if (n + add > MAX_ENTRIES_PER_USER) throw new AppError(413, 'tt_quota', `Höchstens ${MAX_ENTRIES_PER_USER} Zeiteinträge je Benutzer möglich`);
+}
 
 /* ═════════════════════════════ Hilfsfunktionen ═════════════════════════════ */
 
@@ -263,6 +290,7 @@ export const masterData = {
         .prepare(`UPDATE tt_customers SET name=?, number=?, comment=?, color=?, currency=?, hourly_rate=?, visible=?, updated_at=${NOW} WHERE id=?`)
         .run(...vals, id);
     } else {
+      assertMasterRoom('tt_customers');
       id = uuid();
       db().prepare('INSERT INTO tt_customers (name, number, comment, color, currency, hourly_rate, visible, id) VALUES (?,?,?,?,?,?,?,?)').run(...vals, id);
     }
@@ -282,6 +310,7 @@ export const masterData = {
         )
         .run(...vals, id);
     } else {
+      assertMasterRoom('tt_projects');
       id = uuid();
       db()
         .prepare('INSERT INTO tt_projects (customer_id, name, number, order_number, comment, color, hourly_rate, billable, visible, id) VALUES (?,?,?,?,?,?,?,?,?,?)')
@@ -306,6 +335,7 @@ export const masterData = {
         .prepare(`UPDATE tt_activities SET project_id=?, name=?, comment=?, color=?, hourly_rate=?, billable=?, visible=?, updated_at=${NOW} WHERE id=?`)
         .run(...vals, id);
     } else {
+      assertMasterRoom('tt_activities');
       id = uuid();
       db().prepare('INSERT INTO tt_activities (project_id, name, comment, color, hourly_rate, billable, visible, id) VALUES (?,?,?,?,?,?,?,?)').run(...vals, id);
     }
@@ -621,6 +651,7 @@ export const entries = {
   },
 
   create(userId: string, w: EntryWrite): TtEntry {
+    assertEntryRoom(userId, 1);
     const id = uuid();
     const vals = this.prepare(userId, w, null);
     db()

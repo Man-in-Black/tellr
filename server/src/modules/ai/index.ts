@@ -188,7 +188,7 @@ export default defineModule({
       } catch (err) {
         if (!controller.signal.aborted) {
           req.log.warn({ err }, 'KI-Stream abgebrochen');
-          res.write(`\n\n[Fehler: ${(err as Error).message}]`);
+          res.write(`\n\n[Fehler: ${publicErrorMessage((err as Error).message)}]`);
         }
       } finally {
         res.end();

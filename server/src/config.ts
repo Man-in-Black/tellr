@@ -217,6 +217,8 @@ export const config = {
   /** Gmail-Quota je Nutzer und Minute (Google-Standard 15.000; Instanzen mit gleichem OAuth-Projekt teilen sie) */
   gmailQuotaPerMin: Math.max(500, Number(env('GMAIL_QUOTA_PER_MIN', '15000')) || 15000),
   uploadMaxMb: Number(env('UPLOAD_MAX_MB', '35')),
+  /** Dauerhaft gespeicherte Chat-Dateien je Benutzer (MB, 0 = unbegrenzt); Gäste ein Zehntel */
+  chatFileQuotaMb: Math.max(0, Number(env('CHAT_FILE_QUOTA_MB', '5120')) || 0),
 
   /** Microsoft 365 – .env-Vorgabe, im Admin-Bereich überschreibbar */
   get microsoft(): ServiceConfig['microsoft'] {

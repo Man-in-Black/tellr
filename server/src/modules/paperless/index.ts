@@ -7,6 +7,8 @@
  * aus Paperless gelten. Der Admin legt die Standard-URL fest.
  * Vorbelegung per Umgebung: PAPERLESS_URL
  */
+import { delegatedTarget } from '../../core/delegated-target.js';
+import { assertDelegatedTarget, safeFetch } from '../../core/safe-fetch.js';
 import { z } from 'zod';
 import type {
   PaperlessAdminConfig,
@@ -150,7 +152,12 @@ export default defineModule({
       kvScope: 'paperless',
       key: 'admin',
       schema: z.object({ enabled: z.boolean(), baseUrl: z.string().max(2000) }),
-      apply: (v) => adminConfig.set({ enabled: v.enabled, baseUrl: v.baseUrl.trim() ? normalizePaperlessUrl(v.baseUrl) : '' }),
+      apply: (v) => {
+        const baseUrl = v.baseUrl.trim() ? normalizePaperlessUrl(v.baseUrl) : '';
+        // Import nur durch Super-Admins: geänderte Adresse gilt als von ihnen gesetzt
+        delegatedTarget.record('paperless', { isAdmin: true }, baseUrl, adminConfig.get().baseUrl);
+        adminConfig.set({ enabled: v.enabled, baseUrl });
+      },
     }),
     userTableSection({
       id: 'paperless.credentials',
@@ -189,6 +196,8 @@ export default defineModule({
       requirePermission(req, 'paperless.config');
       const b = parse(z.object({ enabled: z.boolean(), baseUrl: z.string().max(500).default('') }), req.body);
       const cfg = { enabled: b.enabled, baseUrl: b.baseUrl.trim() ? normalizePaperlessUrl(b.baseUrl) : '' };
+      await assertDelegatedTarget(req.user, cfg.baseUrl, adminConfig.get().baseUrl);
+      delegatedTarget.record('paperless', req.user, cfg.baseUrl, adminConfig.get().baseUrl);
       adminConfig.set(cfg);
       audit.log('paperless.config_updated', { req, details: cfg });
       return cfg;
@@ -199,18 +208,21 @@ export default defineModule({
       requirePermission(req, 'paperless.config');
       const b = parse(z.object({ baseUrl: z.string().max(500).optional() }), req.body ?? {});
       const url = normalizePaperlessUrl(b.baseUrl || adminConfig.get().baseUrl);
+      // Von einer delegierten Rolle gesetzte Adresse beim Testen erneut prüfen (DNS kann sich geändert haben)
+      await assertDelegatedTarget(req.user, url, delegatedTarget.restricted('paperless') ? undefined : adminConfig.get().baseUrl);
       // Eigenen Token nur an die Adresse senden, für die er hinterlegt ist
       const row = credentials.row(req.user.id);
       const token = credentials.usableAt(row, url) ? credentials.token(req.user.id) : undefined;
       if (token) {
-        const stats = mapStats(await new PaperlessClient(url, token).json<RawStats>('statistics/'));
+        const stats = mapStats(await new PaperlessClient(url, token, delegatedTarget.testRestricted('paperless', req.user, url, adminConfig.get().baseUrl)).json<RawStats>('statistics/'));
         return { ok: true, authenticated: true, stats, message: 'Verbindung und eigener API-Token funktionieren' };
       }
       // Ohne Token: 401/403 bedeutet "API erreichbar". Nicht /api/ selbst abfragen –
       // neuere Versionen leiten dort auf die API-Doku (schema/view/) um.
       let res: Response;
       try {
-        res = await fetch(`${url}/api/statistics/`, { headers: { Accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
+        // Nicht-Super-Admins bzw. delegiert gesetzte Adresse: über safeFetch (auch nach DNS-Wechsel keine internen Ziele)
+        res = await (delegatedTarget.testRestricted('paperless', req.user, url, adminConfig.get().baseUrl) ? safeFetch : fetch)(`${url}/api/statistics/`, { headers: { Accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
       } catch (err) {
         throw new AppError(502, 'paperless_unreachable', `Paperless nicht erreichbar: ${(err as Error).message}`);
       }
@@ -244,7 +256,7 @@ export default defineModule({
       const token = b.token?.trim() || credentials.token(req.user.id);
       if (!token) throw new BadRequestError('API-Token fehlt');
       // Token vor dem Speichern prüfen
-      await new PaperlessClient(url, token, !!override).json<RawStats>('statistics/');
+      await new PaperlessClient(url, token, !!override || delegatedTarget.restricted('paperless')).json<RawStats>('statistics/');
       credentials.save(req.user.id, token, override, url);
       audit.log('paperless.credentials_changed', { req, details: { overrideUrl: override, tokenChanged: !!b.token?.trim(), urlChanged } });
       return credentials.info(req.user.id);

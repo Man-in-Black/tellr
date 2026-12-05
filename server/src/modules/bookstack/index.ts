@@ -7,6 +7,8 @@
  * Jeder Benutzer hinterlegt seinen persönlichen API-Token (ID + Secret), damit die Berechtigungen
  * aus BookStack gelten. Der Admin legt die Standard-URL fest. Vorbelegung per Umgebung: BOOKSTACK_URL
  */
+import { delegatedTarget } from '../../core/delegated-target.js';
+import { assertDelegatedTarget, safeFetch } from '../../core/safe-fetch.js';
 import { z } from 'zod';
 import type {
   BookStackAdminConfig,
@@ -190,7 +192,12 @@ export default defineModule({
       kvScope: 'bookstack',
       key: 'admin',
       schema: z.object({ enabled: z.boolean(), baseUrl: z.string().max(2000) }),
-      apply: (v) => adminConfig.set({ enabled: v.enabled, baseUrl: v.baseUrl.trim() ? normalizeBookStackUrl(v.baseUrl) : '' }),
+      apply: (v) => {
+        const baseUrl = v.baseUrl.trim() ? normalizeBookStackUrl(v.baseUrl) : '';
+        // Import nur durch Super-Admins: geänderte Adresse gilt als von ihnen gesetzt
+        delegatedTarget.record('bookstack', { isAdmin: true }, baseUrl, adminConfig.get().baseUrl);
+        adminConfig.set({ enabled: v.enabled, baseUrl });
+      },
     }),
     userTableSection({
       id: 'bookstack.credentials',
@@ -232,6 +239,8 @@ export default defineModule({
       requirePermission(req, 'bookstack.config');
       const b = parse(z.object({ enabled: z.boolean(), baseUrl: z.string().max(500).default('') }), req.body);
       const cfg = { enabled: b.enabled, baseUrl: b.baseUrl.trim() ? normalizeBookStackUrl(b.baseUrl) : '' };
+      await assertDelegatedTarget(req.user, cfg.baseUrl, adminConfig.get().baseUrl);
+      delegatedTarget.record('bookstack', req.user, cfg.baseUrl, adminConfig.get().baseUrl);
       adminConfig.set(cfg);
       audit.log('bookstack.config_updated', { req, details: cfg });
       return cfg;
@@ -242,16 +251,19 @@ export default defineModule({
       requirePermission(req, 'bookstack.config');
       const b = parse(z.object({ baseUrl: z.string().max(500).optional() }), req.body ?? {});
       const url = normalizeBookStackUrl(b.baseUrl || adminConfig.get().baseUrl);
+      // Von einer delegierten Rolle gesetzte Adresse beim Testen erneut prüfen (DNS kann sich geändert haben)
+      await assertDelegatedTarget(req.user, url, delegatedTarget.restricted('bookstack') ? undefined : adminConfig.get().baseUrl);
       // Eigenen Token nur an die Adresse senden, für die er hinterlegt ist
       const row = credentials.row(req.user.id);
       if (row && credentials.usableAt(row, url)) {
-        const r = await new BookStackClient(url, `${row.token_id}:${credentials.secret(req.user.id)}`).json<{ total: number }>('books', { count: 1 });
+        const r = await new BookStackClient(url, `${row.token_id}:${credentials.secret(req.user.id)}`, delegatedTarget.testRestricted('bookstack', req.user, url, adminConfig.get().baseUrl)).json<{ total: number }>('books', { count: 1 });
         return { ok: true, authenticated: true, books: r.total, message: 'Verbindung und eigener API-Token funktionieren' };
       }
       // Ohne Token: 401 bedeutet "API erreichbar"
       let res: Response;
       try {
-        res = await fetch(`${url}/api/books?count=1`, { headers: { Accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
+        // Nicht-Super-Admins bzw. delegiert gesetzte Adresse: über safeFetch (auch nach DNS-Wechsel keine internen Ziele)
+        res = await (delegatedTarget.testRestricted('bookstack', req.user, url, adminConfig.get().baseUrl) ? safeFetch : fetch)(`${url}/api/books?count=1`, { headers: { Accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
       } catch (err) {
         throw new AppError(502, 'bookstack_unreachable', `BookStack nicht erreichbar: ${(err as Error).message}`);
       }
@@ -296,7 +308,7 @@ export default defineModule({
       const secret = newSecret || credentials.secret(req.user.id);
       if (!secret) throw new BadRequestError('Token-Secret fehlt');
       // Token vor dem Speichern prüfen
-      await new BookStackClient(url, `${tokenId}:${secret}`, !!override).json('books', { count: 1 });
+      await new BookStackClient(url, `${tokenId}:${secret}`, !!override || delegatedTarget.restricted('bookstack')).json('books', { count: 1 });
       credentials.save(req.user.id, tokenId, secret, override, url);
       audit.log('bookstack.credentials_changed', { req, details: { overrideUrl: override, tokenId, secretChanged: !!newSecret, urlChanged } });
       return credentials.info(req.user.id);

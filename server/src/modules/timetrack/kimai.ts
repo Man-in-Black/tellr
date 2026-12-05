@@ -13,6 +13,7 @@ import { getDb, kv } from '../../core/db.js';
 import { decrypt, encrypt, uuid } from '../../core/crypto.js';
 import { AppError, BadRequestError, HttpError } from '../../core/errors.js';
 import { apiFetch } from '../../core/http.js';
+import { MAX_ENTRIES_PER_USER, masterFull } from './store.js';
 
 /* ═════════════════════════════ Client ═════════════════════════════ */
 
@@ -323,6 +324,11 @@ async function runImport(
       if (id) {
         db.prepare(`UPDATE tt_customers SET name=?, number=?, comment=?, color=?, currency=?, visible=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`).run(...vals, id);
       } else {
+        if (masterFull('tt_customers')) {
+          status.counts.skipped++;
+          status.done++;
+          continue;
+        }
         id = uuid();
         db.prepare('INSERT INTO tt_customers (name, number, comment, color, currency, visible, id, ext_source, ext_id) VALUES (?,?,?,?,?,?,?,?,?)').run(...vals, id, src, c.id);
       }
@@ -356,6 +362,10 @@ async function runImport(
           `UPDATE tt_projects SET customer_id=?, name=?, number=?, order_number=?, comment=?, color=?, billable=?, visible=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`,
         ).run(...vals, id);
       } else {
+        if (masterFull('tt_projects')) {
+          status.counts.skipped++;
+          continue;
+        }
         id = uuid();
         db.prepare('INSERT INTO tt_projects (customer_id, name, number, order_number, comment, color, billable, visible, id, ext_source, ext_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(
           ...vals,
@@ -391,6 +401,10 @@ async function runImport(
       if (id) {
         db.prepare(`UPDATE tt_activities SET project_id=?, name=?, comment=?, color=?, billable=?, visible=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`).run(...vals, id);
       } else {
+        if (masterFull('tt_activities')) {
+          status.counts.skipped++;
+          continue;
+        }
         id = uuid();
         db.prepare('INSERT INTO tt_activities (project_id, name, comment, color, billable, visible, id, ext_source, ext_id) VALUES (?,?,?,?,?,?,?,?,?)').run(...vals, id, src, a.id);
       }
@@ -405,7 +419,7 @@ async function runImport(
   status.phase = 'timesheets';
   status.done = 0;
   status.total = null;
-  const findEntry = db.prepare('SELECT id, user_id FROM tt_entries WHERE ext_source = ? AND ext_id = ?');
+  const findEntry = db.prepare('SELECT id FROM tt_entries WHERE user_id = ? AND ext_source = ? AND ext_id = ?');
   const insert = db.prepare(
     `INSERT INTO tt_entries (user_id, project_id, activity_id, begin_at, end_at, duration, description, tags_json, billable, hourly_rate, fixed_rate, rate, exported, rate_manual, id, ext_source, ext_id)
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -415,6 +429,7 @@ async function runImport(
        updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`,
   );
 
+  let ownEntries = (db.prepare('SELECT COUNT(*) AS n FROM tt_entries WHERE user_id = ?').get(userId) as { n: number }).n;
   for await (const page of client.timesheets(250, (n) => (status.total = n))) {
     db.transaction(() => {
       for (const t of page) {
@@ -447,17 +462,19 @@ async function runImport(
           // Kimai-Stundensatz bleibt erhalten, auch wenn der Eintrag später bearbeitet wird
           t.hourlyRate != null ? 1 : 0,
         ];
-        const existing = findEntry.get(src, t.id) as { id: string; user_id: string } | undefined;
+        // Kimai-Herkunft ist je Benutzer eindeutig – Einträge anderer Benutzer werden nie gefunden oder angefasst
+        const existing = findEntry.get(userId, src, t.id) as { id: string } | undefined;
         if (existing) {
-          // Gehört der Eintrag (über einen anderen Tellr-Benutzer importiert) jemand anderem, nicht anfassen
-          if (existing.user_id !== userId) {
-            status.counts.skipped++;
-            continue;
-          }
           update.run(...vals, existing.id);
           status.counts.updated++;
         } else {
+          // Obergrenze je Benutzer (wie beim Datei-Import)
+          if (ownEntries >= MAX_ENTRIES_PER_USER) {
+            status.counts.skipped++;
+            continue;
+          }
           insert.run(userId, ...vals, uuid(), src, t.id);
+          ownEntries++;
           status.counts.created++;
         }
       }

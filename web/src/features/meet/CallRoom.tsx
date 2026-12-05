@@ -94,7 +94,7 @@ import { useZoomPan, ZoomableContext, ZoomLayer } from './zoom';
 import { FramingContext, FramingSync, useFraming } from './framing';
 import { CallChatPanel } from './CallChat';
 import { lobbyWaiting, PeoplePanel, useMeetCallState } from './People';
-import { GUEST_PREFIX, ParticipantLabel, plainName } from './names';
+import { GUEST_PREFIX, isGuestParticipant, ParticipantLabel, plainName } from './names';
 
 const Whiteboard = lazy(() => import('./Whiteboard'));
 
@@ -448,13 +448,24 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
   }, [state, hands]);
   const raised = useSyncExternalStore(hands.subscribe, hands.raised);
   const myHand = raised.some((h) => h.identity === localParticipant.identity);
-  const nameOf = (identity: string) => plainName(room.getParticipantByIdentity(identity)?.name, 'Jemand');
+  // Gäste in Hinweisen kennzeichnen (plainName entfernt den Zusatz „(Gast)“, das Abzeichen fehlt in Toasts)
+  const nameOf = (identity: string) => {
+    const p = room.getParticipantByIdentity(identity);
+    const name = plainName(p?.name, 'Jemand');
+    return p && (isGuestParticipant(p) || /\(Gast\)\s*$/.test(p.name ?? '')) ? `Gast: ${name}` : name;
+  };
+  // Systembenachrichtigung je Person höchstens alle 30 s (schnelles Heben/Senken soll nicht fluten)
+  const handNotified = useRef(new Map<string, number>());
   useEffect(
     () =>
       hands.onRaised((identity) => {
         const name = nameOf(identity);
         toast(`✋ ${name} hebt die Hand`, { id: `meet-hand-${identity}` });
-        if (!document.hasFocus()) void showSystemNotification(`✋ ${name} hebt die Hand`, { body: title, tag: 'meet-hand' }, location.pathname);
+        if (document.hasFocus()) return;
+        const now = Date.now();
+        if (now - (handNotified.current.get(identity) ?? 0) < 30_000) return;
+        handNotified.current.set(identity, now);
+        void showSystemNotification(`✋ ${name} hebt die Hand`, { body: title, tag: 'meet-hand' }, location.pathname);
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [hands, title],
@@ -493,7 +504,8 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
         if (c?.chat && !c.minimized && document.hasFocus()) return;
         if (!c?.chat || c.minimized) setUnread((n) => n + 1);
         const text = m.text.length > 140 ? `${m.text.slice(0, 140)} …` : m.text;
-        const name = plainName(m.name, 'Unbekannt');
+        const guest = m.from.startsWith(GUEST_PREFIX) || /\(Gast\)\s*$/.test(m.name);
+        const name = `${guest ? 'Gast: ' : ''}${plainName(m.name, 'Unbekannt')}`;
         toast(name, { id: 'meet-chat', description: text, action: { label: 'Antworten', onClick: openChat } });
         if (!document.hasFocus()) void showSystemNotification(name, { body: text, tag: 'meet-chat' }, location.pathname, openChat);
       }),

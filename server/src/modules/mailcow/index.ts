@@ -13,6 +13,9 @@ import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { MailcowLink, MailcowLinkedMailbox, MailcowLinkResult, MailcowMailboxTemplate, MailcowProvisionResult, UserBrief } from '@tellr/shared';
 import { audit } from '../../core/audit.js';
+import { getDb } from '../../core/db.js';
+import { delegatedTarget } from '../../core/delegated-target.js';
+import { assertDelegatedTarget } from '../../core/safe-fetch.js';
 import { AppError, BadRequestError, NotFoundError, publicErrorMessage } from '../../core/errors.js';
 import { defineModule, type AccountRecord, type ModuleContext } from '../../core/module.js';
 import { users } from '../../core/users.js';
@@ -22,7 +25,7 @@ import { verifyImapLogin, type ImapConfig, type ImapSecrets } from '../imap/conf
 import { buildMailcowSetup, mailcowAccountType } from './account.js';
 import type { MailcowClient } from './client.js';
 import { mailboxFieldsFromTemplate, mapAlias, mapAppPassword, mapDomain, mapMailbox, mapMailboxTemplate, mapQuarantine, mapStatus, mapSyncJob, mapTempAlias } from './map.js';
-import { hostnameOf, instances, links, migrations } from './store.js';
+import { hostnameOf, instances, links, migrations, normalizeBaseUrl } from './store.js';
 import { mailcowConfigSection } from './transfer.js';
 
 type InstParams = { Params: { id: string } };
@@ -173,6 +176,35 @@ async function revokeAppPassword(ctx: ModuleContext, acc: AccountRecord) {
     audit.log('mailcow.access_revoked', { userId: acc.userId, details: { mailbox: acc.email, appPasswordId: acc.config.appPasswordId } });
   } catch (err) {
     ctx.log.warn({ err, mailbox: acc.email }, 'mailcow: App-Passwort konnte nicht gelöscht werden');
+  }
+}
+
+/**
+ * Grenzen der delegierten Rolle `mailcow.manage` (der API-Schlüssel kann alles – Tellr muss selbst eingrenzen):
+ *  - Postfächer mit der Adresse eines Super-Admins verwaltet nur ein Super-Admin
+ *  - mit `targetUserId` (Verknüpfen/Mailzugriff einrichten): das Postfach mit der bestätigten Adresse eines anderen
+ *    Benutzers nur diesem selbst zuordnen, und fremde Postfächer nicht mit sich selbst verknüpfen
+ * Sonst könnte ein Rolleninhaber sich per App-Passwort die Mail beliebiger Kolleginnen (auch der Admins) einrichten.
+ */
+function guardMailbox(req: FastifyRequest, mailbox: string, targetUserId?: string) {
+  if (req.user.isAdmin) return;
+  const mb = mailbox.trim().toLowerCase();
+  const db = getDb();
+  const adminMailbox = db
+    .prepare(
+      // Nur die eigene Adresse eines Super-Admins – Funktionspostfächer (info@, support@ …), an denen auch ein Admin
+      // hängt, soll der Helpdesk weiter verwalten können
+      `SELECT 1 FROM users WHERE is_admin = 1 AND email = ? LIMIT 1`,
+    )
+    .get(mb);
+  if (adminMailbox) throw new AppError(403, 'forbidden', 'Postfächer von Super-Admins kann nur ein Super-Admin verwalten');
+  if (targetUserId === undefined) return;
+  const owner = db.prepare('SELECT id FROM users WHERE email = ? AND email_self_set = 0 AND is_guest = 0').get(mb) as { id: string } | undefined;
+  if (owner && owner.id !== targetUserId) {
+    throw new AppError(403, 'forbidden', 'Das Postfach ist die Adresse eines anderen Benutzers – nur ein Super-Admin kann es jemand anderem zuordnen');
+  }
+  if (targetUserId === req.user.id && owner?.id !== req.user.id) {
+    throw new AppError(403, 'forbidden', 'Fremde Postfächer mit sich selbst verknüpfen kann nur ein Super-Admin');
   }
 }
 
@@ -332,7 +364,10 @@ export default defineModule({
     app.post('/instances', async (req) => {
       requirePermission(req, 'mailcow.config');
       const body = parse(z.object({ name: z.string().max(100).default(''), baseUrl: z.string().min(3), apiKey: z.string().min(8) }), req.body);
+      // Instanz-Hosts gelten als freigegebene Ziele für alle (IMAP/SMTP/DAV) – delegierte Rollen nur öffentliche
+      await assertDelegatedTarget(req.user, normalizeBaseUrl(body.baseUrl), undefined);
       const inst = instances.create(body);
+      delegatedTarget.record(`mailcow:${inst.id}`, req.user, inst.baseUrl, '');
       audit.log('mailcow.instance_created', { req, details: { baseUrl: inst.baseUrl } });
       return inst;
     });
@@ -340,7 +375,10 @@ export default defineModule({
     app.patch<InstParams>('/instances/:id', async (req) => {
       requirePermission(req, 'mailcow.config');
       const body = parse(z.object({ name: z.string().max(100).optional(), baseUrl: z.string().optional(), apiKey: z.string().optional() }), req.body);
+      const prevUrl = instances.get(req.params.id).baseUrl;
+      if (body.baseUrl) await assertDelegatedTarget(req.user, normalizeBaseUrl(body.baseUrl), prevUrl);
       const inst = instances.update(req.params.id, body);
+      delegatedTarget.record(`mailcow:${inst.id}`, req.user, inst.baseUrl, prevUrl);
       audit.log('mailcow.instance_updated', { req, details: { id: inst.id, keyChanged: !!body.apiKey } });
       return inst;
     });
@@ -348,6 +386,7 @@ export default defineModule({
     app.delete<InstParams>('/instances/:id', async (req) => {
       requirePermission(req, 'mailcow.config');
       instances.delete(req.params.id);
+      delegatedTarget.forget(`mailcow:${req.params.id}`);
       audit.log('mailcow.instance_deleted', { req, details: { id: req.params.id } });
       return { ok: true };
     });
@@ -380,6 +419,8 @@ export default defineModule({
     app.post<InstParams>('/instances/:id/mailboxes', async (req) => {
       requirePermission(req, 'mailcow.manage');
       const b = parse(mailboxCreateSchema, req.body);
+      // Postfach mit der Adresse eines Super-Admins neu anlegen (→ dessen Mails empfangen) nur Super-Admins
+      guardMailbox(req, `${b.localPart}@${b.domain}`);
       const client = instances.client(req.params.id);
       await client.write('add/mailbox', await mailboxAddBody(client, b, false));
       const mailbox = `${b.localPart}@${b.domain}`.toLowerCase();
@@ -411,6 +452,7 @@ export default defineModule({
         attr.password2 = b.password;
       }
       if (!Object.keys(attr).length) throw new BadRequestError('Keine Änderungen angegeben');
+      guardMailbox(req, req.params.mailbox);
       await instances.client(req.params.id).write('edit/mailbox', { items: [req.params.mailbox], attr });
       audit.log('mailcow.mailbox_updated', { req, details: { mailbox: req.params.mailbox, fields: Object.keys(attr).filter((k) => !k.startsWith('password')), passwordChanged: !!b.password } });
       return { ok: true };
@@ -418,6 +460,7 @@ export default defineModule({
 
     app.delete<InstParams & { Params: { mailbox: string } }>('/instances/:id/mailboxes/:mailbox', async (req) => {
       requirePermission(req, 'mailcow.manage');
+      guardMailbox(req, req.params.mailbox);
       await instances.client(req.params.id).write('delete/mailbox', [req.params.mailbox]);
       audit.log('mailcow.mailbox_deleted', { req, details: { mailbox: req.params.mailbox } });
       return { ok: true };
@@ -430,7 +473,13 @@ export default defineModule({
 
     app.post<InstParams>('/instances/:id/aliases', async (req) => {
       requirePermission(req, 'mailcow.manage');
-      const b = parse(z.object({ address: z.string().min(3), goto: z.string().min(3), active: z.boolean().default(true) }), req.body);
+      // Eine einzelne Adresse oder @domain (Catch-all) – mailcow trennt sonst an Leerzeichen/Komma/Semikolon (Prüfung umgehbar)
+      const b = parse(
+        z.object({ address: z.string().min(3).max(320).regex(/^[^\s,;]*@[^\s,;@]+$/, 'Ungültige Alias-Adresse'), goto: z.string().min(3).max(10_000), active: z.boolean().default(true) }),
+        req.body,
+      );
+      // Alias mit der Adresse eines Super-Admins (→ dessen Mails umleiten) nur Super-Admins; ein Ziel (goto) dorthin ist harmlos
+      guardMailbox(req, b.address);
       await instances.client(req.params.id).write('add/alias', { address: b.address, goto: b.goto, active: b.active ? '1' : '0' });
       audit.log('mailcow.alias_created', { req, details: { address: b.address, goto: b.goto } });
       return { ok: true };
@@ -438,6 +487,10 @@ export default defineModule({
 
     app.delete<InstParams & { Params: { aliasId: string } }>('/instances/:id/aliases/:aliasId', async (req) => {
       requirePermission(req, 'mailcow.manage');
+      if (!req.user.isAdmin) {
+        const alias = (await instances.client(req.params.id).getList('alias/all')).map(mapAlias).find((a) => a.id === req.params.aliasId);
+        if (alias) guardMailbox(req, alias.address);
+      }
       await instances.client(req.params.id).write('delete/alias', [req.params.aliasId]);
       audit.log('mailcow.alias_deleted', { req, details: { id: req.params.aliasId } });
       return { ok: true };
@@ -485,6 +538,8 @@ export default defineModule({
       if (!users.get(b.userId)) throw new NotFoundError('Benutzer');
       instances.get(b.instanceId);
       const mailbox = b.mailbox.trim().toLowerCase();
+      if (!req.user.isAdmin && users.get(b.userId)?.isAdmin) throw new AppError(403, 'forbidden', 'Super-Admins kann nur ein Super-Admin Postfächer zuordnen');
+      guardMailbox(req, mailbox, b.userId);
       const isNew = !links.has(b.userId, b.instanceId, mailbox);
       links.add(b.userId, b.instanceId, mailbox);
       if (isNew) audit.log('mailcow.link_added', { req, userId: b.userId, details: { mailbox } });
@@ -510,6 +565,8 @@ export default defineModule({
       requirePermission(req, 'mailcow.manage');
       const { userId, instanceId } = req.query;
       const mailbox = String(req.query.mailbox ?? '').trim().toLowerCase();
+      // Verknüpfungen/Konten von Super-Admins löst nur ein Super-Admin
+      if (!req.user.isAdmin && users.get(String(userId))?.isAdmin) throw new AppError(403, 'forbidden', 'Verknüpfungen von Super-Admins kann nur ein Super-Admin lösen');
       let revoked = 0;
       if (req.query.revoke === '1' || req.query.revoke === 'true') {
         const managed = ctx.accounts.list(userId).filter((a) => isManaged(a, instanceId) && a.email.toLowerCase() === mailbox);
@@ -552,7 +609,13 @@ export default defineModule({
       }
       const warnings: string[] = [];
       const client = instances.client(b.instanceId);
-      if (b.tellrUser.mode === 'existing' && !users.get(b.tellrUser.userId)) throw new NotFoundError('Tellr-Benutzer');
+      if (b.tellrUser.mode === 'existing') {
+        const target = users.get(b.tellrUser.userId);
+        if (!target) throw new NotFoundError('Tellr-Benutzer');
+        if (target.isAdmin && !req.user.isAdmin) throw new AppError(403, 'forbidden', 'Super-Admins kann nur ein Super-Admin Postfächer zuordnen');
+        // Wie beim Verknüpfen: keine fremden Adressen, nichts für sich selbst
+        guardMailbox(req, `${b.localPart}@${b.domain}`, target.id);
+      } else guardMailbox(req, `${b.localPart}@${b.domain}`);
 
       await client.write('add/mailbox', await mailboxAddBody(client, b, b.tellrUser.mode !== 'none' && b.addAccount));
       const mailbox = `${b.localPart}@${b.domain}`.toLowerCase();

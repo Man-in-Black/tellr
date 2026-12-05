@@ -16,11 +16,12 @@ import type { Duplex } from 'node:stream';
 import type { FastifyBaseLogger } from 'fastify';
 import { config } from '../../config.js';
 import { AppError } from '../../core/errors.js';
+import { lookupFor, safeFetch } from '../../core/safe-fetch.js';
 import { meetConfig } from './config.js';
 
 export const PROXY_PREFIX = '/api/meet/lk';
 
-type Credentials = { url: string; apiKey: string; apiSecret: string };
+type Credentials = { url: string; apiKey: string; apiSecret: string; restricted?: boolean };
 
 /**
  * Namen der LiveKit-Räume von Tellr-Anrufen. Räume mit diesem Präfix ohne laufenden Anruf (nach einem Neustart –
@@ -148,10 +149,12 @@ async function roomService<T>(creds: Credentials, method: string, body: Record<s
   const token = createToken(creds, { ttlSec: 60, video: { roomAdmin: true, roomList: true, roomCreate: true, ...(room ? { room } : {}) } });
   let res: Response;
   try {
-    res = await fetch(`${creds.url}/twirp/livekit.RoomService/${method}`, {
+    res = await (creds.restricted ? safeFetch : fetch)(`${creds.url}/twirp/livekit.RoomService/${method}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      // Weiterleitungen nicht folgen (sonst Anfragen an beliebige Ziele über einen fremden Server)
+      redirect: 'manual',
       signal: AbortSignal.timeout(8_000),
     });
   } catch (err) {
@@ -165,6 +168,8 @@ async function roomService<T>(creds: Credentials, method: string, body: Record<s
     } catch {
       /* kein JSON */
     }
+    // Antworttext nur gekürzt weitergeben (kein Auslesen fremder Server über den Verbindungstest)
+    msg = String(msg).replace(/\s+/g, ' ').slice(0, 160);
     throw new AppError(res.status === 404 ? 404 : 502, res.status === 404 ? 'livekit_not_found' : 'livekit_error', `LiveKit: ${msg || `HTTP ${res.status}`}`, {
       status: res.status,
     });
@@ -490,12 +495,15 @@ export function installProxy(server: http.Server, log: FastifyBaseLogger) {
       headers['x-real-ip'] = ip;
     }
     const lib = target.protocol === 'https:' ? https : http;
+    const port = Number(target.port) || (target.protocol === 'https:' ? 443 : 80);
     const upstream = lib.request({
       hostname: target.hostname,
-      port: target.port || (target.protocol === 'https:' ? 443 : 80),
+      port,
       path: `${target.pathname}${target.search}`,
       method: 'GET',
       headers,
+      // Von einer delegierten Rolle gesetzte Adresse: beim Verbinden auflösen und interne Ziele ablehnen (DNS-Wechsel)
+      ...(meetConfig.credentials().restricted ? { lookup: lookupFor(port) } : {}),
     });
 
     // Verbindungsaufbau begrenzen: Antwortet LiveKit nicht (Netz hängt, falscher Host), nicht ewig warten
@@ -567,11 +575,11 @@ const SAFE_TYPES = /^(application\/json|text\/plain)\s*(;|$)/i;
 
 /** Einfache HTTP-Weiterleitung (z. B. /rtc/validate, das der Client nach einem Verbindungsfehler abfragt) */
 export async function proxyHttp(path: string, search = ''): Promise<{ status: number; body: string; contentType: string }> {
-  const { url } = meetConfig.credentials();
+  const { url, restricted } = meetConfig.credentials();
   const target = proxyTarget(url, path, search);
   if (!target) return { status: 404, body: 'Not Found', contentType: 'text/plain; charset=utf-8' };
   try {
-    const res = await fetch(target, { redirect: 'manual', signal: AbortSignal.timeout(8_000) });
+    const res = await (restricted ? safeFetch : fetch)(target, { redirect: 'manual', signal: AbortSignal.timeout(8_000) });
     const type = res.headers.get('content-type') ?? '';
     return { status: res.status, body: await res.text(), contentType: SAFE_TYPES.test(type) ? type : 'text/plain; charset=utf-8' };
   } catch (err) {

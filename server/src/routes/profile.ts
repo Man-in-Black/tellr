@@ -186,7 +186,7 @@ export async function profileRoutes(app: FastifyInstance, ctx: ModuleContext) {
   });
 
   app.delete<{ Params: { id: string } }>('/api/profile/webhooks/:id', async (req) => {
-    webhooks.delete(req.user.id, req.params.id);
+    if (!webhooks.delete(req.user.id, req.params.id)) throw new NotFoundError('Webhook');
     audit.log('api.webhook_deleted', { req, details: { id: req.params.id } });
     return { ok: true };
   });

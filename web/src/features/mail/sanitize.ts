@@ -15,7 +15,7 @@ function ensureHooks() {
   if (hooked) return;
   hooked = true;
   DOMPurify.addHook('afterSanitizeAttributes', (node) => {
-    if (node.tagName === 'A') {
+    if (node.tagName.toUpperCase() === 'A') {
       const href = node.getAttribute('href') ?? '';
       if (href && !href.startsWith('#')) {
         node.setAttribute('target', '_blank');
@@ -54,6 +54,66 @@ export function sanitizeFragment(html: string): string {
       ALLOW_DATA_ATTR: true,
     }),
   );
+}
+
+/** Klassen aus BookStack, die bookstack.css gestaltet (Hinweisboxen, Ausrichtung) */
+const WIKI_CLASSES = new Set(['callout', 'info', 'success', 'warning', 'danger', 'align-left', 'align-center', 'align-right', 'align-justify']);
+/** Einzeleigenschaften von border und text-decoration (ohne border-image) */
+const WIKI_STYLE_PREFIXES = ['border-top-', 'border-right-', 'border-bottom-', 'border-left-', 'text-decoration-'];
+/** CSS-Eigenschaften, die Wiki-Inhalte behalten dürfen (Auszeichnung, keine Positionierung/Überlagerung) */
+const WIKI_STYLE_PROPS = new Set([
+  'color',
+  'background-color',
+  'text-align',
+  'font-weight',
+  'font-style',
+  'text-decoration',
+  'vertical-align',
+  'width',
+  'height',
+  'max-width',
+  'margin-left',
+  'padding-left',
+  'border',
+  'border-collapse',
+  'list-style-type',
+]);
+
+/**
+ * Bereinigt fremdes Wiki-HTML (BookStack), das direkt in der App-DOM landet: von class nur die Hinweisbox-Klassen
+ * (keine App-Klassen wie „fixed inset-0“) und von style nur einfache Auszeichnung – sonst könnte eine Wiki-Seite die Tellr-Oberfläche
+ * überlagern (gefälschter Anmeldedialog im eigenen Origin).
+ */
+export function sanitizeWikiHtml(html: string): string {
+  ensureHooks();
+  const body = DOMPurify.sanitize(html, {
+    // dialog (UA-Stil: absolut, mittig, mit Hintergrund) und Popover würden ebenfalls über der App liegen
+    FORBID_TAGS: [...FORBID_TAGS, 'style', 'dialog'],
+    FORBID_ATTR: [...FORBID_ATTR, BLOCKED_IMAGE_ATTR, 'popover', 'popovertarget', 'popovertargetaction'],
+    // Nur HTML – SVG (overflow, transform, x/y) könnte den Inhaltsbereich überdecken; BookStack-Zeichnungen sind <img>
+    USE_PROFILES: { html: true },
+    ALLOW_DATA_ATTR: false,
+    RETURN_DOM: true,
+  }) as HTMLElement;
+  for (const el of body.querySelectorAll<HTMLElement>('[class]')) {
+    const kept = [...el.classList].filter((c) => WIKI_CLASSES.has(c));
+    if (kept.length) el.setAttribute('class', kept.join(' '));
+    else el.removeAttribute('class');
+  }
+  for (const el of body.querySelectorAll<HTMLElement>('[style]')) {
+    const kept: string[] = [];
+    for (let i = 0; i < el.style.length; i++) {
+      const prop = el.style.item(i);
+      const value = el.style.getPropertyValue(prop);
+      // el.style liefert Einzeleigenschaften (border → border-top-width …, text-decoration → text-decoration-line …)
+      const allowed = WIKI_STYLE_PROPS.has(prop) || WIKI_STYLE_PREFIXES.some((p) => prop.startsWith(p));
+      // Keine negativen Werte (margin-left:-100vw schöbe Inhalt über die Seitenleiste), keine Viewport-Einheiten
+      if (allowed && !/url\(|expression|var\(|calc\(|attr\(|image|-\s*\d|v[wh]\b|vmin|vmax/i.test(value)) kept.push(`${prop}: ${value}`);
+    }
+    if (kept.length) el.setAttribute('style', kept.join('; '));
+    else el.removeAttribute('style');
+  }
+  return body.innerHTML;
 }
 
 const AI_TAGS = ['p', 'br', 'ul', 'ol', 'li', 'strong', 'em', 'b', 'i', 'u', 'a', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'code', 'pre', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption'];

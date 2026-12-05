@@ -6,6 +6,7 @@
  * Voraussetzung in 3CX: Integrationen → API → Anwendung mit „3CX Call Control API Access“,
  * die Nebenstellen der Benutzer unter „zu überwachende Nebenstellen“ eintragen. Lizenz: 8SC+ ENT/AI.
  */
+import { assertHostAllowed, lookupFor, safeFetch } from '../../core/safe-fetch.js';
 import crypto from 'node:crypto';
 import { AppError, BadRequestError, HttpError } from '../../core/errors.js';
 
@@ -151,12 +152,32 @@ export function odata(query: Record<string, string | number | boolean | undefine
   return parts.length ? `?${parts.join('&')}` : '';
 }
 
+/** undici-Agent, dessen DNS-Auflösung interne Ziele ablehnt (Agent-Klasse vom globalen Dispatcher – undici ist keine eigene Abhängigkeit) */
+function restrictedWsDispatcher(port: number): unknown {
+  try {
+    void globalThis.WebSocket; // lädt undici und setzt den globalen Dispatcher
+    const global = (globalThis as Record<symbol, unknown>)[Symbol.for('undici.globalDispatcher.1')] as { constructor?: unknown } | undefined;
+    const Agent = global?.constructor as (new (opts: unknown) => unknown) | undefined;
+    if (typeof Agent === 'function' && Agent.name === 'Agent') return new Agent({ connect: { lookup: lookupFor(port) } });
+  } catch {
+    /* Fallback: nur Vorabprüfung */
+  }
+  return null;
+}
+
 export class ThreeCxClient {
   constructor(
     private baseUrl: string,
     private clientId: string,
     private secret: string,
+    /** Adresse von einer delegierten Rolle gesetzt: über safeFetch (keine internen Ziele, auch nach DNS-Wechsel/Weiterleitung) */
+    private restricted = false,
   ) {}
+
+  private get http() {
+    // Anruflisten/Verzeichnisse können groß sein – höhere Grenze als die 5 MB Standard von safeFetch
+    return this.restricted ? (u: string, i: RequestInit) => safeFetch(u, { ...i, maxBytes: 50 * 1024 * 1024 }) : fetch;
+  }
 
   private get cacheKey() {
     return crypto.createHash('sha256').update(`${this.baseUrl}\n${this.clientId}\n${this.secret}`).digest('hex');
@@ -167,10 +188,10 @@ export class ThreeCxClient {
     if (!force && cached && cached.expires > Date.now()) return cached.token;
     let res: Response;
     try {
-      res = await fetch(`${this.baseUrl}/connect/token`, {
+      res = await this.http(`${this.baseUrl}/connect/token`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
-        body: new URLSearchParams({ client_id: this.clientId, client_secret: this.secret, grant_type: 'client_credentials' }),
+        body: new URLSearchParams({ client_id: this.clientId, client_secret: this.secret, grant_type: 'client_credentials' }).toString(),
         signal: AbortSignal.timeout(15_000),
       });
     } catch (err) {
@@ -206,7 +227,7 @@ export class ThreeCxClient {
   async request(method: Method, path: string, body?: unknown): Promise<Response> {
     const send = async (token: string) => {
       try {
-        return await fetch(`${this.baseUrl}${path}`, {
+        return await this.http(`${this.baseUrl}${path}`, {
           method,
           headers: {
             Authorization: `Bearer ${token}`,
@@ -268,7 +289,14 @@ export class ThreeCxClient {
   async openEvents(): Promise<WebSocket> {
     const token = await this.token();
     const url = `${this.baseUrl.replace(/^http/i, 'ws')}/callcontrol/ws`;
-    return new WebSocket(url, { headers: { Authorization: `Bearer ${token}` } });
+    if (!this.restricted) return new WebSocket(url, { headers: { Authorization: `Bearer ${token}` } });
+    // Delegiert gesetzte Adresse: Ziel beim Verbinden prüfen (auch nach DNS-Wechsel keine internen Ziele)
+    const u = new URL(url);
+    const port = Number(u.port) || (u.protocol === 'wss:' ? 443 : 80);
+    await assertHostAllowed(u.hostname, port);
+    // Zusätzlich beim Verbinden prüfen (eigener undici-Agent mit geprüfter DNS-Auflösung, wie bei der Mattermost-Bridge)
+    const dispatcher = restrictedWsDispatcher(port);
+    return new WebSocket(url, { headers: { Authorization: `Bearer ${token}` }, ...(dispatcher ? { dispatcher } : {}) } as never);
   }
 
   /** Alle Nebenstellen, die die API-Anwendung überwacht */

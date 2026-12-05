@@ -107,8 +107,9 @@ export const webhooks = {
     return toWebhook(getDb().prepare('SELECT * FROM webhooks WHERE id = ?').get(id) as WebhookRow);
   },
 
-  delete(userId: string, id: string) {
-    getDb().prepare('DELETE FROM webhooks WHERE id = ? AND user_id = ?').run(id, userId);
+  /** false = gab es nicht (dann auch kein Audit-Eintrag) */
+  delete(userId: string, id: string): boolean {
+    return getDb().prepare('DELETE FROM webhooks WHERE id = ? AND user_id = ?').run(id, userId).changes > 0;
   },
 
   /**

@@ -1,4 +1,5 @@
 /** Konfiguration der 3CX-Anbindung: Admin-Zugang (verschlüsselt) und Nebenstellen der Benutzer. */
+import { delegatedTarget } from '../../core/delegated-target.js';
 import type { ThreeCxAdminConfig } from '@tellr/shared';
 import { getDb, kv } from '../../core/db.js';
 import { decrypt, encrypt } from '../../core/crypto.js';
@@ -92,7 +93,7 @@ export const adminConfig = {
    * Der gespeicherte Schlüssel geht nur an die gespeicherte Adresse: Wer eine andere Adresse prüfen
    * will, muss den Schlüssel mitschicken (sonst ließe er sich an einen fremden Server lenken).
    */
-  client(override?: { baseUrl?: string; clientId?: string; secret?: string }): ThreeCxClient {
+  client(override?: { baseUrl?: string; clientId?: string; secret?: string }, opts: { restricted?: boolean } = {}): ThreeCxClient {
     const c = this.get();
     if (override?.baseUrl && !override.secret && !sameOrigin(override.baseUrl, c.baseUrl)) {
       throw new AppError(400, 'secret_required', 'Für eine andere Adresse bitte auch den API-Schlüssel angeben – der gespeicherte wird nur an die gespeicherte Adresse geschickt');
@@ -101,7 +102,7 @@ export const adminConfig = {
     const clientId = override?.clientId || c.clientId;
     const secret = override?.secret || this.secret();
     if (!baseUrl || !clientId || !secret) throw new AppError(409, 'threecx_not_configured', '3CX-Anbindung ist nicht vollständig eingerichtet');
-    return new ThreeCxClient(baseUrl, clientId, secret);
+    return new ThreeCxClient(baseUrl, clientId, secret, opts.restricted ?? delegatedTarget.restricted('threecx'));
   },
 };
 

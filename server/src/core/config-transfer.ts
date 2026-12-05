@@ -68,7 +68,7 @@ export interface ConfigImportContext {
   /** Alte → neue IDs (Konten, Signaturen …) für Verweise in später importierten Abschnitten */
   idMap: Map<string, string>;
   /** E-Mail → Benutzer-ID auf dieser Instanz */
-  userIdByEmail(email: string): string | undefined;
+  userIdByEmail(email: string, opts?: { allowGuests?: boolean }): string | undefined;
   /** Einstellung wirkt erst nach einem Neustart */
   restartRequired(): void;
 }
@@ -376,6 +376,8 @@ interface SecretsPayload {
   users?: Record<string, { login?: UserLoginSecrets; sections?: Record<string, unknown> }>;
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 interface UserRowLite {
   id: string;
   email: string;
@@ -539,9 +541,17 @@ export class ConfigTransfer {
     const wanted = opts.sections?.length ? new Set(opts.sections) : null;
     let restart = false;
 
+    // Zuordnung per E-Mail nur über bestätigte Adressen: Eine selbst eingetragene Adresse (Profil, Registrierung,
+    // Provisionierung durch Nicht-Admins) könnte sonst Gruppen, Rollen oder Verknüpfungen eines anderen übernehmen.
+    // Gäste nur für Sichtbarkeitsgruppen (allowGuests), in diesem Lauf abgeglichene bzw. angelegte Benutzer immer.
     const byEmail = () =>
-      new Map((getDb().prepare('SELECT id, email FROM users').all() as { id: string; email: string }[]).map((r) => [r.email.toLowerCase(), r.id]));
+      new Map(
+        (getDb().prepare('SELECT id, email, email_self_set, is_guest FROM users').all() as { id: string; email: string; email_self_set: number; is_guest: number }[]).map(
+          (r) => [r.email.toLowerCase(), { id: r.id, trusted: !r.email_self_set, guest: !!r.is_guest }],
+        ),
+      );
     let emailIndex = byEmail();
+    const importedUserIds = new Set<string>();
 
     const runSections = async (
       scope: 'system' | 'user',
@@ -571,7 +581,14 @@ export class ConfigTransfer {
           app: this.app,
           warn: (m) => warnings.push(m),
           idMap,
-          userIdByEmail: (e) => emailIndex.get(e.trim().toLowerCase()),
+          userIdByEmail: (e, o) => {
+            const hit = emailIndex.get(e.trim().toLowerCase());
+            if (!hit) return undefined;
+            // Gäste (selbst gewählte Adresse) nur, wo es ausdrücklich passt (Sichtbarkeitsgruppen) – nie Rollen/Postfächer
+            if (hit.trusted || importedUserIds.has(hit.id) || (hit.guest && o?.allowGuests)) return hit.id;
+            warnings.push(`${e.trim().slice(0, 254)}: Adresse hier nicht bestätigt (selbst eingetragen) – nicht zugeordnet`);
+            return undefined;
+          },
           restartRequired: () => {
             restart = true;
           },
@@ -599,6 +616,7 @@ export class ConfigTransfer {
       for (const u of file.users) {
         try {
           const { id, created, warnings } = await this.importUser(u, withSecrets ? secrets.users?.[u.id]?.login : undefined, opts.actor);
+          importedUserIds.add(id);
           emailIndex = byEmail();
           const sectionResults = await runSections('user', id, u.sections, secrets.users?.[u.id]?.sections, true, null);
           if (warnings.length) sectionResults.unshift({ id: 'user', label: 'Benutzerkonto', status: 'ok', warnings });
@@ -639,6 +657,13 @@ export class ConfigTransfer {
 
     if (existing) {
       if (existing.is_guest) throw new BadRequestError('Hier als Gastkonto vorhanden – nicht verändert');
+      // Selbst eingetragene (unbestätigte) Adresse eines anderen Kontos: nicht abgleichen – sonst bekäme dieses Konto
+      // Adminrechte, Konten und Zugangsdaten des Benutzers aus der Datei. Gleiche ID = dieselbe Instanz (Wiederherstellung).
+      if (existing.email_self_set && existing.id !== actor.id && existing.id !== u.id) {
+        throw new BadRequestError(
+          'Ein Konto mit dieser Adresse gibt es hier schon, die Adresse ist aber nicht bestätigt (selbst eingetragen) – nicht abgeglichen. Bitte das Konto prüfen und die Adresse bestätigen, dann erneut importieren.',
+        );
+      }
       if (existing.id !== actor.id) {
         const wasDisabled = !!existing.disabled;
         users.update(existing.id, { name: u.name, isAdmin: u.isAdmin, disabled: u.disabled });
@@ -650,7 +675,8 @@ export class ConfigTransfer {
     }
 
     const idTaken = !!db.prepare('SELECT 1 FROM users WHERE id = ?').get(u.id);
-    const id = idTaken ? uuid() : u.id;
+    // Nur echte UUIDs übernehmen (die ID dient anderswo als Schlüssel, z. B. in kv)
+    const id = idTaken || !UUID_RE.test(u.id) ? uuid() : u.id;
     const validHash = typeof login?.passwordHash === 'string' && PASSWORD_HASH.test(login.passwordHash) ? login.passwordHash : null;
     const passwordHash = validHash ?? (await hashPassword(crypto.randomBytes(24).toString('base64url')));
     if (!validHash) warnings.push('Ohne Passwort angelegt – bitte ein Passwort setzen oder per SSO anmelden lassen');

@@ -14,31 +14,35 @@ import { decodeCursor, encodeCursor, parse, sendFile, settleByAccount } from './
 type AccParams = { Params: { accountId: string } };
 
 // trim: eine Adresse nur aus Leerzeichen darf nicht als „vorhanden“ durchgehen (→ 400)
-const addr = z.object({ name: z.string().optional(), address: z.string().trim().min(3) });
+// Anzeigenamen kürzen statt ablehnen (Allen antworten mit sehr langen Namen fremder Empfänger soll gehen)
+const addr = z.object({ name: z.string().max(100_000).transform((v) => v.slice(0, 500)).optional(), address: z.string().trim().min(3).max(320) });
 const outgoingSchema = z.object({
   identityId: z.string().optional(),
   from: addr,
-  to: z.array(addr).default([]),
-  cc: z.array(addr).optional(),
-  bcc: z.array(addr).optional(),
-  replyTo: z.array(addr).optional(),
-  subject: z.string().default(''),
+  // Grenzen: Felder landen auch in Tabellen (geplanter Versand, letzte Adressen)
+  to: z.array(addr).max(1000).default([]),
+  cc: z.array(addr).max(1000).optional(),
+  bcc: z.array(addr).max(1000).optional(),
+  replyTo: z.array(addr).max(20).optional(),
+  subject: z.string().max(5000).default(''),
   html: z.string().optional(),
   text: z.string().optional(),
   attachments: z
     .array(
       z.object({
-        filename: z.string(),
-        contentType: z.string().optional(),
+        filename: z.string().max(1000),
+        contentType: z.string().max(200).optional(),
         uploadId: z.string().optional(),
         contentBase64: z.string().optional(),
         inline: z.boolean().optional(),
         contentId: z.string().optional(),
       }),
     )
+    .max(100)
     .optional(),
-  inReplyTo: z.string().optional(),
-  references: z.array(z.string()).optional(),
+  inReplyTo: z.string().max(2000).optional(),
+  // Lange Ketten (z. B. Entwürfe aus Mailinglisten) auf die letzten 50 kürzen statt abzulehnen
+  references: z.array(z.string().max(2000)).max(10_000).transform((a) => a.slice(-50)).optional(),
   reference: z.object({ folderId: z.string(), messageId: z.string(), type: z.enum(['reply', 'replyAll', 'forward']) }).optional(),
   importance: z.enum(['low', 'normal', 'high']).optional(),
   requestReadReceipt: z.boolean().optional(),

@@ -212,6 +212,16 @@ export async function buildServer(): Promise<{ app: FastifyInstance; ctx: Module
   await app.register(multipart, {
     limits: { fileSize: config.uploadMaxMb * 1024 * 1024, files: 10, fields: 20, fieldSize: 64 * 1024, parts: 30, headerPairs: 100 },
   });
+  // Standard-Limit für schreibende Routen ohne eigenes: je Benutzer (sonst Netz) und Route 300/min. Ohne ließe sich die
+  // Datenbank über ungedrosselte Routen füllen (Gruppen, Zeiteinträge, Audit-Einträge …). Muss vor dem Rate-Limit-Plugin
+  // registriert sein – dessen onRoute-Hook liest config.rateLimit. Öffentliche Routen sind ausgenommen (meist eigene, engere Limits).
+  app.addHook('onRoute', (route) => {
+    const methods = Array.isArray(route.method) ? route.method : [route.method];
+    if (methods.every((m) => m === 'GET' || m === 'HEAD' || m === 'OPTIONS')) return;
+    const cfg = (route.config ?? {}) as { public?: boolean; rateLimit?: unknown };
+    if (cfg.public || cfg.rateLimit !== undefined) return;
+    route.config = { ...cfg, rateLimit: { max: 300, timeWindow: '1 minute', keyGenerator: (req: FastifyRequest) => (req.user?.id ? `u:${req.user.id}` : byNet(req)) } } as never;
+  });
   // Rate-Limits zählen je Client-Netz (IPv6 je /64, siehe core/ip.ts) – gilt für alle Routen mit eigenem rateLimit
   await app.register(rateLimit, { global: false, keyGenerator: byNet });
   // Öffentliche Routen (ohne Anmeldung erreichbar) bekommen ein kleines Körper-Limit, die Routen aus LARGE_BODY_ROUTES

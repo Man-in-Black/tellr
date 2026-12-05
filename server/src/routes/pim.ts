@@ -101,8 +101,8 @@ const contactInput = z.object({
 });
 
 const taskInput = z.object({
-  title: z.string().optional(),
-  notes: z.string().optional(),
+  title: z.string().max(1000).optional(),
+  notes: z.string().max(100_000).optional(),
   due: z.string().nullable().optional(),
   completed: z.boolean().optional(),
   importance: z.enum(['low', 'normal', 'high']).optional(),
@@ -139,6 +139,32 @@ const personAddress = z
   .regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, 'Ungültige E-Mail-Adresse');
 
 const domainOf = (address: string) => address.slice(address.lastIndexOf('@') + 1).toLowerCase();
+
+/**
+ * Kalender-IDs eines Kontos ohne Doppelte – auch über Schreibweisen hinweg, die der Anbieter gleich behandelt
+ * (DAV: Schrägstrich, Query, Fragment, Groß-/Kleinschreibung des Hosts; Graph: „X“ = „me|X“ = „|X“).
+ * Jede ID ist eine Anfrage beim Anbieter – sonst ließe sich derselbe Kalender hundertfach abrufen.
+ */
+function uniqueCalendarIds(list: { accountId: string; calendarId: string }[], accountId: string): string[] {
+  const out = new Map<string, string>();
+  for (const c of list) {
+    if (c.accountId !== accountId) continue;
+    let key: string;
+    if (/^https?:\/\//i.test(c.calendarId)) {
+      try {
+        const u = new URL(c.calendarId);
+        key = `${u.protocol}//${u.host.toLowerCase()}${decodeURIComponent(u.pathname).replace(/\/+$/, '')}/`;
+      } catch {
+        key = c.calendarId;
+      }
+    } else {
+      const i = c.calendarId.indexOf('|');
+      key = i < 0 ? `me|${c.calendarId}` : `${c.calendarId.slice(0, i).toLowerCase() || 'me'}|${c.calendarId.slice(i + 1)}`;
+    }
+    if (!out.has(key)) out.set(key, c.calendarId);
+  }
+  return [...out.values()];
+}
 
 /** Zeitraum prüfen und normalisieren (Anbieter begrenzen Frei/Gebucht-Abfragen) */
 function checkedRange(r: { start: string; end: string }, maxDays: number): { start: string; end: string } {
@@ -253,7 +279,8 @@ export async function pimRoutes(app: FastifyInstance, ctx: ModuleContext) {
       z.object({
         start: z.string(),
         end: z.string(),
-        calendars: z.array(z.object({ accountId: z.string(), calendarId: z.string() })).optional(),
+        // Obergrenze: jeder Eintrag ist eine Anfrage beim Anbieter
+        calendars: z.array(z.object({ accountId: z.string().max(200), calendarId: z.string().max(2000) })).max(300).optional(),
       }),
       req.body,
     );
@@ -261,7 +288,7 @@ export async function pimRoutes(app: FastifyInstance, ctx: ModuleContext) {
     const wanted = body.calendars;
     const { results, errors } = await settleByAccount(accs, async (a) => {
       const cal = accounts.providersFor(a as AccountRecord).calendar!;
-      const ids = wanted ? wanted.filter((w) => w.accountId === a.id).map((w) => w.calendarId) : (await cal.listCalendars()).map((c) => c.id);
+      const ids = wanted ? uniqueCalendarIds(wanted, a.id) : (await cal.listCalendars()).map((c) => c.id);
       const lists = await Promise.all(ids.map((id) => cal.listEvents(id, { start: body.start, end: body.end })));
       return lists.flat();
     });
@@ -357,7 +384,7 @@ export async function pimRoutes(app: FastifyInstance, ctx: ModuleContext) {
         end: z.string(),
         timeZone: z.string().max(100).optional(),
         attendees: z.array(personAddress).max(50),
-        calendars: z.array(z.object({ accountId: z.string(), calendarId: z.string() })).max(200).optional(),
+        calendars: z.array(z.object({ accountId: z.string().max(200), calendarId: z.string().max(2000) })).max(200).optional(),
       }),
       req.body,
     );
@@ -372,7 +399,7 @@ export async function pimRoutes(app: FastifyInstance, ctx: ModuleContext) {
     const [avail, ownEvents] = await Promise.all([
       availabilityFor(req.user.id, selfAddr ? [...attendees, selfAddr] : attendees, range, tz),
       settleByAccount(accounts.withCapability(req.user.id, 'calendar'), async (a) => {
-        const ids = (body.calendars ?? []).filter((c) => c.accountId === a.id).map((c) => c.calendarId);
+        const ids = uniqueCalendarIds(body.calendars ?? [], a.id);
         const cal = accounts.providersFor(a as AccountRecord).calendar!;
         return (await Promise.all(ids.map((id) => cal.listEvents(id, range)))).flat();
       }),

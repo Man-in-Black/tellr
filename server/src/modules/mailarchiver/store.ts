@@ -1,4 +1,5 @@
 /** Konfiguration: Admin-Standard (URL, aktiv) und persönliche API-Schlüssel der Benutzer. */
+import { delegatedTarget } from '../../core/delegated-target.js';
 import type { ArchiverAdminConfig, ArchiverUserConfig } from '@tellr/shared';
 import { getDb, kv } from '../../core/db.js';
 import { decrypt, encrypt } from '../../core/crypto.js';
@@ -128,6 +129,6 @@ export const credentials = {
       throw new AppError(409, 'archiver_not_configured', 'Die Adresse des Mail-Archivers hat sich geändert – bitte den API-Schlüssel erneut eingeben');
     }
     // Eigene Adresse des Benutzers → eingeschränkt (SSRF-Schutz); Admin-URL darf intern liegen
-    return new ArchiverClient(url, decrypt(r.api_key_enc), !!r.base_url);
+    return new ArchiverClient(url, decrypt(r.api_key_enc), !!r.base_url || delegatedTarget.restricted('mailarchiver'));
   },
 };

@@ -502,7 +502,7 @@ function InviteCard({ invite, msgRef, onOpenCalendar }: { invite: NonNullable<Me
     try {
       await respondToInvite(msgRef, response);
       setSent(response);
-      toast.success(`${SENT_LABEL[response]} – Antwort an ${invite.organizer?.name || invite.organizer?.address || 'den Organisator'} gesendet`);
+      toast.success(`${SENT_LABEL[response]} – Antwort an ${invite.organizer?.address || invite.organizer?.name || 'den Organisator'} gesendet`);
       void qc.invalidateQueries({ queryKey: mailKeys.message(msgRef.accountId, msgRef.folderId, msgRef.id) });
       void qc.invalidateQueries({ queryKey: ['calendar', 'events'] });
     } catch (err) {
@@ -533,7 +533,8 @@ function InviteCard({ invite, msgRef, onOpenCalendar }: { invite: NonNullable<Me
         )}
         {invite.organizer && (
           <div className="flex items-center gap-1 text-muted">
-            <User className="h-3.5 w-3.5" /> {invite.organizer.name || invite.organizer.address}
+            {/* Adresse immer zeigen: Die Antwort geht an sie, der Name kann frei gewählt sein */}
+            <User className="h-3.5 w-3.5" /> {invite.organizer.name && invite.organizer.address ? `${invite.organizer.name} <${invite.organizer.address}>` : invite.organizer.name || invite.organizer.address}
           </div>
         )}
         {status && <div className="mt-1 text-xs font-medium text-primary">{status}</div>}

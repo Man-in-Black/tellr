@@ -34,6 +34,8 @@ export interface TriageJob {
 }
 
 const MAX_QUEUE = 1000;
+/** Wartende Aufträge je Benutzer */
+const MAX_QUEUE_PER_USER = 300;
 const MAX_BODY_CHARS = 4000;
 const TIMEOUT_MS = 180_000;
 /**
@@ -173,10 +175,15 @@ export class TriageQueue {
   enqueue(jobs: TriageJob[]): number {
     const manual: TriageJob[] = [];
     let added = 0;
+    // Höchstens MAX_QUEUE_PER_USER wartende Aufträge je Benutzer – sonst füllt einer die gemeinsame Warteschlange
+    const perUser = new Map<string, number>();
+    for (const q of this.queue) perUser.set(q.userId, (perUser.get(q.userId) ?? 0) + 1);
     for (const j of jobs) {
       if (this.queue.length + manual.length >= MAX_QUEUE) break;
+      if ((perUser.get(j.userId) ?? 0) >= MAX_QUEUE_PER_USER) continue;
       const k = this.key(j);
       if (this.keys.has(k)) continue;
+      perUser.set(j.userId, (perUser.get(j.userId) ?? 0) + 1);
       this.keys.add(k);
       if (j.manual) manual.push(j);
       else this.queue.push(j);
@@ -279,9 +286,15 @@ export class TriageQueue {
           const attempt = job.attempt ?? 1;
           const delay = RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length) - 1]!;
           const message = (err as Error).message;
-          // Der KI-Server ist für alle betroffen: ganze Warteschlange pausieren
-          this.pausedUntil = Math.max(this.pausedUntil, Date.now() + delay);
-          this.lastError = message;
+          const status = (err as { status?: unknown }).status;
+          // Nur Ausfälle des KI-Servers (keine Antwort, 5xx, 429) betreffen alle: dann ganze Warteschlange pausieren.
+          // 4xx (z. B. vom Benutzer eingestelltes, unbekanntes Modell) lässt nur diesen Auftrag scheitern – sonst
+          // könnte ein Benutzer mit absichtlich falschem Modell die Einordnung für alle anhalten.
+          // 401/403 = Zugangsdaten des KI-Servers falsch (globale Einstellung) → ebenfalls pausieren
+          if (typeof status !== 'number' || status >= 500 || [401, 403, 408, 429].includes(status)) {
+            this.pausedUntil = Math.max(this.pausedUntil, Date.now() + delay);
+            this.lastError = message;
+          }
           if (attempt < MAX_ATTEMPTS) {
             retry = { ...job, attempt: attempt + 1 };
             this.log.warn({ err: message, attempt, maxAttempts: MAX_ATTEMPTS }, `KI-Triage fehlgeschlagen – neuer Versuch in ${Math.round(delay / 1000)} s`);

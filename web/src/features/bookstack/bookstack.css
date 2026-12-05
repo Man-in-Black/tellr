@@ -111,6 +111,32 @@
   border: 0;
   border-top: 1px solid var(--k-border);
 }
+/* BookStack-Ausrichtung (Klassen statt style, siehe sanitizeWikiHtml) */
+.wiki-content .align-left {
+  text-align: left;
+}
+.wiki-content .align-center {
+  text-align: center;
+}
+.wiki-content .align-right {
+  text-align: right;
+}
+.wiki-content .align-justify {
+  text-align: justify;
+}
+.wiki-content img.align-left {
+  float: left;
+  margin: 0 1em 0.5em 0;
+}
+.wiki-content img.align-right {
+  float: right;
+  margin: 0 0 0.5em 1em;
+}
+.wiki-content img.align-center {
+  display: block;
+  margin-left: auto;
+  margin-right: auto;
+}
 /* BookStack-Hinweisboxen (callout info/success/warning/danger) */
 .wiki-content .callout {
   margin: 0 0 0.9em;

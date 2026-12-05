@@ -4,7 +4,7 @@
  * Nutzt die Provider der Module "imap" und "dav".
  */
 import type { Capability, FieldDef } from '@tellr/shared';
-import { AuthError, BadRequestError } from '../../core/errors.js';
+import { AppError, AuthError, BadRequestError } from '../../core/errors.js';
 import type { AccountContext, AccountRecord, AccountSetupResult, AccountTypeDefinition } from '../../core/module.js';
 import type { ProviderSet } from '../../core/providers.js';
 import { setupImap, normalize as normalizeImap } from '../imap/config.js';
@@ -73,6 +73,12 @@ export async function buildMailcowSetup(values: Record<string, unknown>, opts: {
   if (instanceId) host = instances.get(instanceId).hostname;
   else host = cleanHost(str(values.hostname));
   if (!host) throw new BadRequestError('Bitte mailcow-Server auswählen oder Hostname angeben');
+  // Konto bearbeiten: Der Host kommt frisch aus der Instanz, das Passwort ggf. aus dem gespeicherten Konto. Hat sich die
+  // Instanz-Adresse inzwischen geändert (z. B. durch eine delegierte Rolle), das gespeicherte Passwort nie dorthin schicken.
+  const prevHost = cleanHost(str(values.imapHost));
+  if (prevHost && prevHost !== cleanHost(host) && !str(values.password)) {
+    throw new AppError(400, 'credentials_required', `Der mailcow-Server hat sich geändert (${prevHost} → ${host}) – bitte das Passwort erneut eingeben.`);
+  }
   const matched = instanceId || instances.findByHost(host)?.id || '';
 
   const imapValues: Record<string, unknown> = {

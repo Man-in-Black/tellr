@@ -15,7 +15,7 @@ import { z } from 'zod';
 import { getDb } from '../../core/db.js';
 import { uuid } from '../../core/crypto.js';
 import { parseSection, type ConfigImportContext, type ConfigSection } from '../../core/config-transfer.js';
-import { cleanTagList, ttAdmin } from './store.js';
+import { MAX_ENTRIES_PER_USER, MAX_MASTER_ROWS, cleanTagList, masterFull, ttAdmin } from './store.js';
 
 const MAX_MASTER = 20_000;
 const MAX_ENTRIES = 200_000;
@@ -263,6 +263,8 @@ function importMaster(file: MasterFile, ctx: ConfigImportContext, opts: { overwr
   const projects = rows(projectSchema, file.projects, MAX_MASTER, 'Projekte', ctx);
   const activities = rows(activitySchema, file.activities, MAX_MASTER, 'Tätigkeiten', ctx);
   let missing = 0;
+  /** Wegen der globalen Stammdaten-Obergrenze übersprungen (eigene Warnung statt „ohne zugehörigen Kunden“) */
+  let full = 0;
   const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
 
   /** Vorhandenen Datensatz suchen: ID → Kimai-Herkunft → Name (+ übergeordneter Datensatz) */
@@ -301,6 +303,11 @@ function importMaster(file: MasterFile, ctx: ConfigImportContext, opts: { overwr
            ext_source=COALESCE(?, ext_source), ext_id=COALESCE(?, ext_id), updated_at=${NOW} WHERE id=?`,
       ).run(...vals, id);
     } else if (!id) {
+      // Stammdaten sind global begrenzt (wiederholte Importe mit neuen IDs füllten sonst die Tabellen)
+      if (masterFull('tt_customers')) {
+        full++;
+        continue;
+      }
       db.prepare(
         'INSERT INTO tt_customers (name, number, comment, color, currency, hourly_rate, visible, ext_source, ext_id, id) VALUES (?,?,?,?,?,?,?,?,?,?)',
       ).run(...vals, target);
@@ -328,6 +335,12 @@ function importMaster(file: MasterFile, ctx: ConfigImportContext, opts: { overwr
            ext_source=COALESCE(?, ext_source), ext_id=COALESCE(?, ext_id), updated_at=${NOW} WHERE id=?`,
       ).run(...vals, id);
     } else if (!id) {
+      // Stammdaten sind global begrenzt (wiederholte Importe mit neuen IDs füllten sonst die Tabellen)
+      if (masterFull('tt_projects')) {
+        missing++;
+        full++;
+        continue;
+      }
       db.prepare(
         `INSERT INTO tt_projects (customer_id, name, number, order_number, comment, color, hourly_rate, billable, visible, ext_source, ext_id, id)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -356,6 +369,12 @@ function importMaster(file: MasterFile, ctx: ConfigImportContext, opts: { overwr
            ext_source=COALESCE(?, ext_source), ext_id=COALESCE(?, ext_id), updated_at=${NOW} WHERE id=?`,
       ).run(...vals, id);
     } else if (!id) {
+      // Stammdaten sind global begrenzt (wiederholte Importe mit neuen IDs füllten sonst die Tabellen)
+      if (masterFull('tt_activities')) {
+        missing++;
+        full++;
+        continue;
+      }
       db.prepare(
         'INSERT INTO tt_activities (project_id, name, comment, color, hourly_rate, billable, visible, ext_source, ext_id, id) VALUES (?,?,?,?,?,?,?,?,?,?)',
       ).run(...vals, target);
@@ -363,7 +382,9 @@ function importMaster(file: MasterFile, ctx: ConfigImportContext, opts: { overwr
     maps.activities.set(a.id, target);
   }
 
-  return { ...maps, missing: missing + customers.filter((c) => !maps.customers.has(c.id)).length };
+  if (full) ctx.warn(`${full} Stammdatensätze nicht angelegt: höchstens ${MAX_MASTER_ROWS} je Art (Kunden, Projekte, Tätigkeiten)`);
+  // missing enthält die vollen Projekte/Tätigkeiten, die Kundenzählung die vollen Kunden – beides steckt in full
+  return { ...maps, missing: missing - full + customers.filter((c) => !maps.customers.has(c.id)).length };
 }
 
 /* ═════════════════════════════ Import Zeiteinträge ═════════════════════════════ */
@@ -372,7 +393,7 @@ function importEntries(list: Entry[], maps: IdMaps, ctx: ConfigImportContext) {
   const db = getDb();
   const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
   const ownerOf = db.prepare('SELECT user_id FROM tt_entries WHERE id = ?');
-  const byExt = db.prepare('SELECT id, user_id FROM tt_entries WHERE ext_source = ? AND ext_id = ?');
+  const byExt = db.prepare('SELECT id FROM tt_entries WHERE user_id = ? AND ext_source = ? AND ext_id = ?');
   const insert = db.prepare(
     `INSERT INTO tt_entries (project_id, activity_id, begin_at, end_at, duration, description, tags_json, links_json, billable,
        hourly_rate, rate_manual, fixed_rate, rate, exported, ext_source, ext_id, id, user_id)
@@ -388,6 +409,8 @@ function importEntries(list: Entry[], maps: IdMaps, ctx: ConfigImportContext) {
   let foreign = 0;
   let added = 0;
   let updated = 0;
+  let overQuota = 0;
+  const owned = (db.prepare('SELECT COUNT(*) AS n FROM tt_entries WHERE user_id = ?').get(ctx.userId) as { n: number }).n;
 
   for (const e of list) {
     const projectId = maps.projects.get(e.projectId);
@@ -409,14 +432,18 @@ function importEntries(list: Entry[], maps: IdMaps, ctx: ConfigImportContext) {
     if (owner && !exists) id = uuid();
     let extSource = e.extSource && e.extId != null ? e.extSource : null;
     const extId = extSource ? e.extId! : null;
-    if (!exists && extSource) {
-      const hit = byExt.get(extSource, extId) as { id: string; user_id: string } | undefined;
-      if (hit && hit.user_id === ctx.userId) {
-        id = hit.id;
-        exists = true;
-      } else if (hit) {
-        foreign++;
-        extSource = null;
+    if (extSource) {
+      // Kimai-Herkunft ist je Benutzer eindeutig (Index tt_entries_ext) – nur eigene Einträge abgleichen
+      const hit = byExt.get(ctx.userId, extSource, extId) as { id: string } | undefined;
+      if (hit && hit.id !== id) {
+        if (exists) {
+          // Eigener Eintrag mit der ID aus der Datei, die Kimai-Herkunft trägt aber schon ein anderer eigener → ohne Herkunft
+          foreign++;
+          extSource = null;
+        } else {
+          id = hit.id;
+          exists = true;
+        }
       }
     }
     const tags = cleanTagList(e.tags);
@@ -442,13 +469,19 @@ function importEntries(list: Entry[], maps: IdMaps, ctx: ConfigImportContext) {
       update.run(...vals, id, ctx.userId);
       updated++;
     } else {
+      // Obergrenze je Benutzer (wiederholte Importe mit neuen IDs füllten sonst die Datenbank)
+      if (owned + added >= MAX_ENTRIES_PER_USER) {
+        overQuota++;
+        continue;
+      }
       insert.run(...vals, id, ctx.userId);
       added++;
     }
   }
   if (noMaster) ctx.warn(`${noMaster} Zeiteintrag/-einträge übersprungen: Projekt oder Tätigkeit fehlt hier`);
   if (invalid) ctx.warn(`${invalid} Zeiteintrag/-einträge übersprungen: ungültiger Zeitraum`);
-  if (foreign) ctx.warn(`${foreign} Zeiteintrag/-einträge ohne Kimai-Verknüpfung übernommen (hier schon einem anderen Benutzer zugeordnet)`);
+  if (foreign) ctx.warn(`${foreign} Zeiteintrag/-einträge ohne Kimai-Verknüpfung übernommen (Kimai-Eintrag hier schon einem anderen Zeiteintrag zugeordnet)`);
+  if (overQuota) ctx.warn(`${overQuota} Zeiteinträge übersprungen: höchstens ${MAX_ENTRIES_PER_USER} je Benutzer`);
   if (added || updated) ctx.warn(`${added} Zeiteinträge neu angelegt, ${updated} aktualisiert`);
 }
 

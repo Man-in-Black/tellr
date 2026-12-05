@@ -10,10 +10,10 @@ import { ArrowLeft, BookOpen, ChevronDown, ChevronLeft, ChevronRight, Copy, Exte
 import type { BookStackItem, BookStackItemType, BookStackPage as Page } from '@tellr/shared';
 import { errorMessage } from '@/lib/api';
 import { useFeature } from '@/lib/queries';
-import { cn, escapeHtml } from '@/lib/utils';
+import { cn, escapeHtml, openExternal } from '@/lib/utils';
 import { Badge, Button, Card, Dropdown, EmptyState, IconButton, Input, Select, Skeleton } from '@/components/ui';
 import { openCompose } from '@/features/mail/compose-api';
-import { sanitizeFragment } from '@/features/mail/sanitize';
+import { sanitizeFragment, sanitizeWikiHtml } from '@/features/mail/sanitize';
 import { TYPE_LABEL, useBookStackBook, useBookStackBooks, useBookStackConfig, useBookStackPage, useBookStackSearch } from './api';
 import { BookStackSetup } from './BookStackSettings';
 import './bookstack.css';
@@ -96,7 +96,7 @@ function WikiBrowser() {
     if (item.type === 'page') set({ page: item.id, book: item.bookId ?? undefined });
     else if (item.type === 'book') set({ book: item.id, page: undefined, q: undefined, p: undefined });
     else if (item.type === 'chapter' && item.bookId) set({ book: item.bookId, page: undefined, q: undefined, p: undefined });
-    else window.open(item.url, '_blank', 'noopener');
+    else openExternal(item.url);
   };
 
   return (
@@ -405,7 +405,7 @@ function SearchResults({
 
 function PageView({ id, onClose, onBook }: { id: number; onClose: () => void; onBook: (id: number) => void }) {
   const page = useBookStackPage(id);
-  const html = useMemo(() => (page.data ? sanitizeFragment(page.data.html) : ''), [page.data]);
+  const html = useMemo(() => (page.data ? sanitizeWikiHtml(page.data.html) : ''), [page.data]);
 
   if (page.isLoading) {
     return (

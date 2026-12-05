@@ -470,8 +470,16 @@ function MessageCard({ card: c, mine, onMediaLoad }: { card: ChatCard; mine: boo
   // Externe Bilder (Tracking!) wie in Mails nur laden, wenn Remote-Inhalte erlaubt sind oder auf Klick
   const { settings } = useSettings();
   const [loadImage, setLoadImage] = useState(false);
-  const imageHref = safeImageSrc(c.imageUrl, true);
-  const imageSrc = safeImageSrc(c.imageUrl, !settings.blockRemoteContent || loadImage);
+  // Bilder fremder Bots nie von diesem Server laden: sonst schickte schon das Anzeigen ein GET mit den eigenen Cookies
+  const cardImage = (() => {
+    try {
+      return c.imageUrl && new URL(c.imageUrl, window.location.origin).origin !== window.location.origin ? c.imageUrl : null;
+    } catch {
+      return null;
+    }
+  })();
+  const imageHref = safeImageSrc(cardImage, true);
+  const imageSrc = safeImageSrc(cardImage, !settings.blockRemoteContent || loadImage);
   const link = (raw: string | null | undefined, children: ReactNode) => {
     const href = safeHref(raw);
     return href ? (

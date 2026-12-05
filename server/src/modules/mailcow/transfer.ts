@@ -1,4 +1,5 @@
 /** Export/Import der mailcow-Instanzen (API-Schlüssel nur zusammen mit ihrer Adresse) und Postfach-Verknüpfungen */
+import { delegatedTarget } from '../../core/delegated-target.js';
 import { z } from 'zod';
 import { parseSection, tryDecrypt, type ConfigSection } from '../../core/config-transfer.js';
 import { encrypt } from '../../core/crypto.js';
@@ -65,7 +66,11 @@ export const mailcowConfigSection: ConfigSection = {
         // Adresse ändern nur mit Schlüssel – instances.update prüft das ebenfalls
         if (match.base_url !== baseUrl && !apiKey) {
           ctx.warn(`${inst.name || hostnameOf(baseUrl)}: andere Adresse – ohne API-Schlüssel nicht übernommen`);
-        } else instances.update(match.id, { name: inst.name, baseUrl, apiKey: apiKey || undefined });
+        } else {
+          instances.update(match.id, { name: inst.name, baseUrl, apiKey: apiKey || undefined });
+          // Systemimport nur durch Super-Admins
+          delegatedTarget.record(`mailcow:${match.id}`, { isAdmin: true }, baseUrl, match.base_url);
+        }
         idMap.set(inst.id, match.id);
         continue;
       }

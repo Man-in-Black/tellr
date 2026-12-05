@@ -6,6 +6,7 @@
 import type { MeetAdminConfig, MeetAdminConfigInput } from '@tellr/shared';
 import { decrypt, encrypt } from '../../core/crypto.js';
 import { kv } from '../../core/db.js';
+import { delegatedTarget } from '../../core/delegated-target.js';
 import { AppError } from '../../core/errors.js';
 
 interface StoredConfig {
@@ -41,6 +42,8 @@ export function normalizeUrl(raw: string): string {
   const v = raw.trim().replace(/(?<!\/)\/+$/, '');
   if (!v) return '';
   if (!/^(https?|wss?):\/\/[^\s/]+/i.test(v)) throw new AppError(400, 'invalid_url', 'Bitte eine Adresse mit http(s):// bzw. ws(s):// angeben');
+  // Query/Fragment würden den angehängten API-Pfad abschneiden bzw. verfälschen (Server-Aufrufe an beliebige Pfade)
+  if (/[?#\s]/.test(v)) throw new AppError(400, 'invalid_url', 'Die Adresse darf weder ? noch # enthalten');
   return v;
 }
 
@@ -108,7 +111,13 @@ export const meetConfig = {
    * Das gespeicherte Geheimnis geht nur an die gespeicherte Adresse: Wer eine andere Adresse
    * prüfen will, muss das Geheimnis mitschicken (sonst ließe es sich an einen fremden Server lenken).
    */
-  credentials(override?: { url?: string; apiKey?: string; apiSecret?: string }): { url: string; apiKey: string; apiSecret: string } {
+  credentials(override?: { url?: string; apiKey?: string; apiSecret?: string; restricted?: boolean }): {
+    url: string;
+    apiKey: string;
+    apiSecret: string;
+    /** Adresse von einer delegierten Rolle: Server-Aufrufe über safeFetch (keine internen Ziele) */
+    restricted: boolean;
+  } {
     const c = this.get();
     const url = override?.url || c.url;
     const apiKey = override?.apiKey || c.apiKey;
@@ -117,6 +126,6 @@ export const meetConfig = {
     }
     const apiSecret = override?.apiSecret || this.secret();
     if (!url || !apiKey || !apiSecret) throw new AppError(409, 'meet_not_configured', 'Die LiveKit-Anbindung ist nicht vollständig eingerichtet');
-    return { url: toHttp(url), apiKey, apiSecret };
+    return { url: toHttp(url), apiKey, apiSecret, restricted: !!override?.restricted || delegatedTarget.restricted('meet') };
   },
 };

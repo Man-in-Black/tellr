@@ -4,7 +4,9 @@
  * Jeder meldet nur seine eigene Hand („hand“). Wer neu dazukommt, fragt nach („request“), und wer gerade
  * die Hand oben hat, antwortet ihm direkt („state“). Wer den Anruf verlässt, verliert seine Hand.
  * Absender ist immer die LiveKit-Identität des Pakets – niemand kann eine fremde Hand heben oder senken.
- * Die Reihenfolge (wer zuerst) ergibt sich aus dem Zeitpunkt; fremde Angaben werden auf „jetzt“ begrenzt.
+ * Die Reihenfolge (wer zuerst) ergibt sich aus dem Zeitpunkt. Fremden Zeitangaben wird nur beim Nachladen
+ * des Zustands („state“ kurz nach dem eigenen „request“) geglaubt, begrenzt auf die letzten 24 Stunden –
+ * live gemeldete Hände zählen ab Empfang, sonst könnte sich jemand mit erfundenem Zeitpunkt vordrängeln.
  */
 import { RoomEvent, type Room, type RemoteParticipant } from 'livekit-client';
 import { MEET_TOPIC_HAND } from '@tellr/shared';
@@ -21,12 +23,17 @@ type Msg = { t: 'hand'; up: boolean; at: number } | { t: 'state'; at: number } |
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 const EMPTY: RaisedHand[] = [];
+/** So lange nach dem eigenen „request“ werden „state“-Antworten angenommen */
+const STATE_WINDOW_MS = 30_000;
+/** Ältester glaubhafter Zeitpunkt einer erhobenen Hand */
+const MAX_HAND_AGE_MS = 24 * 3_600_000;
 
 export class HandSync {
   private hands = new Map<string, number>();
   private list: RaisedHand[] = EMPTY;
   private listeners = new Set<() => void>();
   private raisedListeners = new Set<(identity: string) => void>();
+  private requestedAt = 0;
 
   constructor(private room: Room) {
     room.on(RoomEvent.DataReceived, this.onData);
@@ -68,6 +75,7 @@ export class HandSync {
 
   /** Beim Betreten des Anrufs: erhobene Hände erfragen */
   requestState() {
+    this.requestedAt = Date.now();
     this.publish({ t: 'request' });
   }
 
@@ -114,17 +122,21 @@ export class HandSync {
     } catch {
       return;
     }
-    const at = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(v, Date.now()) : Date.now());
+    const now = Date.now();
     switch (msg?.t) {
       case 'hand':
         if (typeof msg.up !== 'boolean') return;
-        if (this.set(participant.identity, msg.up ? at(msg.at) : null) && msg.up) {
+        if (this.set(participant.identity, msg.up ? now : null) && msg.up) {
           for (const fn of this.raisedListeners) fn(participant.identity);
         }
         break;
-      case 'state':
-        this.set(participant.identity, at(msg.at));
+      case 'state': {
+        // Nur als Antwort auf das eigene Nachfragen beim Betreten
+        if (now - this.requestedAt > STATE_WINDOW_MS) return;
+        const v = msg.at;
+        this.set(participant.identity, typeof v === 'number' && Number.isFinite(v) ? Math.min(Math.max(v, now - MAX_HAND_AGE_MS), now) : now);
         break;
+      }
       case 'request':
         this.sendOwnState(participant.identity);
         break;

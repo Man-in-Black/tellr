@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Task, TaskChatRef, TaskInput, TaskList, TaskMailRef } from '@tellr/shared';
 import type { DB } from '../../core/db.js';
-import { BadRequestError, NotFoundError } from '../../core/errors.js';
+import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
 import { defineModule } from '../../core/module.js';
 import type { TasksProvider } from '../../core/providers.js';
 import { parse } from '../../routes/util.js';
@@ -18,6 +18,10 @@ import { parse } from '../../routes/util.js';
 export const LOCAL_TASKS_SOURCE_ID = 'tellr';
 const DEFAULT_LIST_NAME = 'Aufgaben';
 const MAX_LISTS = 100;
+/** Aufgaben je Benutzer (Datenbank nicht beliebig füllbar) */
+const MAX_TASKS = 20_000;
+/** Notizen aller Aufgaben zusammen */
+const MAX_NOTES_BYTES = 100 * 1024 * 1024;
 
 const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
 
@@ -207,6 +211,13 @@ class LocalTasks implements TasksProvider {
 
   async createTask(listId: string, input: TaskInput): Promise<Task> {
     this.requireList(listId);
+    const { n: count, bytes } = this.db
+      .prepare('SELECT COUNT(*) AS n, COALESCE(SUM(octet_length(notes)), 0) AS bytes FROM local_tasks WHERE user_id = ?')
+      .get(this.userId) as { n: number; bytes: number };
+    if (count >= MAX_TASKS) throw new BadRequestError(`Höchstens ${MAX_TASKS} Aufgaben möglich – bitte erledigte löschen`);
+    if (bytes + Buffer.byteLength(input.notes ?? '') > MAX_NOTES_BYTES) {
+      throw new AppError(413, 'tasks_quota', 'Speicher für Aufgabennotizen erschöpft – bitte alte Aufgaben löschen');
+    }
     const id = randomUUID();
     const completed = !!input.completed;
     this.db
@@ -239,7 +250,14 @@ class LocalTasks implements TasksProvider {
       vals.push(v);
     };
     if (input.title !== undefined) set('title', input.title.trim());
-    if (input.notes !== undefined) set('notes', input.notes || null);
+    if (input.notes !== undefined) {
+      const grow = Buffer.byteLength(input.notes ?? '') - Buffer.byteLength(cur.notes ?? '');
+      if (grow > 0) {
+        const { bytes } = this.db.prepare('SELECT COALESCE(SUM(octet_length(notes)), 0) AS bytes FROM local_tasks WHERE user_id = ?').get(this.userId) as { bytes: number };
+        if (bytes + grow > MAX_NOTES_BYTES) throw new AppError(413, 'tasks_quota', 'Speicher für Aufgabennotizen erschöpft – bitte alte Aufgaben löschen');
+      }
+      set('notes', input.notes || null);
+    }
     if (input.due !== undefined) set('due', input.due);
     if (input.importance !== undefined) set('importance', input.importance);
     if (input.mailRef !== undefined) set('mail_ref_json', input.mailRef ? JSON.stringify(input.mailRef) : null);

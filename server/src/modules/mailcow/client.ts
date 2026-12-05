@@ -5,6 +5,7 @@
  *    aus { type: 'success' | 'danger' | 'error', msg } – HTTP 200 auch bei Fehlern.
  *  - Der API-Schlüssel muss "read-write" sein; die Tellr-IP muss in mailcow freigegeben sein.
  */
+import { safeFetch } from '../../core/safe-fetch.js';
 import { AppError, HttpError } from '../../core/errors.js';
 
 export interface MailcowResultEntry {
@@ -55,6 +56,8 @@ export class MailcowClient {
   constructor(
     private baseUrl: string,
     private apiKey: string,
+    /** Instanz von einer delegierten Rolle angelegt: über safeFetch (keine internen Ziele, auch nach DNS-Wechsel) */
+    private restricted = false,
   ) {}
 
   private url(path: string) {
@@ -64,7 +67,8 @@ export class MailcowClient {
   private async request(method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown> {
     let res: Response;
     try {
-      res = await fetch(this.url(path), {
+      // Große Instanzen liefern lange Postfachlisten – für safeFetch eine höhere Grenze als die 5 MB Standard
+      res = await (this.restricted ? (u: string, i: RequestInit) => safeFetch(u, { ...i, maxBytes: 50 * 1024 * 1024 }) : fetch)(this.url(path), {
         method,
         headers: { 'X-API-Key': this.apiKey, Accept: 'application/json', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
         body: body !== undefined ? JSON.stringify(body) : undefined,

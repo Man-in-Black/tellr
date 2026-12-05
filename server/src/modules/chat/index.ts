@@ -28,6 +28,7 @@ import {
   type ServerEvent,
 } from '@tellr/shared';
 import { config } from '../../config.js';
+import { getDb } from '../../core/db.js';
 import { passwordLoginAllowed } from '../../core/sso.js';
 import { policies } from '../../core/policies.js';
 import { audit } from '../../core/audit.js';
@@ -74,6 +75,38 @@ function bridges(userId: string): BridgeManager {
 function extConv(userId: string, id: string) {
   const bridge = bridges(userId).forId(userId, id);
   return { bridge, remote: parseExtId(id, 1).parts[0]! };
+}
+
+/**
+ * Vor dem Speichern lokaler Einstellungen/Markierungen zu einer externen Unterhaltung: Gibt es sie beim Dienst?
+ * Sonst ließen sich mit erfundenen IDs beliebig viele Zeilen anlegen. Vorhandene Einträge gehen immer; ist der Dienst
+ * nur gestört, wird wie bisher lokal gespeichert (mit Obergrenze je Benutzer).
+ */
+async function ensureRemoteConversation(
+  bridge: { getConversation(id: string): Promise<unknown> },
+  remote: string,
+  userId: string,
+  conversationId: string,
+  opts: { allowForbidden?: boolean } = {},
+) {
+  try {
+    await bridge.getConversation(remote);
+  } catch (err) {
+    const status = (err as { status?: unknown }).status;
+    // Vorhandene Einträge ändern/aufräumen geht immer (auch wenn der Dienst gerade stört oder die Unterhaltung weg ist)
+    const known =
+      getDb().prepare('SELECT 1 FROM chat_ext_prefs WHERE user_id = ? AND conversation_id = ?').get(userId, conversationId) ||
+      getDb().prepare('SELECT 1 FROM chat_conv_marks WHERE user_id = ? AND conversation_id = ?').get(userId, conversationId);
+    if (known) return;
+    // Erfundene IDs liefern 404; 403 nur, wo der Dienst echte Unterhaltungen ablehnen kann (Teams fremder Organisationen)
+    if (status === 404 || (status === 403 && !opts.allowForbidden)) throw err;
+    // Abgelehnt oder Dienst gestört: lokal merken wie bisher, aber mit Obergrenze je Benutzer
+    const n =
+      (getDb().prepare('SELECT COUNT(*) AS n FROM chat_ext_prefs WHERE user_id = ?').get(userId) as { n: number }).n +
+      (getDb().prepare("SELECT COUNT(*) AS n FROM chat_conv_marks WHERE user_id = ? AND conversation_id LIKE 'x~%'").get(userId) as { n: number }).n;
+    if (n < 5000) return;
+    throw err;
+  }
 }
 
 /** Externe Nachricht: Brücke + entfernte Unterhaltung/Nachricht */
@@ -430,6 +463,10 @@ export default defineModule({
       const marks = { markedUnread, important };
       if (isExternalId(req.params.id)) {
         const { bridge, remote } = extConv(req.user.id, req.params.id);
+        // Erst beim Dienst prüfen, dass es die Unterhaltung gibt und man sie sehen darf – sonst ließen sich
+        // mit erfundenen IDs beliebig viele Zeilen in chat_conv_marks/ext_prefs anlegen
+        // 403 zulassen (z. B. Teams-Chats fremder Organisationen) – begrenzt je Benutzer, erfundene IDs liefern 404
+        await ensureRemoteConversation(bridge, remote, req.user.id, req.params.id, { allowForbidden: true });
         chatMarks.set(req.user.id, req.params.id, marks);
         // Mattermost: angeheftet = Favorit beim Dienst; stummschalten bleibt in Tellr
         if (body.pinned !== undefined && bridge.setFavorite) {
@@ -543,6 +580,8 @@ export default defineModule({
         } catch (err) {
           // Dienst lehnt ab (z. B. Teams-Chat einer fremden Organisation) → Lesestand nur in Tellr merken
           req.log.info({ err, conversation: req.params.id }, 'Gelesen-Markieren beim Dienst fehlgeschlagen – nur in Tellr gemerkt');
+          // Nur für Unterhaltungen, die es beim Dienst gibt (keine Zeilen für erfundene IDs)
+          await ensureRemoteConversation(bridge, remote, req.user.id, req.params.id, { allowForbidden: true });
           extPrefs.set(req.user.id, req.params.id, { readUntil: new Date().toISOString() });
         }
         // Andere Tabs des Benutzers aktualisieren

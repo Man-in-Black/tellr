@@ -49,11 +49,14 @@ export function extId(connectionId: string, ...parts: string[]): string {
 export function parseExtId(id: string, expectedParts: number): { connectionId: string; parts: string[] } {
   const segs = id.split('~');
   if (segs[0] !== 'x' || segs.length !== expectedParts + 2 || !segs[1]) throw new NotFoundError('Unterhaltung');
-  try {
-    return { connectionId: segs[1], parts: segs.slice(2).map(b64d) };
-  } catch {
-    throw new NotFoundError('Unterhaltung');
-  }
+  // Nur die kanonische Schreibweise (wie extId sie erzeugt): base64url ignoriert sonst Leerzeichen/Zeilenumbrüche,
+  // nimmt +/= an und beliebige Restbits – dieselbe Unterhaltung hätte unendlich viele IDs (je eine Zeile in Tellr)
+  const parts = segs.slice(2).map((seg) => {
+    const d = b64d(seg);
+    if (b64e(d) !== seg) throw new NotFoundError('Unterhaltung');
+    return d;
+  });
+  return { connectionId: segs[1], parts };
 }
 
 /** Verbindungs-ID aus einer beliebigen externen ID */

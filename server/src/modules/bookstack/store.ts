@@ -1,4 +1,5 @@
 /** Konfiguration: Admin-Standard (URL, aktiv) und persönliche API-Tokens der Benutzer. */
+import { delegatedTarget } from '../../core/delegated-target.js';
 import type { BookStackAdminConfig, BookStackUserConfig } from '@tellr/shared';
 import { getDb, kv } from '../../core/db.js';
 import { decrypt, encrypt } from '../../core/crypto.js';
@@ -117,7 +118,7 @@ export const credentials = {
       throw new AppError(409, 'bookstack_not_configured', 'Die Adresse von BookStack hat sich geändert – bitte den API-Token unter „Einstellungen → BookStack“ erneut eingeben');
     }
     // Eigene Adresse des Benutzers → eingeschränkt (SSRF-Schutz); Admin-URL darf intern liegen
-    return new BookStackClient(url, `${r.token_id}:${decrypt(r.secret_enc)}`, !!r.base_url);
+    return new BookStackClient(url, `${r.token_id}:${decrypt(r.secret_enc)}`, !!r.base_url || delegatedTarget.restricted('bookstack'));
   },
 
   disabled,

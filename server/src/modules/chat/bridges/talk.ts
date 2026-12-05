@@ -157,6 +157,14 @@ export async function setupTalk(input: { baseUrl: string; username: string; pass
 
 /* ───────────────────────────── Brücke ───────────────────────────── */
 
+/** Selbst gewählte Namen fremder Teilnehmer kennzeichnen (Präfix – ein Anhang ließe sich durch lange Namen verdrängen) */
+function talkLabel(actorType: string, name: string): string {
+  if (actorType === 'guests' || actorType === 'emails') return `Gast: ${name}`;
+  if (actorType === 'bridged' || actorType === 'federated_users') return `Extern: ${name}`;
+  if (actorType === 'bots') return `Bot: ${name}`;
+  return name;
+}
+
 export class TalkBridge extends BridgeBase implements ChatBridge {
   capabilities: ChatCapabilities;
   private features: TalkFeatures;
@@ -321,7 +329,8 @@ export class TalkBridge extends BridgeBase implements ChatBridge {
       reactions: deleted
         ? []
         : Object.entries(reactions).map(([emoji, count]) => ({ emoji, userIds: m.reactionsSelf?.includes(emoji) ? [this.me] : [], count })),
-      senderName: m.actorDisplayName || null,
+      // Gäste (Link/E-Mail) und Brücken/fremde Server wählen ihren Namen selbst → vorn kennzeichnen (wie „Gast: …“ im Tellr-Chat)
+      senderName: m.actorDisplayName ? (system ? m.actorDisplayName : talkLabel(m.actorType, m.actorDisplayName)) : null,
       mention: (!system && mention) || undefined,
     };
   }
@@ -390,7 +399,7 @@ export class TalkBridge extends BridgeBase implements ChatBridge {
     if (now) {
       const last = r.lastMessage && !Array.isArray(r.lastMessage) && r.lastMessage.systemMessage === 'call_started' ? r.lastMessage : null;
       const starter = last
-        ? { uid: this.actorUid(last), name: last.actorDisplayName, own: last.actorType === 'users' && last.actorId === this.conn.remoteUserId }
+        ? { uid: this.actorUid(last), name: talkLabel(last.actorType, last.actorDisplayName), own: last.actorType === 'users' && last.actorId === this.conn.remoteUserId }
         : this.callStarter.get(r.token);
       if (starter) this.callStarter.set(r.token, starter);
       // Nicht klingeln: selbst gestartet, schon dabei (anderes Gerät), in Talk für den Raum abgeschaltet,
@@ -407,7 +416,7 @@ export class TalkBridge extends BridgeBase implements ChatBridge {
   /** Systemnachrichten zu Anrufen: Starter merken, verpassten Anruf melden */
   private callMessage(token: string, m: TalkMessage) {
     if (m.systemMessage === 'call_started') {
-      this.callStarter.set(token, { uid: this.actorUid(m), name: m.actorDisplayName, own: m.actorType === 'users' && m.actorId === this.conn.remoteUserId });
+      this.callStarter.set(token, { uid: this.actorUid(m), name: talkLabel(m.actorType, m.actorDisplayName), own: m.actorType === 'users' && m.actorId === this.conn.remoteUserId });
       return;
     }
     // Talk liefert "call_missed" nur der angerufenen Person (die anrufende sieht "call_tried")
@@ -417,7 +426,7 @@ export class TalkBridge extends BridgeBase implements ChatBridge {
     const room = this.rooms.get(token);
     if (room?.notificationCalls === 0) return;
     const direct = !room || room.type === 1 || room.type === 5;
-    const ring: ChatRing = { caller: caller?.name || m.actorDisplayName || room?.displayName || 'Jemand', title: direct ? '' : (room?.displayName ?? ''), direct, missed: true };
+    const ring: ChatRing = { caller: caller?.name || (m.actorDisplayName ? talkLabel(m.actorType, m.actorDisplayName) : '') || room?.displayName || 'Jemand', title: direct ? '' : (room?.displayName ?? ''), direct, missed: true };
     this.host.ringing(this.convId(token), ring);
     this.host.publish({ type: 'chat.call', conversationId: this.convId(token), call: null, ring });
   }
@@ -450,7 +459,7 @@ export class TalkBridge extends BridgeBase implements ChatBridge {
       .filter((p) => p.actorType === 'users' || p.actorType === 'guests' || p.actorType === 'emails')
       .map((p) => ({
         id: this.actorUid(p)!,
-        name: p.displayName || p.actorId,
+        name: talkLabel(p.actorType, p.displayName || p.actorId),
         email: '',
         avatarUrl: p.actorType === 'users' ? this.avatarUrl(p.actorId) : null,
         online: p.status === 'online',

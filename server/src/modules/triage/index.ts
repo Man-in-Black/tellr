@@ -19,7 +19,8 @@ import {
   type TriageStatus,
 } from '@tellr/shared';
 import { config } from '../../config.js';
-import { BadRequestError } from '../../core/errors.js';
+import { getDb } from '../../core/db.js';
+import { AppError, BadRequestError } from '../../core/errors.js';
 import { defineModule, type ModuleContext } from '../../core/module.js';
 import { users } from '../../core/users.js';
 import { parse } from '../../routes/util.js';
@@ -47,7 +48,23 @@ function attach<T extends MessageSummary>(userId: string, items: T[], defaults: 
   });
 }
 
-const refSchema = z.object({ accountId: z.string().min(1), folderId: z.string(), id: z.string().min(1), messageIdHeader: z.string().optional() });
+const refSchema = z.object({
+  accountId: z.string().min(1).max(200),
+  folderId: z.string().max(2000),
+  id: z.string().min(1).max(2000),
+  messageIdHeader: z.string().max(1000).optional(),
+});
+
+/** Von Hand gesetzte Einordnungen je Benutzer (die Nachricht prüft der Server nicht – sonst beliebig viele Zeilen) */
+const MAX_ROWS_PER_USER = 200_000;
+const assertRoom = (userId: string, refs: { accountId: string; folderId: string; id: string }[]) => {
+  // Nur neue Zeilen zählen – Ändern/Zurücksetzen vorhandener Einordnungen geht immer
+  const exists = getDb().prepare('SELECT 1 FROM triage WHERE user_id = ? AND account_id = ? AND folder_id = ? AND message_id = ?');
+  const add = refs.filter((r) => !exists.get(userId, r.accountId, r.folderId, r.id)).length;
+  if (!add) return;
+  const n = (getDb().prepare('SELECT COUNT(*) AS n FROM triage WHERE user_id = ?').get(userId) as { n: number }).n;
+  if (n + add > MAX_ROWS_PER_USER) throw new AppError(413, 'triage_quota', 'Zu viele gespeicherte Einordnungen (alte werden nach 180 Tagen entfernt)');
+};
 
 export default defineModule({
   id: 'triage',
@@ -209,6 +226,7 @@ export default defineModule({
     app.put('/message', async (req) => {
       const body = parse(refSchema.extend(patchSchema.shape), req.body);
       ctx.accounts.get(req.user.id, body.accountId);
+      assertRoom(req.user.id, [body]);
       const triage = applyPatch(req.user.id, body, body);
       ctx.bus.publish(req.user.id, { type: 'mail.triage', accountId: body.accountId, items: [{ id: body.id, folderId: body.folderId, triage }] });
       return triage;
@@ -218,6 +236,7 @@ export default defineModule({
     app.post('/messages', async (req) => {
       const body = parse(patchSchema.extend({ items: z.array(refSchema).min(1).max(200) }), req.body);
       const byAccount = new Map<string, { id: string; folderId: string; triage: TriageInfo }[]>();
+      assertRoom(req.user.id, body.items);
       for (const ref of body.items) {
         ctx.accounts.get(req.user.id, ref.accountId);
         const triage = applyPatch(req.user.id, ref, body);

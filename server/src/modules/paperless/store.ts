@@ -1,4 +1,5 @@
 /** Konfiguration: Admin-Standard (URL, aktiv) und persönliche API-Tokens der Benutzer. */
+import { delegatedTarget } from '../../core/delegated-target.js';
 import type { PaperlessAdminConfig, PaperlessUserConfig } from '@tellr/shared';
 import { getDb, kv } from '../../core/db.js';
 import { decrypt, encrypt } from '../../core/crypto.js';
@@ -130,7 +131,7 @@ export const credentials = {
       throw new AppError(409, 'paperless_not_configured', 'Die Adresse von Paperless hat sich geändert – bitte den API-Token unter „Einstellungen → Paperless“ erneut eingeben');
     }
     // Eigene Adresse des Benutzers → eingeschränkt (SSRF-Schutz); Admin-URL darf intern liegen
-    return new PaperlessClient(url, decrypt(r.token_enc), !!r.base_url);
+    return new PaperlessClient(url, decrypt(r.token_enc), !!r.base_url || delegatedTarget.restricted('paperless'));
   },
 
   disabled,

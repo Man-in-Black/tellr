@@ -1,5 +1,6 @@
 import type { SmimeCertInfo } from '@tellr/shared';
 import { getDb } from '../../core/db.js';
+import { AppError } from '../../core/errors.js';
 import { decrypt, encrypt, uuid } from '../../core/crypto.js';
 import { X509Certificate } from 'node:crypto';
 import { certDetails, splitPem } from './openssl.js';
@@ -70,12 +71,24 @@ const toInfo = (r: CertRow): SmimeCertInfo => ({
   hasPrivateKey: !!r.key_enc,
 });
 
+/** Grenzen je Benutzer (Uploads werden sonst ungeprüft gespeichert – Datenträger füllbar) */
+const MAX_OWN_CERTS = 200;
+const MAX_CONTACTS = 5000;
+const MAX_CHAIN_BYTES = 256 * 1024;
+const MAX_CERT_BYTES = 64 * 1024;
+const tooMany = (what: string, max: number) => new AppError(413, 'smime_quota', `Höchstens ${max} ${what} möglich – bitte nicht mehr benötigte löschen`);
+
 export const smimeStore = {
   list(userId: string): SmimeCertInfo[] {
     return (getDb().prepare('SELECT * FROM smime_certs WHERE user_id = ? ORDER BY not_after DESC').all(userId) as CertRow[]).map(toInfo);
   },
 
   add(userId: string, certPem: string, keyPem: string | null, chainPem: string): SmimeCertInfo {
+    if (Buffer.byteLength(chainPem) > MAX_CHAIN_BYTES || Buffer.byteLength(certPem) > MAX_CERT_BYTES || Buffer.byteLength(keyPem ?? '') > MAX_CERT_BYTES) {
+      throw new AppError(400, 'bad_request', 'Zertifikat bzw. Zertifikatskette ist zu groß');
+    }
+    const count = (getDb().prepare('SELECT COUNT(*) AS n FROM smime_certs WHERE user_id = ?').get(userId) as { n: number }).n;
+    if (count >= MAX_OWN_CERTS) throw tooMany('eigene Zertifikate', MAX_OWN_CERTS);
     const d = certDetails(certPem);
     const id = uuid();
     getDb()
@@ -146,8 +159,14 @@ export const smimeStore = {
    * (oder der angegebenen Adresse) und ersetzt vorhandene Einträge bewusst.
    */
   saveContact(userId: string, certPem: string, fallbackEmail?: string): string[] {
+    if (Buffer.byteLength(certPem) > MAX_CERT_BYTES) throw new AppError(400, 'bad_request', 'Zertifikat ist zu groß');
     const d = certDetails(certPem);
-    const emails = d.emails.length ? d.emails : fallbackEmail ? [fallbackEmail.trim().toLowerCase()] : [];
+    const emails = (d.emails.length ? d.emails : fallbackEmail ? [fallbackEmail.trim().toLowerCase().slice(0, 254)] : []).slice(0, 50);
+    // Nur neue Adressen zählen (vorhandene werden ersetzt)
+    const known = getDb().prepare('SELECT 1 FROM smime_contacts WHERE user_id = ? AND email = ?');
+    const added = emails.filter((e) => !known.get(userId, e)).length;
+    const count = (getDb().prepare('SELECT COUNT(*) AS n FROM smime_contacts WHERE user_id = ?').get(userId) as { n: number }).n;
+    if (added && count + added > MAX_CONTACTS) throw tooMany('Empfängerzertifikate', MAX_CONTACTS);
     const stmt = getDb().prepare(
       `INSERT INTO smime_contacts (user_id, email, subject, not_after, cert_pem) VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(user_id, email) DO UPDATE SET subject = excluded.subject, not_after = excluded.not_after,
@@ -169,13 +188,14 @@ export const smimeStore = {
   learnContact(userId: string, certPem: string, address: string): boolean {
     const d = certDetails(certPem);
     const email = address.trim().toLowerCase();
-    if (!email || !d.emails.includes(email)) return false;
+    if (!email || !d.emails.includes(email) || Buffer.byteLength(certPem) > MAX_CERT_BYTES) return false;
     const now = new Date().toISOString();
     if (d.notAfter <= now) return false;
     if (this.ownCertFor(userId, email, false)) return false;
     const existing = getDb().prepare('SELECT cert_pem, not_after FROM smime_contacts WHERE user_id = ? AND email = ?').get(userId, email) as
       | { cert_pem: string; not_after: string }
       | undefined;
+    if (!existing && (getDb().prepare('SELECT COUNT(*) AS n FROM smime_contacts WHERE user_id = ?').get(userId) as { n: number }).n >= MAX_CONTACTS) return false;
     if (existing) {
       let old: ReturnType<typeof certDetails> | undefined;
       try {

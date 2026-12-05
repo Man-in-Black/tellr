@@ -1,4 +1,5 @@
 /** Persistenz: mailcow-Instanzen (Admin) und Verknüpfungen Benutzer ↔ Postfach. */
+import { delegatedTarget } from '../../core/delegated-target.js';
 import { registerTrustedHosts } from '../../core/safe-fetch.js';
 import type { MailcowInstanceInfo, MailcowLink } from '@tellr/shared';
 import { getDb } from '../../core/db.js';
@@ -104,7 +105,7 @@ export const instances = {
   client(id: string): MailcowClient {
     const r = getDb().prepare('SELECT * FROM mailcow_instances WHERE id = ?').get(id) as InstanceRow | undefined;
     if (!r) throw new NotFoundError('mailcow-Instanz');
-    return new MailcowClient(r.base_url, decrypt(r.api_key_enc));
+    return new MailcowClient(r.base_url, decrypt(r.api_key_enc), delegatedTarget.restricted(`mailcow:${id}`));
   },
 
   create(input: { name: string; baseUrl: string; apiKey: string }): MailcowInstanceInfo {
@@ -209,4 +210,11 @@ export const links = {
 // Vom Admin angelegte mailcow-Server dürfen intern liegen: Benutzer verbinden darüber ihr Postfach (IMAP/SMTP/SOGo),
 // der SSRF-Schutz für selbst eingetragene Server soll diese Ziele nicht sperren.
 // Nur die Mail- und SOGo-Ports – andere Dienste auf demselben Host bleiben für Benutzer gesperrt.
-registerTrustedHosts(() => instances.list().map((i) => ({ host: i.hostname, ports: [143, 465, 587, 993, 443] })));
+// Von einer delegierten Rolle (mailcow.config) angelegte bzw. umgestellte Instanzen nicht: Deren Name könnte später auf
+// ein internes Ziel zeigen (DNS) – dann wären die Ports für alle Benutzer freigegeben.
+registerTrustedHosts(() =>
+  instances
+    .list()
+    .filter((i) => !delegatedTarget.restricted(`mailcow:${i.id}`))
+    .map((i) => ({ host: i.hostname, ports: [143, 465, 587, 993, 443] })),
+);

@@ -4,6 +4,7 @@ import { getDb } from './db.js';
 import { decryptJson, encryptJson, uuid } from './crypto.js';
 import { AppError, BadRequestError, NotFoundError } from './errors.js';
 import { buildMime, htmlToText } from './mime.js';
+import { config } from '../config.js';
 import { uploads } from './uploads.js';
 import type { AccountService } from './accounts.js';
 import type { EventBus } from './events.js';
@@ -28,6 +29,9 @@ interface ScheduledRow {
  */
 /** Obergrenze der Rückgängig-Verzögerung beim Senden (Sekunden) */
 const MAX_UNDO_SECONDS = 300;
+/** Anhänge je Nachricht: Anzahl und Gesamtgröße (MB, mindestens 2× UPLOAD_MAX_MB) */
+const MAX_ATTACHMENTS = 100;
+const MAX_ATTACHMENT_TOTAL_MB = 100;
 
 /**
  * Grenzen je Benutzer für offene Aufträge (geplant, in Arbeit, fehlgeschlagen – alle halten noch den Inhalt):
@@ -115,7 +119,24 @@ export class MailService {
     }
   }
 
+  /**
+   * Gesamtgröße aller Anhänge begrenzen, bevor etwas gelesen wird: Derselbe Upload ließe sich sonst hundertfach
+   * angeben (jede Angabe = eigene Kopie im Speicher) – mit „später senden“ als Absturzschleife beim Versand.
+   */
+  assertAttachmentBudget(userId: string, msg: OutgoingMessage): void {
+    const list = msg.attachments ?? [];
+    if (list.length > MAX_ATTACHMENTS) throw new BadRequestError(`Höchstens ${MAX_ATTACHMENTS} Anhänge je Nachricht`);
+    const limit = Math.max(MAX_ATTACHMENT_TOTAL_MB, config.uploadMaxMb * 2) * 1024 * 1024;
+    let total = 0;
+    for (const a of list) {
+      if (a.uploadId) total += uploads.sizeOf(userId, a.uploadId);
+      else if (a.contentBase64) total += Math.floor((a.contentBase64.length * 3) / 4);
+      if (total > limit) throw new AppError(413, 'attachments_too_large', `Anhänge zusammen größer als ${Math.round(limit / 1024 / 1024)} MB`);
+    }
+  }
+
   async resolve(userId: string, msg: OutgoingMessage, identities: MailIdentity[], opts: { strictFrom?: boolean } = {}): Promise<ResolvedOutgoingMessage> {
+    this.assertAttachmentBudget(userId, msg);
     if (!msg.to?.length && !msg.cc?.length && !msg.bcc?.length) throw new BadRequestError('Mindestens ein Empfänger ist erforderlich');
     this.assertFromNotBlank(msg);
     if (opts.strictFrom) this.assertSender(identities, msg);
@@ -225,8 +246,9 @@ export class MailService {
   /** Sendet sofort oder plant (Undo-Verzögerung bzw. "später senden"). */
   async submit(userId: string, accountId: string, msg: OutgoingMessage, undoSeconds: number): Promise<SendResult> {
     const mail = this.accounts.require(userId, accountId, 'mail'); // Konto prüfen
-    // S/MIME schon beim Annehmen prüfen – nicht erst nach Ablauf der Rückgängig-Frist scheitern
+    // S/MIME und Anhangsgröße schon beim Annehmen prüfen – nicht erst nach Ablauf der Rückgängig-Frist scheitern
     this.assertSmime(msg);
+    this.assertAttachmentBudget(userId, msg);
     // Unabhängig von gespeicherten Einstellungen höchstens 5 Minuten zurückhalten
     undoSeconds = Number.isFinite(undoSeconds) ? Math.min(MAX_UNDO_SECONDS, Math.max(0, Math.floor(undoSeconds))) : 0;
     const now = Date.now();
@@ -297,7 +319,13 @@ export class MailService {
     // Inhalt geht mit dieser Antwort an den Client (Entwurf wiederherstellen) – auf dem Server nicht weiter aufbewahren.
     // Bedingung auf 'pending': Hat der Scheduler den Auftrag inzwischen übernommen, gilt er als verarbeitet.
     const r = getDb()
-      .prepare(`UPDATE scheduled_sends SET status = 'cancelled', payload_enc = ? WHERE id = ? AND status = 'pending'`)
+      // Abgebrochene Aufträge zählen nicht mehr zum Kontingent und bleiben bis 7 Tage nach send_at stehen → Betreff und
+      // Empfängerliste kürzen, damit Planen + Abbrechen den Datenträger nicht füllen kann
+      .prepare(
+        `UPDATE scheduled_sends SET status = 'cancelled', payload_enc = ?, subject = substr(subject, 1, 300),
+           recipients_json = CASE WHEN length(recipients_json) > 4000 THEN '[]' ELSE recipients_json END
+         WHERE id = ? AND status = 'pending'`,
+      )
       .run(encryptJson({}), jobId);
     if (!r.changes) throw new BadRequestError('Die Nachricht wurde bereits verarbeitet');
     // Reservierung der Anhänge auf eine kurze Frist zum Weiterbearbeiten verkürzen
@@ -350,8 +378,26 @@ export class MailService {
     }));
   }
 
+  private accountHandlerOn = false;
+
+  /** Konto gelöscht → dessen offene geplante Sendungen samt Inhalt und Anhängen verwerfen (sonst bis zu einem Jahr gespeichert) */
+  private onAccountDeleted = (acc: { id: string; userId: string }) => {
+    const rows = getDb()
+      .prepare(`SELECT id, payload_enc FROM scheduled_sends WHERE account_id = ? AND user_id = ? AND status IN ('pending', 'failed')`)
+      .all(acc.id, acc.userId) as { id: string; payload_enc: string }[];
+    for (const r of rows) {
+      if (!getDb().prepare(`DELETE FROM scheduled_sends WHERE id = ? AND status IN ('pending', 'failed')`).run(r.id).changes) continue;
+      this.releaseUploads(acc.userId, r.payload_enc);
+      this.bus.publish(acc.userId, { type: 'send.status', jobId: r.id, status: 'cancelled' });
+    }
+  };
+
   startScheduler() {
     getDb().prepare(`UPDATE scheduled_sends SET status = 'pending' WHERE status = 'sending'`).run();
+    if (!this.accountHandlerOn) {
+      this.bus.internal.on('account.deleted', this.onAccountDeleted);
+      this.accountHandlerOn = true;
+    }
     this.timer = setInterval(() => void this.tick(), 2000);
   }
 

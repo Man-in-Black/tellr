@@ -103,8 +103,9 @@ function dirSize(dir: string): number {
 }
 
 export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
-  // Alle Routen unter /api/admin erfordern Admin-Rechte
-  app.addHook('preHandler', async (req) => {
+  // Alle Routen unter /api/admin erfordern Admin-Rechte – schon in onRequest (nach dem Anmelde-Hook), also bevor der
+  // Body gelesen wird: sonst könnte jeder Angemeldete z. B. den Admin-Import (200 MB) puffern und parsen lassen
+  app.addHook('onRequest', async (req) => {
     // Routenmuster statt roher URL (der Router dekodiert /api/%61dmin/… zu /api/admin/…)
     if ((req.routeOptions.url ?? req.url).startsWith('/api/admin/')) requireAdmin(req);
   });
@@ -232,6 +233,9 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
     guardLastAdmin(req.params.id, true);
     const target = users.require(req.params.id);
     for (const acc of ctx.accounts.list(req.params.id)) await ctx.accounts.delete(req.params.id, acc.id);
+    // Erneut prüfen, unmittelbar vor dem Löschen (ohne await dazwischen): Während der Konten-Abbau lief, könnte ein
+    // anderer Admin den letzten weiteren Admin gesperrt oder gelöscht haben
+    guardLastAdmin(req.params.id, true);
     users.delete(req.params.id);
     // Laufende Chat-Anbindungen des gelöschten Benutzers sofort beenden
     syncUserBridges(req.params.id);

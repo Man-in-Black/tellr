@@ -10,6 +10,8 @@
  * Einrichtung: Admin-Bereich → Anrufe, oder LIVEKIT_URL, LIVEKIT_PUBLIC_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET.
  * Abschalten: Admin-Bereich → Module oder TELLR_DISABLED_MODULES=meet
  */
+import { delegatedTarget } from '../../core/delegated-target.js';
+import { assertDelegatedTarget } from '../../core/safe-fetch.js';
 import { z } from 'zod';
 import type { FastifyRequest } from 'fastify';
 import type { MeetAdminConfig, MeetCallState, MeetJoinResult, MeetKnockResult, MeetLinkInfo, MeetLobbyStatus, MeetMeeting, MeetTestResult } from '@tellr/shared';
@@ -224,7 +226,10 @@ const adminSection: ConfigSection = {
     };
     const wasReady = meetConfig.ready();
     const hadGuests = meetConfig.get().guests;
+    // Systemimport nur durch Super-Admins: geänderte Adresse gilt als von ihnen gesetzt
+    const prevUrl = meetConfig.get().url;
     meetConfig.set(input);
+    delegatedTarget.record('meet', { isAdmin: true }, input.url ? toHttp(input.url) : '', prevUrl ? toHttp(prevUrl) : '');
     if (wasReady && !meetConfig.ready()) await meetCalls.endAll();
     else if (hadGuests && !input.guests) meetCalls.closeGuestAccess();
   },
@@ -505,9 +510,13 @@ export default defineModule({
         whiteboard: b.whiteboard,
         guests: b.guests,
       };
+      const saved = meetConfig.get().url;
+      await assertDelegatedTarget(req.user, input.url ? toHttp(input.url) : undefined, saved ? toHttp(saved) : undefined);
       const wasReady = meetConfig.ready();
       const hadGuests = meetConfig.get().guests;
       meetConfig.set(input);
+      // Erst nach erfolgreichem Speichern (set wirft z. B. ohne Geheimnis für eine neue Adresse)
+      delegatedTarget.record('meet', req.user, input.url ? toHttp(input.url) : '', saved ? toHttp(saved) : '');
       // Abgeschaltet → laufende Anrufe beenden; Gäste abgeschaltet → Links und Wartebereiche schließen
       if (wasReady && !meetConfig.ready()) await meetCalls.endAll();
       else if (hadGuests && !input.guests) meetCalls.closeGuestAccess();
@@ -523,8 +532,16 @@ export default defineModule({
       requirePermission(req, 'meet.config');
       const b = parse(z.object({ url: z.string().max(500).optional(), apiKey: z.string().max(200).optional(), apiSecret: z.string().max(500).optional() }), req.body ?? {});
       const url = b.url?.trim() ? toHttp(normalizeUrl(b.url)) : undefined;
+      const savedUrl = meetConfig.get().url ? toHttp(meetConfig.get().url) : '';
+      const delegated = delegatedTarget.restricted('meet');
+      await assertDelegatedTarget(req.user, url, delegated ? undefined : savedUrl || undefined);
       try {
-        const creds = meetConfig.credentials({ url, apiKey: b.apiKey?.trim() || undefined, apiSecret: b.apiSecret?.trim() || undefined });
+        const creds = meetConfig.credentials({
+          url,
+          apiKey: b.apiKey?.trim() || undefined,
+          apiSecret: b.apiSecret?.trim() || undefined,
+          restricted: delegatedTarget.testRestricted('meet', req.user, url ?? savedUrl, savedUrl),
+        });
         const rooms = await livekit.test(creds);
         return { ok: true, message: rooms === 1 ? 'Verbunden – 1 aktiver Raum' : `Verbunden – ${rooms} aktive Räume` };
       } catch (err) {

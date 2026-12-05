@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { NOTE_COLORS, type Note, type NoteColor, type NoteInput, type NoteSummary, type TaskMailRef } from '@tellr/shared';
 import type { DB } from '../../core/db.js';
-import { BadRequestError, NotFoundError } from '../../core/errors.js';
+import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
 import { defineModule } from '../../core/module.js';
 import { parse } from '../../routes/util.js';
 
@@ -19,6 +19,8 @@ const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
 /** Höchstgröße des HTML-Inhalts (eingefügte Bilder liegen als data:-URL darin) */
 const MAX_CONTENT = 8 * 1024 * 1024;
 const MAX_NOTES = 5000;
+/** Gesamtgröße aller Notizen eines Benutzers (sonst ließen sich 5000 × 8 MB in die Datenbank schreiben) */
+const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
 const EXCERPT = 180;
 /** Länge des gespeicherten Klartexts (nur für Suche und Vorschau) */
 const MAX_TEXT = 200_000;
@@ -136,9 +138,22 @@ class NotesStore {
     return toNote(row);
   }
 
+  /** Wirft, wenn der Inhalt (ohne die Notiz `exceptId`) zusammen mit `addBytes` das Budget überschreitet */
+  private assertBudget(addBytes: number, exceptId?: string) {
+    const used = (
+      this.db
+        .prepare('SELECT COALESCE(SUM(octet_length(content)), 0) AS n FROM notes WHERE user_id = ? AND id IS NOT ?')
+        .get(this.userId, exceptId ?? null) as { n: number }
+    ).n;
+    if (used + addBytes > MAX_TOTAL_BYTES) {
+      throw new AppError(413, 'notes_quota', `Speicher für Notizen erschöpft (höchstens ${MAX_TOTAL_BYTES / 1024 / 1024} MB) – bitte große Bilder entfernen`);
+    }
+  }
+
   create(input: NoteInput): Note {
     const count = (this.db.prepare('SELECT COUNT(*) AS n FROM notes WHERE user_id = ?').get(this.userId) as { n: number }).n;
     if (count >= MAX_NOTES) throw new BadRequestError(`Höchstens ${MAX_NOTES} Notizen möglich`);
+    this.assertBudget(Buffer.byteLength(input.content ?? ''));
     const id = randomUUID();
     const content = input.content ?? '';
     this.db
@@ -166,6 +181,10 @@ class NotesStore {
     };
     if (input.title !== undefined) set('title', input.title.trim());
     if (input.content !== undefined) {
+      // Verkleinern geht immer (auch wer schon über dem Budget liegt, kann aufräumen)
+      const newBytes = Buffer.byteLength(input.content);
+      const oldBytes = (this.db.prepare('SELECT octet_length(content) AS n FROM notes WHERE id = ?').get(id) as { n: number | null }).n ?? 0;
+      if (newBytes > oldBytes) this.assertBudget(newBytes, id);
       set('content', input.content);
       set('text', htmlToText(input.content));
     }

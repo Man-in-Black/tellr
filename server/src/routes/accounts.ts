@@ -9,7 +9,11 @@ import { createPkce } from '../core/oauth.js';
 import { sessions } from '../core/users.js';
 import { audit } from '../core/audit.js';
 import { policies } from '../core/policies.js';
+import { byNet } from '../core/ip.js';
 import { parse } from './util.js';
+
+/** Konten je Benutzer, wenn die Richtlinie keine Grenze setzt (0) */
+export const HARD_MAX_ACCOUNTS = 200;
 
 interface PendingOAuth {
   userId: string;
@@ -120,6 +124,8 @@ const setupValues = z
  * (Anmeldeversuch, Autodiscover) – je IP begrenzen, damit sich darüber weder Passwörter raten noch Netze abtasten lassen.
  */
 const ACCOUNT_SETUP_LIMIT = { rateLimit: { max: 20, timeWindow: '1 minute' } };
+/** Verbindungstest je Benutzer (hinter einem Firmen-NAT teilten sich sonst alle das Limit) */
+const ACCOUNT_TEST_LIMIT = { rateLimit: { max: 20, timeWindow: '1 minute', keyGenerator: (r: FastifyRequest) => (r.user?.id ? `u:${r.user.id}` : byNet(r)) } };
 
 export async function accountRoutes(app: FastifyInstance, ctx: ModuleContext) {
   const { accounts, registry } = ctx;
@@ -127,7 +133,7 @@ export async function accountRoutes(app: FastifyInstance, ctx: ModuleContext) {
   /** Richtlinien prüfen: erlaubter Kontotyp, maximale Anzahl Konten */
   const checkPolicy = (userId: string, type: string, isNew: boolean) => {
     if (!policies.accountTypeAllowed(type)) throw new AppError(403, 'policy', 'Dieser Kontotyp ist vom Administrator nicht freigegeben');
-    const max = policies.get().maxAccountsPerUser;
+    const max = policies.get().maxAccountsPerUser || HARD_MAX_ACCOUNTS;
     if (isNew && max > 0 && accounts.list(userId).length >= max) {
       throw new AppError(403, 'policy', `Maximal ${max} Konten pro Benutzer erlaubt`);
     }
@@ -224,7 +230,8 @@ export async function accountRoutes(app: FastifyInstance, ctx: ModuleContext) {
   });
 
   /** Verbindungstest: ruft je Fähigkeit eine einfache Leseoperation auf */
-  app.post<{ Params: { id: string } }>('/api/accounts/:id/test', async (req) => {
+  // Begrenzt: jeder Test verwirft den Verbindungs-Cache und meldet sich neu beim Server an (fail2ban-Sperren)
+  app.post<{ Params: { id: string } }>('/api/accounts/:id/test', { config: ACCOUNT_TEST_LIMIT }, async (req) => {
     const acc = accounts.get(req.user.id, req.params.id);
     await accounts.invalidate(acc.id);
     const p = accounts.providersFor(acc);

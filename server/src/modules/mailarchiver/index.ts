@@ -7,6 +7,8 @@
  * die Sichtbarkeitsregeln des Archivs gelten. Der Admin legt die Standard-URL fest.
  * Vorbelegung per Umgebung: MAILARCHIVER_URL
  */
+import { delegatedTarget } from '../../core/delegated-target.js';
+import { assertDelegatedTarget, safeFetch } from '../../core/safe-fetch.js';
 import { z } from 'zod';
 import type {
   ArchiverAccount,
@@ -68,7 +70,12 @@ export default defineModule({
       kvScope: 'mailarchiver',
       key: 'admin',
       schema: z.object({ enabled: z.boolean(), baseUrl: z.string().max(2000) }),
-      apply: (v) => adminConfig.set({ enabled: v.enabled, baseUrl: v.baseUrl.trim() ? normalizeArchiverUrl(v.baseUrl) : '' }),
+      apply: (v) => {
+        const baseUrl = v.baseUrl.trim() ? normalizeArchiverUrl(v.baseUrl) : '';
+        // Import nur durch Super-Admins: geänderte Adresse gilt als von ihnen gesetzt
+        delegatedTarget.record('mailarchiver', { isAdmin: true }, baseUrl, adminConfig.get().baseUrl);
+        adminConfig.set({ enabled: v.enabled, baseUrl });
+      },
     }),
     userTableSection({
       id: 'mailarchiver.credentials',
@@ -107,6 +114,8 @@ export default defineModule({
       requirePermission(req, 'mailarchiver.config');
       const b = parse(z.object({ enabled: z.boolean(), baseUrl: z.string().max(500).default('') }), req.body);
       const cfg = { enabled: b.enabled, baseUrl: b.baseUrl.trim() ? normalizeArchiverUrl(b.baseUrl) : '' };
+      await assertDelegatedTarget(req.user, cfg.baseUrl, adminConfig.get().baseUrl);
+      delegatedTarget.record('mailarchiver', req.user, cfg.baseUrl, adminConfig.get().baseUrl);
       adminConfig.set(cfg);
       audit.log('mailarchiver.config_updated', { req, details: cfg });
       return cfg;
@@ -117,21 +126,25 @@ export default defineModule({
       requirePermission(req, 'mailarchiver.config');
       const b = parse(z.object({ baseUrl: z.string().max(500).optional() }), req.body ?? {});
       const url = normalizeArchiverUrl(b.baseUrl || adminConfig.get().baseUrl);
+      // Von einer delegierten Rolle gesetzte Adresse beim Testen erneut prüfen (DNS kann sich geändert haben)
+      await assertDelegatedTarget(req.user, url, delegatedTarget.restricted('mailarchiver') ? undefined : adminConfig.get().baseUrl);
       // Eigenen Schlüssel nur an die Adresse senden, für die er hinterlegt ist
       const row = credentials.row(req.user.id);
       const key = credentials.usableAt(row, url) ? credentials.apiKey(req.user.id) : undefined;
       if (key) {
-        const stats = await new ArchiverClient(url, key).json<ArchiverStats>('stats');
+        const stats = await new ArchiverClient(url, key, delegatedTarget.testRestricted('mailarchiver', req.user, url, adminConfig.get().baseUrl)).json<ArchiverStats>('stats');
         return { ok: true, authenticated: true, stats, message: 'Verbindung und eigener API-Schlüssel funktionieren' };
       }
       // Ohne Schlüssel: 401 bedeutet "API erreichbar und aktiv"
       let res: Response;
       try {
-        res = await fetch(`${url}/api/v1/accounts`, { signal: AbortSignal.timeout(10_000) });
+        // Nicht-Super-Admins bzw. delegiert gesetzte Adresse: über safeFetch (auch nach DNS-Wechsel keine internen Ziele)
+        res = await (delegatedTarget.testRestricted('mailarchiver', req.user, url, adminConfig.get().baseUrl) ? safeFetch : fetch)(`${url}/api/v1/accounts`, { redirect: 'manual', signal: AbortSignal.timeout(10_000) });
       } catch (err) {
         throw new AppError(502, 'archiver_unreachable', `Mail-Archiver nicht erreichbar: ${(err as Error).message}`);
       }
       if (res.status === 401) return { ok: true, authenticated: false, message: 'API erreichbar – zum vollständigen Test einen eigenen Schlüssel unter „Mail-Archiv“ hinterlegen' };
+      if (res.status >= 300 && res.status < 400) throw new AppError(400, 'archiver_redirect', `Weiterleitung (${res.status}) – vorgeschalteter Login oder falsche URL?`);
       if (res.status === 404) throw new AppError(400, 'archiver_api_disabled', 'API nicht gefunden – im Mail-Archiver Api__Enabled=true setzen');
       throw new AppError(400, 'archiver_unexpected', `Unerwartete Antwort (${res.status}) – ist die URL korrekt?`);
     });
@@ -156,7 +169,7 @@ export default defineModule({
       const key = b.apiKey?.trim() || existingKey;
       if (!key) throw new BadRequestError('API-Schlüssel fehlt');
       // Schlüssel vor dem Speichern prüfen
-      await new ArchiverClient(url, key, !!override).json<ArchiverStats>('stats');
+      await new ArchiverClient(url, key, !!override || delegatedTarget.restricted('mailarchiver')).json<ArchiverStats>('stats');
       credentials.save(req.user.id, key, override, url);
       audit.log('mailarchiver.credentials_changed', { req, details: { overrideUrl: override, keyChanged: !!b.apiKey?.trim(), urlChanged } });
       return credentials.info(req.user.id);

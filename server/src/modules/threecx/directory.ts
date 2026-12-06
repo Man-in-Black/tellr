@@ -136,19 +136,31 @@ function partyNumber(callerId: string | null | undefined, dn: string | null | un
   return clean(dn);
 }
 
+const NIL_GUID = /^0{8}-0{4}-0{4}-0{4}-0{12}$/;
+
+/** Kennung oder null – 0 und die leere GUID liefert 3CX als Platzhalter, sie zählen als fehlend */
+function idOf(v: unknown): string | null {
+  if (v === null || v === undefined) return null;
+  const s = String(v).trim();
+  if (!s || s === '0' || NIL_GUID.test(s)) return null;
+  return s;
+}
+
 /**
  * Schlüssel eines Gesprächs: alle Abschnitte (Weiterleitung, Gruppe …) eines Anrufs teilen ihn.
- * Fehlende Kennungen (null/undefined) dürfen nie zu einem gemeinsamen Schlüssel führen –
+ * Fehlende Kennungen (null, 0, leere GUID) dürfen nie zu einem gemeinsamen Schlüssel führen –
  * sonst schrumpft die ganze Liste auf einen Eintrag.
  */
 function callKey(r: XapiCallLogRow): string {
-  const id = (v: unknown) => (v === null || v === undefined || v === '' ? null : String(v));
-  const call = id(r.CallId);
+  const call = idOf(r.CallId);
   if (call) return `c${call}`;
-  const hist = id(r.MainCallHistoryId) ?? id(r.CallHistoryId) ?? id(r.CdrId);
+  const hist = idOf(r.MainCallHistoryId) ?? idOf(r.CallHistoryId) ?? idOf(r.CdrId);
   if (hist) return `h${hist}`;
   return `t${r.StartTime ?? ''}|${r.SourceDn ?? ''}|${r.SourceCallerId ?? ''}|${r.DestinationDn ?? ''}|${r.DestinationCallerId ?? ''}`;
 }
+
+/** Abschnitte eines Gesprächs liegen zeitlich dicht beieinander – weiter auseinander ist es ein anderer Anruf */
+const SEGMENT_WINDOW_MS = 3 * 3_600_000;
 
 function mapCall(r: XapiCallLogRow, ext: string): ThreeCxCallLogEntry {
   const outgoing = r.SourceDn === ext;
@@ -184,13 +196,20 @@ export async function callLog(client: ThreeCxClient, ext: string, days: number):
     if (err instanceof AppError && err.code === 'threecx_no_config_api') throw err;
     rows = await xapi(() => client.callLog(from, to, { $orderby: 'StartTime desc' }, 1500));
   }
-  const seen = new Set<string>();
+  // Schlüssel → Startzeit des ersten Abschnitts. Gleicher Schlüssel zählt nur als Abschnitt desselben
+  // Gesprächs, wenn er zeitlich passt – Schutz gegen Anlagen, die eine feste Kennung für alle Anrufe liefern.
+  const seen = new Map<string, number>();
   const entries: ThreeCxCallLogEntry[] = [];
   for (const r of rows.filter(mine)) {
     const key = callKey(r);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    entries.push(mapCall(r, ext));
+    const at = Date.parse(r.StartTime ?? '') || 0;
+    const first = seen.get(key);
+    if (first !== undefined && Math.abs(first - at) < SEGMENT_WINDOW_MS) continue;
+    seen.set(key, at);
+    const entry = mapCall(r, ext);
+    // Eindeutige ID, auch wenn derselbe Schlüssel mehrfach vorkommt
+    if (first !== undefined) entry.id = `${entry.id}@${at}`;
+    entries.push(entry);
   }
   entries.sort((a, b) => b.start.localeCompare(a.start));
   return { entries: entries.slice(0, 300), days };

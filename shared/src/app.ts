@@ -124,6 +124,11 @@ export interface UserSettings {
   calendarHours: { mode: 'all' | 'work'; before: number; after: number };
   /** Kalender anderer Personen, die zusätzlich angezeigt werden (wie „Kalender öffnen“ in Outlook) */
   calendarPeople: CalendarPerson[];
+  /**
+   * Kalender (Schlüssel `accountId|calendarId`), die „Mein Tag“ NICHT berücksichtigt. Bewusst eine Ausschlussliste:
+   * neu hinzukommende Kalender erscheinen automatisch.
+   */
+  homeHiddenCalendars: string[];
   /** Externe Bilder/Inhalte standardmäßig blockieren (Tracking-Schutz) */
   blockRemoteContent: boolean;
   /** Absender/Domains, deren externe Inhalte immer geladen werden */
@@ -182,6 +187,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   weekStartsOn: 1,
   calendarHours: { mode: 'all', before: 1, after: 1 },
   calendarPeople: [],
+  homeHiddenCalendars: [],
   blockRemoteContent: true,
   trustedSenders: [],
   undoSendSeconds: 10,

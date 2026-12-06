@@ -471,6 +471,7 @@ export const users = {
       ...stored,
       notifications: { ...DEFAULT_USER_SETTINGS.notifications, ...(stored.notifications ?? {}) },
       ai: { ...DEFAULT_USER_SETTINGS.ai, ...(stored.ai ?? {}) },
+      calendarHours: { ...DEFAULT_USER_SETTINGS.calendarHours, ...(stored.calendarHours ?? {}) },
     };
   },
 
@@ -481,6 +482,7 @@ export const users = {
       ...patch,
       notifications: { ...current.notifications, ...(patch.notifications ?? {}) },
       ai: { ...current.ai, ...(patch.ai ?? {}) },
+      calendarHours: { ...current.calendarHours, ...(patch.calendarHours ?? {}) },
       modules: { ...(current.modules ?? {}), ...(patch.modules ?? {}) },
     };
     // Größe des tatsächlich gespeicherten (tief zusammengeführten) Objekts prüfen – sonst wüchse es mit vielen

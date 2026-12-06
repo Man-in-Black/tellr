@@ -63,3 +63,15 @@ export function expandWorkingHours(
   }
   return out;
 }
+
+/** Wöchentliche Fenster (z. B. Arbeitszeiten aus dem Profil) → konkrete, zeitlich sortierte UTC-Zeiträume im Bereich */
+export function expandWeeklyWindows(
+  windows: { day: number; start: string; end: string }[],
+  timeZone: string | undefined,
+  range: { start: string; end: string },
+  fallbackTz: string,
+): { start: string; end: string }[] {
+  return windows
+    .flatMap((w) => expandWorkingHours({ days: [w.day], start: w.start, end: w.end, timeZone }, range, fallbackTz))
+    .sort((a, b) => a.start.localeCompare(b.start));
+}

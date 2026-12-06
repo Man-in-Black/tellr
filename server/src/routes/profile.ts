@@ -15,6 +15,17 @@ import { sameTenant } from '../core/tenants.js';
 import { isAdminReq } from './admin.js';
 import { parse } from './util.js';
 
+const hhmm = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$|^24:00$/, 'Uhrzeit im Format HH:MM');
+
+/** Arbeitszeiten: je Tag mehrere Fenster möglich (z. B. mit Mittagspause) */
+export const workingHoursSchema = z
+  .array(z.object({ day: z.number().int().min(0).max(6), start: hhmm, end: hhmm }))
+  .max(35)
+  .superRefine((list, c) => {
+    for (const w of list) if (w.end <= w.start) c.addIssue({ code: 'custom', message: 'Arbeitszeit: Ende muss nach dem Beginn liegen' });
+  })
+  .transform((list) => [...list].sort((a, b) => a.day - b.day || a.start.localeCompare(b.start)));
+
 export const profileSchema = z.object({
   jobTitle: z.string().max(200).optional(),
   department: z.string().max(200).optional(),
@@ -24,6 +35,7 @@ export const profileSchema = z.object({
   timezone: z.string().max(80).optional(),
   locale: z.string().max(20).optional(),
   bio: z.string().max(2000).optional(),
+  workingHours: workingHoursSchema.optional(),
 });
 
 export const AVATAR_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];

@@ -117,6 +117,11 @@ export interface UserSettings {
   calendarMode: 'overlay' | 'split';
   calendarView: 'dayGridMonth' | 'timeGridWeek' | 'timeGridDay' | 'listWeek';
   weekStartsOn: 0 | 1;
+  /**
+   * Sichtbare Stunden in Tages-/Wochenansicht: ganzer Tag oder Arbeitszeit (aus dem Profil) mit
+   * `before`/`after` Stunden davor/danach. Termine außerhalb erweitern den Bereich immer.
+   */
+  calendarHours: { mode: 'all' | 'work'; before: number; after: number };
   /** Kalender anderer Personen, die zusätzlich angezeigt werden (wie „Kalender öffnen“ in Outlook) */
   calendarPeople: CalendarPerson[];
   /** Externe Bilder/Inhalte standardmäßig blockieren (Tracking-Schutz) */
@@ -175,6 +180,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   calendarMode: 'overlay',
   calendarView: 'timeGridWeek',
   weekStartsOn: 1,
+  calendarHours: { mode: 'all', before: 1, after: 1 },
   calendarPeople: [],
   blockRemoteContent: true,
   trustedSenders: [],

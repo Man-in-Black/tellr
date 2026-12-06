@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Building2, Camera, Download, Mail, Trash2, UserRound } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Building2, Camera, Clock, Download, Mail, Trash2, UserRound } from 'lucide-react';
 import type { ProfileInfo, User, UserProfile } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { qk } from '@/lib/queries';
 import { Avatar, Badge, Button, Card, Field, Input, PageHeader, Select, Skeleton, Textarea } from '@/components/ui';
+import { invalidWindows, WeeklyHoursEditor } from '@/components/WeeklyHoursEditor';
 import { absoluteTime, relativeTime } from './format';
 
 export const profileKey = ['profile'] as const;
@@ -36,6 +38,7 @@ export function ProfileSection() {
     setCurrentPassword('');
   }, [data]);
 
+  const badHours = invalidWindows(profile.workingHours ?? []).length > 0;
   const emailChanged = !!data && email.trim().toLowerCase() !== data.user.email.toLowerCase();
   const dirty =
     !!data && (name !== data.user.name || emailChanged || JSON.stringify(profile) !== JSON.stringify(data.profile));
@@ -197,6 +200,49 @@ export function ProfileSection() {
           </div>
         </Card>
 
+        {!data.user.isGuest && (
+          <Card
+            title="Arbeitszeiten"
+            icon={<Clock />}
+            description="Gilt in der Zeitzone oben. Tellr nutzt sie in der Terminsuche (auch bei Kolleginnen und Kollegen), als Vorgabe für neue Buchungsseiten und – wenn du möchtest – um im Kalender nur diese Stunden zu zeigen."
+          >
+            {profile.workingHours?.length ? (
+              <div className="space-y-3">
+                <WeeklyHoursEditor
+                  value={profile.workingHours}
+                  onChange={(v) => setProfile((p) => ({ ...p, workingHours: v }))}
+                  emptyLabel="frei"
+                  defaultWindow={{ start: '08:00', end: '17:00' }}
+                />
+                {badHours && <p className="text-xs text-danger">Bitte bei jedem Zeitraum ein Ende nach dem Beginn angeben.</p>}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-muted">
+                    Kalender auf die Arbeitszeit begrenzen:{' '}
+                    <Link to="/settings/general" className="text-primary hover:underline">
+                      Einstellungen → Allgemein → Kalender
+                    </Link>{' '}
+                    oder per Uhr-Knopf im Kalender.
+                  </p>
+                  <Button size="sm" variant="ghost" icon={<Trash2 className="h-3.5 w-3.5" />} onClick={() => setProfile((p) => ({ ...p, workingHours: [] }))}>
+                    Arbeitszeiten entfernen
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-sm text-muted">Noch keine Arbeitszeiten hinterlegt.</p>
+                <Button
+                  size="sm"
+                  icon={<Clock className="h-3.5 w-3.5" />}
+                  onClick={() => setProfile((p) => ({ ...p, workingHours: [1, 2, 3, 4, 5].map((day) => ({ day, start: '08:00', end: '17:00' })) }))}
+                >
+                  Arbeitszeiten festlegen
+                </Button>
+              </div>
+            )}
+          </Card>
+        )}
+
         <div className="sticky bottom-0 z-10 -mx-1 flex items-center justify-end gap-3 rounded-xl bg-bg/80 px-1 py-3 backdrop-blur">
           {dirty && <span className="text-xs text-muted">Ungespeicherte Änderungen</span>}
           <Button
@@ -210,7 +256,7 @@ export function ProfileSection() {
           >
             Verwerfen
           </Button>
-          <Button type="submit" variant="primary" loading={save.isPending} disabled={!dirty}>
+          <Button type="submit" variant="primary" loading={save.isPending} disabled={!dirty || badHours}>
             Speichern
           </Button>
         </div>

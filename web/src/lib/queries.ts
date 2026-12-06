@@ -1,6 +1,6 @@
 /** Gemeinsame React-Query-Hooks für Daten, die viele Bereiche brauchen. */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AccountInfo, AppInfo, Capability, Signature, UserSettings } from '@tellr/shared';
+import type { AccountInfo, AppInfo, Capability, ProfileInfo, Signature, UserSettings } from '@tellr/shared';
 import { DEFAULT_USER_SETTINGS } from '@tellr/shared';
 import { api } from './api';
 
@@ -42,6 +42,20 @@ export function useAccountMap(): Map<string, AccountInfo> {
 export function useSettings() {
   const q = useQuery({ queryKey: qk.settings, queryFn: () => api<UserSettings>('/settings'), staleTime: 60_000 });
   return { ...q, settings: q.data ?? DEFAULT_USER_SETTINGS };
+}
+
+/** Eigenes Profil (gleicher Schlüssel wie die Profilseite, damit Änderungen überall ankommen) */
+export function useProfile(enabled = true) {
+  return useQuery({ queryKey: ['profile'], queryFn: () => api<ProfileInfo>('/profile'), staleTime: 60_000, enabled });
+}
+
+/** Zeitzone der Arbeitszeiten: aus dem Profil, sonst die des Browsers */
+export function browserTz(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
 }
 
 export function useUpdateSettings() {

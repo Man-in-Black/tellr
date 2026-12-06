@@ -20,7 +20,10 @@ import type {
   Task,
   TaskList,
 } from '@tellr/shared';
+import { expandWeeklyWindows } from '../core/availability.js';
 import { getDb } from '../core/db.js';
+import { sameTenant } from '../core/tenants.js';
+import { users } from '../core/users.js';
 import { BadRequestError } from '../core/errors.js';
 import { contactMatches } from '../core/contact-search.js';
 import { autocompletePlaces, placeDetails } from '../core/places.js';
@@ -314,6 +317,23 @@ export async function pimRoutes(app: FastifyInstance, ctx: ModuleContext) {
       .sort((a, b) => Number(domains.has(domainOf(b.email))) - Number(domains.has(domainOf(a.email))));
 
   /** Frei/Gebucht: Konten der Reihe nach fragen, bis jede Adresse Daten hat */
+  /** Arbeitszeiten aus dem Tellr-Profil als konkrete Zeiträume (undefined = keine hinterlegt) */
+  function profileHours(userId: string, range: { start: string; end: string }, tz: string) {
+    const p = users.getProfile(userId);
+    return p.workingHours?.length ? expandWeeklyWindows(p.workingHours, p.timezone, range, tz) : undefined;
+  }
+
+  /**
+   * Arbeitszeiten von Kolleginnen und Kollegen aus deren Tellr-Profil – nur für Vollbenutzer, nur im selben
+   * Mandanten und nur über bestätigte Adressen (eine selbst eingetragene Adresse darf keine fremden Zeiten vorgeben).
+   */
+  function colleagueHours(viewer: { id: string; isGuest?: boolean }, address: string, range: { start: string; end: string }, tz: string) {
+    if (viewer.isGuest) return undefined;
+    const row = users.byEmail(address);
+    if (!row || row.id === viewer.id || row.disabled || row.email_self_set || row.is_guest || !sameTenant(viewer.id, row.id)) return undefined;
+    return profileHours(row.id, range, tz);
+  }
+
   async function availabilityFor(userId: string, addresses: string[], range: { start: string; end: string }, tz: string) {
     const result = new Map<string, PersonAvailability>();
     for (const acc of capableAccounts(userId, 'getAvailability', new Set(addresses.map(domainOf)))) {
@@ -408,9 +428,16 @@ export async function pimRoutes(app: FastifyInstance, ctx: ModuleContext) {
     ]);
     const selfAvail = selfAddr ? avail.get(selfAddr) : undefined;
     const selfBusy = body.calendars ? ownBusy(ownEvents.results.flatMap((r) => r.value), tz) : (selfAvail?.busy ?? []);
+    // In Tellr hinterlegte Arbeitszeiten haben Vorrang vor denen des Anbieters (Google/CalDAV kennen keine)
+    const selfHours = profileHours(req.user.id, range, tz) ?? (selfAvail?.status === 'ok' ? selfAvail.workingHours : undefined);
     return {
-      self: { busy: selfBusy, workingHours: selfAvail?.status === 'ok' ? selfAvail.workingHours : undefined },
-      people: attendees.map((a) => avail.get(a) ?? { address: a, status: 'unknown', busy: [] }),
+      self: { busy: selfBusy, workingHours: selfHours },
+      people: attendees.map((a) => {
+        const p: PersonAvailability = avail.get(a) ?? { address: a, status: 'unknown', busy: [] };
+        if (p.status !== 'ok') return p;
+        const hours = colleagueHours(req.user, a, range, tz);
+        return hours ? { ...p, workingHours: hours } : p;
+      }),
       errors: ownEvents.errors,
     };
   });

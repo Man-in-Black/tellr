@@ -4,7 +4,7 @@
  */
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { Plus, Trash2, Wand2 } from 'lucide-react';
+import { Clock, Plus, Trash2, Wand2 } from 'lucide-react';
 import {
   BOOKING_LOCATION_LABELS,
   BOOKING_SLUG_NAME_MAX,
@@ -14,14 +14,15 @@ import {
   type BookingPage,
   type BookingPageInput,
   type BookingQuestion,
-  type BookingWindow,
+  type WeeklyWindow,
   type CalendarInfo,
 } from '@tellr/shared';
 import { errorMessage } from '@/lib/api';
-import { useAccountMap, useAppInfo } from '@/lib/queries';
+import { useAccountMap, useAppInfo, useProfile } from '@/lib/queries';
 import { Button, Checkbox, Field, IconButton, Input, Modal, Select, Switch, Textarea } from '@/components/ui';
+import { WeeklyHoursEditor } from '@/components/WeeklyHoursEditor';
 import { calKey, calKeyOf, useCalendars } from '@/features/calendar/api';
-import { allTimeZones, bookingApi, browserTimeZone, formatDuration, WEEKDAY_LABELS } from './api';
+import { allTimeZones, bookingApi, browserTimeZone, formatDuration } from './api';
 
 const DURATION_CHOICES = [10, 15, 20, 30, 45, 60, 90, 120];
 const NOTICE_CHOICES: [number, string][] = [
@@ -42,13 +43,17 @@ const INTERVAL_CHOICES: [number, string][] = [
   [30, 'alle 30 Minuten'],
   [60, 'stündlich'],
 ];
-/** Montag zuerst */
-const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
 
 /** Adresse aus dem eigenen Namen und dem Titel, z. B. „max-muster-beratung“ */
 const autoSlug = (userName: string | undefined, title: string) => bookingSlugName(`${userName ?? ''} ${title}`);
 
-function defaults(meetAvailable: boolean, target: CalendarInfo | undefined, userName: string | undefined): BookingPageInput {
+/** Arbeitszeit aus dem Profil (falls hinterlegt) */
+interface WorkHours {
+  windows: WeeklyWindow[];
+  timeZone: string;
+}
+
+function defaults(meetAvailable: boolean, target: CalendarInfo | undefined, userName: string | undefined, work: WorkHours | null): BookingPageInput {
   const ref = target ? { accountId: target.accountId, calendarId: target.id } : null;
   return {
     title: 'Besprechung',
@@ -57,8 +62,8 @@ function defaults(meetAvailable: boolean, target: CalendarInfo | undefined, user
     active: true,
     durations: [30],
     location: { kind: meetAvailable ? 'tellr' : 'phone' },
-    timeZone: browserTimeZone(),
-    windows: [1, 2, 3, 4, 5].map((day) => ({ day, start: '09:00', end: '17:00' })),
+    timeZone: work?.timeZone ?? browserTimeZone(),
+    windows: work?.windows ?? [1, 2, 3, 4, 5].map((day) => ({ day, start: '09:00', end: '17:00' })),
     bufferBefore: 0,
     bufferAfter: 0,
     minNotice: 240,
@@ -85,6 +90,10 @@ export function PageEditor({ page, meetAvailable, onClose, onSaved }: { page: Bo
   const { data: app } = useAppInfo();
   const accountMap = useAccountMap();
   const userName = app?.user?.name;
+  const { data: profile, isLoading: profileLoading } = useProfile();
+  const work: WorkHours | null = profile?.profile.workingHours?.length
+    ? { windows: profile.profile.workingHours, timeZone: profile.profile.timezone || browserTimeZone() }
+    : null;
   // Neue Seite: Adresse folgt Name + Titel, bis sie von Hand geändert wird
   const [slugAuto, setSlugAuto] = useState(!page);
   const calendars = useMemo(() => calData?.calendars ?? [], [calData]);
@@ -93,7 +102,7 @@ export function PageEditor({ page, meetAvailable, onClose, onSaved }: { page: Bo
   const [busy, setBusy] = useState(false);
 
   // Neue Seite: Vorgaben, sobald die Kalender geladen sind (Standardkalender als Ziel)
-  const d = draft ?? (calData ? defaults(meetAvailable, writable.find((c) => c.isDefault) ?? writable[0], userName) : null);
+  const d = draft ?? (calData && !profileLoading ? defaults(meetAvailable, writable.find((c) => c.isDefault) ?? writable[0], userName, work) : null);
   const set = <K extends keyof BookingPageInput>(k: K, v: BookingPageInput[K]) => setDraft({ ...d!, [k]: v });
   const zones = useMemo(() => allTimeZones(d?.timeZone ?? browserTimeZone()), [d?.timeZone]);
 
@@ -114,7 +123,6 @@ export function PageEditor({ page, meetAvailable, onClose, onSaved }: { page: Bo
 
   const targetInfo = d.targetCalendar ? calendars.find((c) => c.accountId === d.targetCalendar!.accountId && c.id === d.targetCalendar!.calendarId) : undefined;
 
-  const setWindows = (day: number, list: BookingWindow[]) => set('windows', [...d.windows.filter((w) => w.day !== day), ...list]);
   const toggleDuration = (min: number, on: boolean) => {
     const next = on ? [...d.durations, min] : d.durations.filter((x) => x !== min);
     set('durations', [...new Set(next)].sort((a, b) => a - b));
@@ -245,60 +253,30 @@ export function PageEditor({ page, meetAvailable, onClose, onSaved }: { page: Bo
         <section className="space-y-3">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <h3 className="text-sm font-semibold">Verfügbarkeit</h3>
-            <div className="w-64 max-w-full">
-              <Select value={d.timeZone} onChange={(e) => set('timeZone', e.target.value)} aria-label="Zeitzone">
-                {zones.map((z) => (
-                  <option key={z} value={z}>
-                    {z}
-                  </option>
-                ))}
-              </Select>
+            <div className="flex flex-wrap items-center gap-2">
+              {work && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon={<Clock className="h-3.5 w-3.5" />}
+                  title="Arbeitszeiten und Zeitzone aus deinem Profil übernehmen"
+                  onClick={() => setDraft({ ...d, windows: work.windows, timeZone: work.timeZone })}
+                >
+                  Arbeitszeit übernehmen
+                </Button>
+              )}
+              <div className="w-64 max-w-full">
+                <Select value={d.timeZone} onChange={(e) => set('timeZone', e.target.value)} aria-label="Zeitzone">
+                  {zones.map((z) => (
+                    <option key={z} value={z}>
+                      {z}
+                    </option>
+                  ))}
+                </Select>
+              </div>
             </div>
           </div>
-          <div className="divide-y divide-border rounded-xl border border-border">
-            {DAY_ORDER.map((day) => {
-              const list = d.windows.filter((w) => w.day === day).sort((a, b) => a.start.localeCompare(b.start));
-              return (
-                <div key={day} className="flex flex-wrap items-start gap-3 px-3 py-2">
-                  <div className="w-32 pt-1.5">
-                    <Checkbox
-                      checked={list.length > 0}
-                      onChange={(v) => setWindows(day, v ? [{ day, start: '09:00', end: '17:00' }] : [])}
-                      label={WEEKDAY_LABELS[day]}
-                    />
-                  </div>
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    {list.length === 0 && <div className="pt-1.5 text-sm text-muted">nicht verfügbar</div>}
-                    {list.map((w, i) => (
-                      <div key={i} className="flex items-center gap-2">
-                        <Input
-                          type="time"
-                          className="w-28"
-                          value={w.start}
-                          onChange={(e) => setWindows(day, list.map((x, j) => (j === i ? { ...x, start: e.target.value } : x)))}
-                        />
-                        <span className="text-muted">–</span>
-                        <Input
-                          type="time"
-                          className="w-28"
-                          value={w.end}
-                          onChange={(e) => setWindows(day, list.map((x, j) => (j === i ? { ...x, end: e.target.value } : x)))}
-                        />
-                        <IconButton label="Zeitraum entfernen" size="icon-sm" onClick={() => setWindows(day, list.filter((_, j) => j !== i))}>
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </IconButton>
-                        {i === list.length - 1 && (
-                          <IconButton label="Zeitraum hinzufügen" size="icon-sm" onClick={() => setWindows(day, [...list, { day, start: w.end < '23:00' ? w.end : '18:00', end: '23:59' }])}>
-                            <Plus className="h-3.5 w-3.5" />
-                          </IconButton>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          <WeeklyHoursEditor value={d.windows} onChange={(v) => set('windows', v)} />
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Puffer davor (Min.)">
               <Input type="number" min={0} max={240} value={d.bufferBefore} onChange={(e) => set('bufferBefore', num(e.target.value, 0, 240))} />

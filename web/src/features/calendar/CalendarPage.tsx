@@ -32,6 +32,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleHelp,
+  Clock,
   Columns3,
   CopyPlus,
   Copy,
@@ -51,7 +52,8 @@ import type { AccountInfo, CalendarEvent, CalendarInfo, CalendarPerson, EmailAdd
 import { AddressInput } from '@/components/AddressInput';
 import { Button, ColorDot, EmptyState, IconButton, Modal, SidebarSheet, Spinner, Tabs, copyText, useContextMenu, type MenuItem } from '@/components/ui';
 import { errorMessage } from '@/lib/api';
-import { useAccountMap, useSettings, useUpdateSettings } from '@/lib/queries';
+import { useAccountMap, useProfile, useSettings, useUpdateSettings } from '@/lib/queries';
+import { businessHoursOf, earliestStart, toLocalWindows, visibleHours } from './work-hours';
 import { cn } from '@/lib/utils';
 import { useIsMobile } from '@/lib/useIsMobile';
 import {
@@ -234,6 +236,39 @@ export default function CalendarPage() {
     }
     return out;
   }, [evData, peopleResults, visiblePeople, calendarMap, accountMap, mode]);
+
+  /* ───────────── Arbeitszeit: hervorheben und sichtbare Stunden begrenzen ───────────── */
+
+  const { data: profileData } = useProfile();
+  const workWindows = useMemo(() => {
+    const p = profileData?.profile;
+    return p?.workingHours?.length ? toLocalWindows(p.workingHours, p.timezone, range?.startDate ?? new Date()) : [];
+  }, [profileData, range?.startDate]);
+  const hoursMode = settings.calendarHours.mode;
+  const limitHours = hoursMode === 'work' && workWindows.length > 0;
+  const hourOptions = useMemo((): Partial<CalendarOptions> => {
+    const first = earliestStart(workWindows);
+    const opts: Partial<CalendarOptions> = workWindows.length
+      ? { businessHours: businessHoursOf(workWindows), scrollTime: `${String(Math.max(0, Math.floor((first ?? 480) / 60) - 1)).padStart(2, '0')}:00:00` }
+      : { businessHours: { daysOfWeek: [1, 2, 3, 4, 5], startTime: '08:00', endTime: '18:00' }, scrollTime: '07:00:00' };
+    if (!limitHours) return opts;
+    const span = visibleHours(
+      workWindows,
+      settings.calendarHours.before,
+      settings.calendarHours.after,
+      fcEvents,
+      range ? { start: range.startDate, end: range.endDate } : null,
+    );
+    return span ? { ...opts, ...span, scrollTime: span.slotMinTime } : opts;
+  }, [workWindows, limitHours, settings.calendarHours.before, settings.calendarHours.after, fcEvents, range]);
+
+  const toggleHours = () => {
+    if (!workWindows.length) {
+      toast.info('Hinterlege zuerst deine Arbeitszeiten im Profil.', { action: { label: 'Zum Profil', onClick: () => navigate('/settings/profile') } });
+      return;
+    }
+    updateSettings.mutate({ calendarHours: { ...settings.calendarHours, mode: hoursMode === 'work' ? 'all' : 'work' } });
+  };
 
   /* ───────────── Navigation ───────────── */
 
@@ -535,8 +570,7 @@ export default function CalendarPage() {
     weekText: 'KW',
     allDayText: 'ganztägig',
     noEventsText: 'Keine Termine in diesem Zeitraum',
-    businessHours: { daysOfWeek: [1, 2, 3, 4, 5], startTime: '08:00', endTime: '18:00' },
-    scrollTime: '07:00:00',
+    ...hourOptions,
     selectable: true,
     selectMirror: true,
     editable: true,
@@ -676,6 +710,18 @@ export default function CalendarPage() {
     </>
   );
 
+  const hoursButton = (view === 'timeGridWeek' || view === 'timeGridDay') && (
+    <IconButton
+      label={limitHours ? 'Ganzen Tag anzeigen' : 'Nur Arbeitszeit anzeigen'}
+      size="icon-sm"
+      onClick={toggleHours}
+      className={limitHours ? 'bg-primary/10 text-primary hover:bg-primary/15' : undefined}
+      aria-pressed={limitHours}
+    >
+      <Clock className="h-4 w-4" />
+    </IconButton>
+  );
+
   const refreshButton = (
     <IconButton
       label="Aktualisieren"
@@ -707,6 +753,7 @@ export default function CalendarPage() {
             </div>
             <div className="flex items-center gap-1 px-2 pb-2">
               <Tabs className="flex-1 [&>button]:flex-1 [&>button]:px-1" value={view} onChange={(v) => changeView(v)} tabs={VIEW_TABS} />
+              {hoursButton}
               {refreshButton}
               <IconButton label="Neuer Termin" size="icon-sm" onClick={newEvent} disabled={noCalendars}>
                 <Plus className="h-4 w-4" />
@@ -721,6 +768,7 @@ export default function CalendarPage() {
             <div className="flex-1" />
             <Tabs value={view} onChange={(v) => changeView(v)} tabs={VIEW_TABS} />
             <Tabs value={mode} onChange={setMode} tabs={MODE_TABS} />
+            {hoursButton}
             {refreshButton}
           </header>
         )}

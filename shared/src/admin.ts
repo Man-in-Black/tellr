@@ -7,6 +7,13 @@ export type LoginResult = { user: User; twoFactorRequired?: false } | { twoFacto
 
 /* ───────────────────────────── Profil ───────────────────────────── */
 
+/** Wöchentliches Zeitfenster: Wochentag (0 = Sonntag) und Uhrzeiten HH:MM */
+export interface WeeklyWindow {
+  day: number;
+  start: string;
+  end: string;
+}
+
 export interface UserProfile {
   jobTitle?: string;
   department?: string;
@@ -16,6 +23,8 @@ export interface UserProfile {
   timezone?: string;
   locale?: string;
   bio?: string;
+  /** Arbeitszeiten (in `timezone`, sonst der Zeitzone des Browsers) – für Terminsuche, Buchungsseiten und die Kalenderansicht */
+  workingHours?: WeeklyWindow[];
 }
 
 export interface ProfileInfo {

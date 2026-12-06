@@ -4,7 +4,8 @@ import { Plus, X } from 'lucide-react';
 import type { LinkOpenMode, UserSettings } from '@tellr/shared';
 import { errorMessage } from '@/lib/api';
 import { desktop } from '@/lib/desktop';
-import { useAppInfo, useSettings, useUpdateSettings } from '@/lib/queries';
+import { Link } from 'react-router-dom';
+import { useAppInfo, useProfile, useSettings, useUpdateSettings } from '@/lib/queries';
 import { Button, Input, Select, Switch, Tabs } from '@/components/ui';
 import { canRegisterMailtoHandler, registerMailtoHandler } from '@/features/mail/mailto';
 import { Card, SavedIndicator, SectionHeader, SettingRow } from '../ui';
@@ -182,6 +183,67 @@ function LinkModeRow({ value, onChange }: { value: UserSettings['linkOpenMode'];
   );
 }
 
+const HOUR_PAD_CHOICES = [0, 1, 2, 3, 4];
+
+/** Kalender: sichtbare Stunden in Tages-/Wochenansicht (ganzer Tag oder Arbeitszeit ± Puffer) */
+function CalendarCard({ set }: { set: (patch: Partial<UserSettings>) => void }) {
+  const { settings } = useSettings();
+  const hasCalendar = useModules().some((m) => m.id === 'calendar');
+  const guest = !!useAppInfo().data?.user?.isGuest;
+  const { data: profile } = useProfile(hasCalendar && !guest);
+  if (!hasCalendar || guest) return null;
+  const ch = settings.calendarHours;
+  const hasHours = !!profile?.profile.workingHours?.length;
+  const setHours = (patch: Partial<UserSettings['calendarHours']>) => set({ calendarHours: { ...ch, ...patch } });
+  return (
+    <Card title="Kalender">
+      <SettingRow
+        label="Sichtbare Stunden"
+        hint={
+          hasHours ? (
+            'Tag und Woche zeigen nur deine Arbeitszeit plus Puffer – Termine außerhalb erweitern den Bereich.'
+          ) : (
+            <>
+              Dafür zuerst die{' '}
+              <Link to="/settings/profile" className="text-primary hover:underline">
+                Arbeitszeiten im Profil
+              </Link>{' '}
+              hinterlegen.
+            </>
+          )
+        }
+      >
+        <Select value={ch.mode} onChange={(e) => setHours({ mode: e.target.value as UserSettings['calendarHours']['mode'] })}>
+          <option value="all">Ganzer Tag</option>
+          <option value="work">Arbeitszeit</option>
+        </Select>
+      </SettingRow>
+      {ch.mode === 'work' && (
+        <>
+          <SettingRow label="Davor anzeigen" hint="Stunden vor Arbeitsbeginn">
+            <Select value={ch.before} onChange={(e) => setHours({ before: Number(e.target.value) })}>
+              {HOUR_PAD_CHOICES.map((h) => (
+                <option key={h} value={h}>
+                  {h === 0 ? 'nichts' : `${h} Std.`}
+                </option>
+              ))}
+            </Select>
+          </SettingRow>
+          <SettingRow label="Danach anzeigen" hint="Stunden nach Arbeitsende">
+            <Select value={ch.after} onChange={(e) => setHours({ after: Number(e.target.value) })}>
+              {HOUR_PAD_CHOICES.map((h) => (
+                <option key={h} value={h}>
+                  {h === 0 ? 'nichts' : `${h} Std.`}
+                </option>
+              ))}
+            </Select>
+          </SettingRow>
+        </>
+      )}
+    </Card>
+  );
+}
+
 export function GeneralSection() {
   const { settings } = useSettings();
   const update = useUpdateSettings();
@@ -314,6 +376,8 @@ export function GeneralSection() {
         </SettingRow>
         <MailtoRow />
       </Card>
+
+      <CalendarCard set={set} />
 
       <Card title="Links" description="Wie die Tellr-App Links auf fremde Webseiten öffnet – etwa aus E-Mails, Chats und Terminen.">
         <LinkModeRow value={settings.linkOpenMode} onChange={(v) => set({ linkOpenMode: v })} />

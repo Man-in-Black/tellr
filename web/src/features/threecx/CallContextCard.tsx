@@ -4,7 +4,7 @@
  * Gespräch buchen“ (startet einen Timer der Zeiterfassung). Nach dem Auflegen fragt der CallService,
  * ob der Timer gestoppt werden soll.
  */
-import { useMemo, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { ChevronDown, Clock, History, Phone, PhoneIncoming, X } from 'lucide-react';
@@ -81,6 +81,28 @@ export function CallContextCard({ callKey, toastId }: { callKey: string; toastId
   const call = useCall(callKey);
   const navigate = useNavigate();
   const timeline = useFeature('timeline');
+  const ref = useRef<HTMLDivElement>(null);
+  const shown = !!call;
+
+  // sonner misst die Höhe eines Toasts nur, wenn er neu gesetzt wird, und gibt sie ihm beim Aufklappen
+  // (Maus darüber) fest vor. Die Karte wächst aber, sobald der Kontext geladen ist – mit der alten Höhe
+  // rutscht sie unter der Maus weg, der Stapel klappt zu, die Karte rutscht zurück: Flackern.
+  // Deshalb bei Größenänderungen den Toast mit gleicher ID neu setzen, damit sonner neu misst.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    let last = -1;
+    const ro = new ResizeObserver(() => {
+      const h = el.offsetHeight;
+      if (last >= 0 && h !== last && toast.getToasts().some((t) => t.id === toastId)) {
+        toast.custom((id) => <CallContextCard callKey={callKey} toastId={id} />, { id: toastId });
+      }
+      last = h;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [callKey, toastId, shown]);
+
   if (!call) return null;
   const who = call.name ?? call.number ?? 'Unbekannt';
   const answered = call.state === 'answered';
@@ -89,7 +111,7 @@ export function CallContextCard({ callKey, toastId }: { callKey: string; toastId
   const close = () => toast.dismiss(toastId);
 
   return (
-    <div className="w-[356px] max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-3 text-fg shadow-pop">
+    <div ref={ref} className="w-[356px] max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-3 text-fg shadow-pop">
       <div className="flex items-start gap-2.5">
         <span className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-full', answered ? 'bg-success/15 text-success' : 'bg-primary-soft text-primary')}>
           {answered ? <Phone className="h-4 w-4" /> : <PhoneIncoming className="h-4 w-4 animate-pulse" />}

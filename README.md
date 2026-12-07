@@ -314,6 +314,16 @@ oder per Mehrfachauswahl → „Mit KI einordnen“.
   Automatisch verknüpft wird per E-Mail nur, wenn die Adresse des Tellr-Kontos von der Administration stammt (nicht
   selbst gewählt) und der Anbieter sie nicht als unbestätigt meldet; per SSO neu angelegte Konten gelten nur mit
   `email_verified = true` als bestätigt.
+  **Authentik:** Die mitgelieferte Zuordnung für den Scope `email` („authentik default OAuth Mapping: OpenID 'email'“)
+  meldet jede Adresse als `email_verified = false`. Bestehende Tellr-Konten – auch der Administrator aus der
+  Ersteinrichtung – werden dann nicht verknüpft; die Anmeldung endet mit `?sso_error=failed`, im Log steht „Der Anbieter
+  meldet die E-Mail-Adresse als nicht bestätigt – automatische Verknüpfung abgelehnt“. Abhilfe: unter *Customization →
+  Property Mappings* eine eigene Scope-Zuordnung mit Scope-Name `email` und dem Ausdruck
+  `return {"email": request.user.email, "email_verified": True}` anlegen und im Provider (*Advanced protocol
+  settings → Scopes*) statt der Standard-Zuordnung auswählen. Nur sinnvoll, wenn Benutzer ihre Adresse in Authentik
+  nicht selbst ändern können – sonst wäre „bestätigt“ falsch und eine Kontoübernahme über eine fremde Adresse möglich.
+  Beim Verknüpfen setzt Tellr ein Zufallspasswort und beendet alle Sitzungen; ein Super-Admin kann sich unter
+  *Admin → Benutzer → Passwort setzen* danach wieder ein eigenes Passwort als Notzugang vergeben.
   **Nach dem Update prüfen:** Ältere Konten, deren Adresse der Benutzer selbst gewählt hat, erkennt Tellr nur aus dem
   Audit-Log (Registrierung, Gast-Beitritt, Adressänderung im Profil – Aufbewahrung 365 Tage). Länger zurückliegende
   Fälle sind nicht markiert und würden bei einer SSO-Anmeldung mit derselben Adresse verknüpft. Deshalb unter

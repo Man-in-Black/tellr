@@ -35,6 +35,8 @@ import { cn } from '@/lib/utils';
 import { Avatar, Button, Card, EmptyState, IconButton, Input, PageHeader, Select, Skeleton, Tabs } from '@/components/ui';
 import { openCompose } from '@/features/mail/compose-api';
 import { callViaThreeCx, tk, useActiveCalls, useCallLog, useColleagues, useThreeCxContacts, useThreeCxMe } from './api';
+import { ActiveCallContext } from './CallContextCard';
+import { clearMissedCalls, useMissedCalls } from './status';
 
 type Tab = 'log' | 'contacts' | 'colleagues';
 
@@ -115,6 +117,14 @@ function PhoneGate({ children }: { children: (extension: string) => ReactNode })
   return <>{children(me.extension)}</>;
 }
 
+/** „Telefon“ ist offen → Zähler verpasster Anrufe am Symbol zurücksetzen (auch bei neuen, solange offen) */
+function useSeenMissedCalls() {
+  const n = useMissedCalls();
+  useEffect(() => {
+    if (n) clearMissedCalls();
+  }, [n]);
+}
+
 /** Anruf starten und das laufende Gespräch bzw. die Anrufliste gleich auffrischen */
 function usePlaceCall() {
   const qc = useQueryClient();
@@ -127,6 +137,7 @@ function usePlaceCall() {
 }
 
 function PhoneCompact() {
+  useSeenMissedCalls();
   const call = usePlaceCall();
   const [tab, setTab] = useState<'log' | 'colleagues'>('log');
   const [input, setInput] = useState('');
@@ -179,6 +190,7 @@ function useUrlState() {
 }
 
 function PhoneView({ extension }: { extension: string }) {
+  useSeenMissedCalls();
   const { tab, q, number, set } = useUrlState();
   const call = usePlaceCall();
   const [input, setInput] = useState(q);
@@ -346,20 +358,24 @@ function ActiveCallCard() {
     <Card bodyClassName="p-4" className="border-success/40 bg-success/5">
       <ul className="space-y-3">
         {data.map((c) => (
-          <li key={c.participantId} className="flex items-center gap-3">
-            <span className="flex h-9 w-9 shrink-0 animate-pulse items-center justify-center rounded-full bg-success/15 text-success">
-              <PhoneCall className="h-4 w-4" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-sm font-medium">{c.name || c.number || 'Unbekannt'}</div>
-              <div className="truncate text-xs text-muted">
-                {c.name && c.number ? `${c.number} · ` : ''}
-                {CALL_STATUS[c.status] ?? c.status}
+          <li key={c.participantId}>
+            <div className="flex items-center gap-3">
+              <span className="flex h-9 w-9 shrink-0 animate-pulse items-center justify-center rounded-full bg-success/15 text-success">
+                <PhoneCall className="h-4 w-4" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-medium">{c.name || c.number || 'Unbekannt'}</div>
+                <div className="truncate text-xs text-muted">
+                  {c.name && c.number ? `${c.number} · ` : ''}
+                  {CALL_STATUS[c.status] ?? c.status}
+                </div>
               </div>
+              <Button size="sm" variant="danger" icon={<PhoneOff className="h-3.5 w-3.5" />} loading={drop.isPending && drop.variables === c.participantId} onClick={() => drop.mutate(c.participantId)}>
+                Auflegen
+              </Button>
             </div>
-            <Button size="sm" variant="danger" icon={<PhoneOff className="h-3.5 w-3.5" />} loading={drop.isPending && drop.variables === c.participantId} onClick={() => drop.mutate(c.participantId)}>
-              Auflegen
-            </Button>
+            {/* Kontext (letzte Mail, Termin, Vorgänge) und Zeit buchen – wie auf der Anruf-Karte */}
+            {/^connected$/i.test(c.status) && <ActiveCallContext participantId={c.participantId} number={c.number} name={c.name} />}
           </li>
         ))}
       </ul>

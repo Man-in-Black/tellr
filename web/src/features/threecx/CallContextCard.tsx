@@ -1,13 +1,18 @@
 /**
- * Anruf-Popup mit Kontext: bei eingehenden Anrufen kompakt die letzte Mail, der nächste Termin und offene
+ * Anruf-Karte mit Kontext: bei eingehenden Anrufen kompakt die letzte Mail, der nächste Termin und offene
  * Vorgänge (z. B. Tickets) der anrufenden Person – über den Kontakt-Zeitstrahl – sowie „Zeit für das
  * Gespräch buchen“ (startet einen Timer der Zeiterfassung). Nach dem Auflegen fragt der CallService,
  * ob der Timer gestoppt werden soll.
+ *
+ * Die Karte ist kein Hinweis (Toast), sondern ein eigenes schwebendes Fenster: Es bleibt offen, solange das
+ * Gespräch läuft, lässt sich verschieben (Position wird gemerkt) und schließen. Im Bereich „Telefon“
+ * zeigt das laufende Gespräch denselben Kontext.
  */
-import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
-import { ChevronDown, Clock, History, Phone, PhoneIncoming, X } from 'lucide-react';
+import { ChevronDown, Clock, GripHorizontal, History, PanelTopOpen, Phone, PhoneIncoming, X } from 'lucide-react';
 import type { ThreeCxIncomingCall, TimelineItem, TtStartInput } from '@tellr/shared';
 import { Button, Dropdown, Spinner, type MenuItem } from '@/components/ui';
 import { useFeature } from '@/lib/queries';
@@ -19,15 +24,30 @@ import { useEntryActions, useMasterData, useRecent } from '@/features/timetrack/
 /* ───────────── Zustand der Anrufe (Folgemeldungen aktualisieren die offene Karte) ───────────── */
 
 const calls = new Map<string, ThreeCxIncomingCall>();
+/** Zeitpunkt der Annahme je Anruf (für die Gesprächsdauer auf der Karte) */
+const answeredAt = new Map<string, number>();
 /** Aus dem Popup gestartete Timer je Anruf */
 const timers = new Map<string, { entryId: string; label: string }>();
+/** Gerade als schwebende Karte gezeigte Anrufe (Reihenfolge = Anzeige) */
+let openCards: string[] = [];
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
+const subscribe = (l: () => void) => {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+};
 
 export function setCallState(c: ThreeCxIncomingCall) {
   calls.set(c.key, c);
+  if (c.state === 'answered' && !answeredAt.has(c.key)) answeredAt.set(c.key, Date.now());
   // Nicht unbegrenzt wachsen lassen
-  if (calls.size > 50) calls.delete(calls.keys().next().value!);
+  if (calls.size > 50) {
+    const old = calls.keys().next().value!;
+    calls.delete(old);
+    answeredAt.delete(old);
+  }
   emit();
 }
 
@@ -39,23 +59,178 @@ export function takeCallTimer(key: string) {
   return t;
 }
 
+/** Selbst geschlossene Karten – gehen bei der nächsten Meldung desselben Anrufs nicht wieder auf */
+const closed = new Set<string>();
+
+export const getCallState = (key: string) => calls.get(key)?.state;
+
+/** Karte zeigen (nicht, wenn man sie für diesen Anruf selbst geschlossen hat) */
+export function showCallCard(key: string, reopen = false) {
+  if (reopen) closed.delete(key);
+  if (closed.has(key) || openCards.includes(key)) return;
+  openCards = [...openCards, key];
+  emit();
+}
+
+/** Karte ausblenden (z. B. klingelt zu lange) – bei der Annahme geht sie wieder auf */
+export function hideCallCard(key: string) {
+  if (!openCards.includes(key)) return;
+  openCards = openCards.filter((k) => k !== key);
+  emit();
+}
+
+/** Anruf vorbei: Karte weg, „selbst geschlossen“ vergessen */
+export function forgetCallCard(key: string) {
+  closed.delete(key);
+  hideCallCard(key);
+}
+
+function closeCallCard(key: string) {
+  closed.add(key);
+  hideCallCard(key);
+}
+
+const RING_STALE_MS = 2 * 60_000;
+
+/** Laufender bzw. klingelnder gemeldeter Anruf (der neueste) – für die Markierung am Telefon-Symbol */
+export function useLiveCall() {
+  return useSyncExternalStore(subscribe, () => {
+    let hit: ThreeCxIncomingCall | undefined;
+    for (const c of calls.values()) {
+      // Klingeln ohne Folgemeldung (z. B. Verbindung kurz weg) nicht ewig anzeigen
+      if (c.state === 'answered' || (c.state === 'ringing' && Date.now() - Date.parse(c.at) < RING_STALE_MS)) hit = c;
+    }
+    return hit;
+  });
+}
+
+export const callAnsweredAt = (key: string) => answeredAt.get(key);
+
 function useCall(key: string) {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => calls.get(key),
-  );
+  return useSyncExternalStore(subscribe, () => calls.get(key));
 }
 
 function useCallTimer(key: string) {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => timers.get(key),
+  return useSyncExternalStore(subscribe, () => timers.get(key));
+}
+
+const useOpenCards = () => useSyncExternalStore(subscribe, () => openCards);
+
+const digits = (s: string | null | undefined) => (s ?? '').replace(/\D/g, '');
+
+/** Gemeldeter Anruf zu einer Gegenstelle (letzte acht Ziffern), der noch nicht vorbei ist */
+function findCall(number: string | null) {
+  const d = digits(number).slice(-8);
+  if (!d) return undefined;
+  let hit: ThreeCxIncomingCall | undefined;
+  for (const c of calls.values()) if ((c.state === 'ringing' || c.state === 'answered') && digits(c.number).slice(-8) === d) hit = c;
+  return hit;
+}
+
+/* ───────────── Schwebendes Fenster (verschiebbar, Position wird gemerkt) ───────────── */
+
+/** Abstand zum rechten/oberen Fensterrand in px */
+type Pos = { right: number; top: number };
+const POS_KEY = 'tellr.threecx.cardPos';
+const DEFAULT_POS: Pos = { right: 16, top: 64 };
+const EDGE = 8;
+const NO_DRAG = 'button, a, input, select, textarea, [role="menu"], [role="menuitem"]';
+
+function loadPos(): Pos {
+  try {
+    const v = JSON.parse(localStorage.getItem(POS_KEY) ?? 'null') as Partial<Pos> | null;
+    if (v && typeof v.right === 'number' && typeof v.top === 'number') return { right: v.right, top: v.top };
+  } catch {
+    /* ungültig oder nicht verfügbar */
+  }
+  return DEFAULT_POS;
+}
+
+function savePos(pos: Pos) {
+  try {
+    localStorage.setItem(POS_KEY, JSON.stringify(pos));
+  } catch {
+    /* egal */
+  }
+}
+
+/** Fenster sichtbar halten: links/rechts ganz, oben mindestens der Kopf (die Karte wächst nach unten) */
+function clampPos(pos: Pos, width: number): Pos {
+  const clamp = (v: number, max: number) => Math.round(Math.min(Math.max(v, EDGE), Math.max(EDGE, max)));
+  return { right: clamp(pos.right, window.innerWidth - width - EDGE), top: clamp(pos.top, window.innerHeight - 80) };
+}
+
+/** Alle offenen Anruf-Karten als ein verschiebbarer Stapel (vom CallService eingebunden) */
+export function CallWindows() {
+  const keys = useOpenCards();
+  const [pos, setPos] = useState(loadPos);
+
+  // Browserfenster verkleinert → Karte im sichtbaren Bereich halten
+  useEffect(() => {
+    const fit = () => setPos((p) => clampPos(p, Math.min(356, window.innerWidth - 32)));
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, []);
+
+  if (!keys.length) return null;
+
+  // Ziehen erst ab ein paar Pixeln (sonst bleibt es ein Klick); Knöpfe und Links ziehen nicht
+  const startDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || (e.target as HTMLElement).closest(NO_DRAG)) return;
+    const win = e.currentTarget;
+    const rect = win.getBoundingClientRect();
+    const start = { x: e.clientX, y: e.clientY, right: window.innerWidth - rect.right, top: rect.top };
+    let next: Pos = { right: start.right, top: start.top };
+    let moved = false;
+    const move = (ev: PointerEvent) => {
+      const dx = ev.clientX - start.x;
+      const dy = ev.clientY - start.y;
+      if (!moved) {
+        if (Math.hypot(dx, dy) < 5) return;
+        moved = true;
+        document.body.style.userSelect = 'none';
+        win.style.cursor = 'grabbing';
+      }
+      next = clampPos({ right: start.right - dx, top: start.top + dy }, rect.width);
+      win.style.right = `${next.right}px`;
+      win.style.top = `${next.top}px`;
+    };
+    const end = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      if (!moved) return;
+      document.body.style.userSelect = '';
+      win.style.cursor = '';
+      // Den Klick nach dem Loslassen schlucken (z. B. auf eine Kontextzeile)
+      const swallow = (ev: MouseEvent) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+      };
+      window.addEventListener('click', swallow, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
+      setPos(next);
+      savePos(next);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  };
+
+  return createPortal(
+    <div
+      className="fixed z-[65] flex w-[356px] max-w-[calc(100vw-2rem)] touch-none flex-col gap-2"
+      style={{ right: pos.right, top: pos.top }}
+      onPointerDown={startDrag}
+      role="region"
+      aria-label="Anrufe"
+    >
+      {keys.map((k) => (
+        <CallContextCard key={k} callKey={k} />
+      ))}
+    </div>,
+    document.body,
   );
 }
 
@@ -77,50 +252,52 @@ const sameCompany = (a: string | null | undefined, b: string | null | undefined)
   return x.length >= 3 && y.length >= 3 && (x === y || ` ${x} `.includes(` ${y} `) || ` ${y} `.includes(` ${x} `));
 };
 
-export function CallContextCard({ callKey, toastId }: { callKey: string; toastId: string | number }) {
+/** Gesprächsdauer seit der Annahme, sekündlich */
+export function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  const s = Math.max(0, Math.floor((now - since) / 1000));
+  const m = Math.floor(s / 60);
+  const text = m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : `${m}:${String(s % 60).padStart(2, '0')}`;
+  return <span className="tabular-nums">{text}</span>;
+}
+
+export function CallContextCard({ callKey }: { callKey: string }) {
   const call = useCall(callKey);
   const navigate = useNavigate();
   const timeline = useFeature('timeline');
-  const ref = useRef<HTMLDivElement>(null);
-  const shown = !!call;
-
-  // sonner misst die Höhe eines Toasts nur, wenn er neu gesetzt wird, und gibt sie ihm beim Aufklappen
-  // (Maus darüber) fest vor. Die Karte wächst aber, sobald der Kontext geladen ist – mit der alten Höhe
-  // rutscht sie unter der Maus weg, der Stapel klappt zu, die Karte rutscht zurück: Flackern.
-  // Deshalb bei Größenänderungen den Toast mit gleicher ID neu setzen, damit sonner neu misst.
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    let last = -1;
-    const ro = new ResizeObserver(() => {
-      const h = el.offsetHeight;
-      if (last >= 0 && h !== last && toast.getToasts().some((t) => t.id === toastId)) {
-        toast.custom((id) => <CallContextCard callKey={callKey} toastId={id} />, { id: toastId });
-      }
-      last = h;
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [callKey, toastId, shown]);
 
   if (!call) return null;
   const who = call.name ?? call.number ?? 'Unbekannt';
   const answered = call.state === 'answered';
+  const since = answeredAt.get(call.key);
   const details = [call.name ? call.number : null, call.company, call.internal ? 'intern' : null, call.via ? `über ${call.via}` : null].filter(Boolean).join(' · ');
   const withContext = timeline && !call.internal && !!call.number;
-  const close = () => toast.dismiss(toastId);
+  const close = () => closeCallCard(callKey);
 
   return (
-    <div ref={ref} className="w-[356px] max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-surface p-3 text-fg shadow-pop">
+    <div className="animate-scale-in cursor-grab rounded-xl border border-border bg-surface p-3 text-fg shadow-pop">
       <div className="flex items-start gap-2.5">
         <span className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-full', answered ? 'bg-success/15 text-success' : 'bg-primary-soft text-primary')}>
           {answered ? <Phone className="h-4 w-4" /> : <PhoneIncoming className="h-4 w-4 animate-pulse" />}
         </span>
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-semibold">{answered ? `Im Gespräch mit ${who}` : `${who} ruft an`}</div>
-          <div className="truncate text-xs text-muted">{details || 'Eingehender Anruf'}</div>
+          <div className="truncate text-xs text-muted">
+            {answered && since !== undefined && (
+              <>
+                <Elapsed since={since} />
+                {details ? ' · ' : ''}
+              </>
+            )}
+            {details || (answered ? '' : 'Eingehender Anruf')}
+          </div>
         </div>
-        <button type="button" onClick={close} aria-label="Schließen" className="rounded-md p-1 text-muted hover:bg-hover hover:text-fg">
+        <GripHorizontal className="mt-1 h-3.5 w-3.5 shrink-0 text-muted/60" aria-hidden />
+        <button type="button" onClick={close} aria-label="Schließen" title="Schließen (im Bereich „Telefon“ wieder öffnen)" className="rounded-md p-1 text-muted hover:bg-hover hover:text-fg">
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
@@ -145,6 +322,52 @@ export function CallContextCard({ callKey, toastId }: { callKey: string; toastId
         >
           Telefon
         </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Kontext zu einem laufenden Gespräch im Bereich „Telefon“ (auch bei ausgehenden Anrufen): letzte Mail,
+ * nächster Termin, offene Vorgänge, „Zeit buchen“, Verlauf – und die schwebende Karte wieder öffnen.
+ */
+export function ActiveCallContext({ participantId, number, name }: { participantId: number; number: string | null; name: string | null }) {
+  const timeline = useFeature('timeline');
+  const timetrack = useFeature('timetrack');
+  const known = useSyncExternalStore(subscribe, () => findCall(number));
+  const cardOpen = useSyncExternalStore(subscribe, () => (known ? openCards.includes(known.key) : false));
+  // Ausgehend oder nicht gemeldet: Anruf aus den Angaben der Anlage zusammensetzen
+  const call = useMemo<ThreeCxIncomingCall>(
+    () =>
+      known ?? {
+        key: `active-${participantId}`,
+        state: 'answered',
+        number,
+        name,
+        company: null,
+        internal: digits(number).length > 0 && digits(number).length <= 5,
+        via: null,
+        at: new Date().toISOString(),
+      },
+    [known, participantId, number, name],
+  );
+  const withContext = timeline && !call.internal && !!call.number;
+  if (!withContext && !timetrack) return null;
+  return (
+    <div className="mt-2">
+      {withContext && <CallContext call={call} />}
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        <TimerButton call={call} />
+        {withContext && canOpenTimeline() && (
+          <Button size="sm" variant="ghost" icon={<History className="h-3.5 w-3.5" />} onClick={() => openTimeline({ phones: [call.number!], name: call.name, company: call.company })}>
+            Verlauf
+          </Button>
+        )}
+        {known && !cardOpen && (
+          <Button size="sm" variant="ghost" icon={<PanelTopOpen className="h-3.5 w-3.5" />} onClick={() => showCallCard(known.key, true)}>
+            Als Fenster
+          </Button>
+        )}
       </div>
     </div>
   );

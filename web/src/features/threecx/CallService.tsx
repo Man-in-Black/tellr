@@ -4,7 +4,8 @@
  * „Zurückrufen“ über Click-to-Call. Ob überhaupt gemeldet wird, entscheidet der Server
  * (Einstellungen → Telefonie).
  * Mit Kontakt-Zeitstrahl bzw. Zeiterfassung wird der eingehende Anruf als Karte mit Kontext (letzte Mail,
- * nächster Termin, offene Vorgänge) und „Zeit buchen“ gezeigt; sie bleibt während des Gesprächs offen.
+ * nächster Termin, offene Vorgänge) und „Zeit buchen“ gezeigt – als eigenes, verschiebbares Fenster, das
+ * während des Gesprächs offen bleibt (CallWindows).
  */
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
@@ -16,7 +17,8 @@ import { playBeep, pushActiveHere, showSystemNotification } from '@/features/not
 import { bumpUnseen, registerUnseenCategory } from '@/features/notifications/unseen';
 import { useEntryActions } from '@/features/timetrack/api';
 import { callViaThreeCx, tk } from './api';
-import { CallContextCard, setCallState, takeCallTimer } from './CallContextCard';
+import { CallWindows, forgetCallCard, getCallState, hideCallCard, setCallState, showCallCard, takeCallTimer } from './CallContextCard';
+import { bumpMissedCalls } from './status';
 
 registerUnseenCategory({ id: 'calls', label: 'Verpasste Anrufe (3CX)', feature: 'threecx', order: 25 });
 
@@ -40,8 +42,8 @@ function startRinging(key: string) {
   ringing.set(key, t);
 }
 
-/** Anrufe, die gerade als Karte mit Kontext angezeigt werden */
-const cards = new Set<string>();
+/** Klingelnde Karte nach so langer Zeit ohne Annahme ausblenden */
+const RING_CARD_MS = 45_000;
 
 function who(c: ThreeCxIncomingCall): string {
   return c.name ?? c.number ?? 'Unbekannt';
@@ -70,17 +72,18 @@ export function CallService() {
     // Laufende Gespräche und Anrufliste im Bereich „Telefon“ auffrischen
     void qc.invalidateQueries({ queryKey: tk.active });
 
-    if (c.state === 'answered' && rich && cards.has(c.key)) {
-      // Karte bleibt während des Gesprächs offen (Kontext, Timer)
+    if (c.state === 'answered' && rich) {
+      // Karte bleibt während des Gesprächs offen (Kontext, Timer) – auch wenn sie beim Klingeln schon
+      // abgelaufen war; nur eine selbst geschlossene Karte bleibt zu
       stopRinging(c.key);
-      toast.custom((id) => <CallContextCard callKey={c.key} toastId={id} />, { id: toastId, duration: Infinity, onDismiss: () => cards.delete(c.key) });
+      showCallCard(c.key);
       return;
     }
 
     if (c.state === 'answered' || c.state === 'ended') {
       stopRinging(c.key);
       toast.dismiss(toastId);
-      cards.delete(c.key);
+      forgetCallCard(c.key);
       if (c.state === 'ended') {
         void qc.invalidateQueries({ queryKey: ['threecx', 'log'] });
         // Aus dem Popup gestarteten Timer nach dem Auflegen anbieten zu stoppen
@@ -102,7 +105,8 @@ export function CallService() {
       stopRinging(c.key);
       void qc.invalidateQueries({ queryKey: ['threecx', 'log'] });
       bumpUnseen('calls');
-      cards.delete(c.key);
+      bumpMissedCalls();
+      forgetCallCard(c.key);
     }
     const title = missed ? `Verpasster Anruf von ${who(c)}` : `📞 ${who(c)} ruft an`;
     const body = details(c) || (missed ? 'Zum Zurückrufen öffnen' : 'Eingehender Anruf');
@@ -120,8 +124,11 @@ export function CallService() {
 
     const callBack = c.number ? () => void callViaThreeCx(c.number!) : null;
     if (!missed && rich) {
-      cards.add(c.key);
-      toast.custom((id) => <CallContextCard callKey={c.key} toastId={id} />, { id: toastId, duration: 45_000, onDismiss: () => cards.delete(c.key) });
+      showCallCard(c.key);
+      window.setTimeout(() => {
+        // Klingelt nach 45 s immer noch (oder keine Folgemeldung) → Karte ausblenden, nicht „schließen“
+        if (getCallState(c.key) === 'ringing') hideCallCard(c.key);
+      }, RING_CARD_MS);
     } else {
       toast(title, {
         id: toastId,
@@ -134,5 +141,5 @@ export function CallService() {
     else if (missed && settings.notifications.sound) playBeep();
   });
 
-  return null;
+  return <CallWindows />;
 }

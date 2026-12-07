@@ -10,6 +10,7 @@ import type { WebModule } from '@/modules/types';
 import { Skeleton } from '@/components/ui';
 import { CallService } from './CallService';
 import { phonebookSearch } from './search';
+import { PhoneNavStatus, PhonePanelStatus, useMissedCalls } from './status';
 import { can } from '@/lib/permissions';
 
 const SettingsLazy = lazy(() => import('./ThreeCxSettings').then((m) => ({ default: m.ThreeCxSettingsSection })));
@@ -58,7 +59,8 @@ export const phoneModule: WebModule = {
   id: 'phone',
   search: [phonebookSearch],
   feature: 'threecx',
-  nav: [{ path: 'phone', label: 'Telefon', icon: Phone, order: 32 }],
+  // Badge = verpasste Anrufe seit dem letzten Blick, Punkt = laufender bzw. klingelnder Anruf
+  nav: [{ path: 'phone', label: 'Telefon', icon: Phone, order: 32, useBadge: useMissedCalls, Status: PhoneNavStatus }],
   routes: [{ path: 'phone/*', element: <PhoneRoute /> }],
   sidePanels: [
     {
@@ -68,6 +70,8 @@ export const phoneModule: WebModule = {
       order: 50,
       component: PhonePanel,
       keywords: 'telefon anrufen 3cx wählen anrufliste kollegen',
+      useBadge: useMissedCalls,
+      Status: PhonePanelStatus,
     },
   ],
   // Eingehende und verpasste Anrufe melden

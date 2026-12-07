@@ -9,6 +9,11 @@
  * Ablauf je Teilnehmer (Gesprächsbein an meiner Nebenstelle):
  *  Ringing → „klingelt“ · Connected → „angenommen“ · verschwindet ohne Annahme → „verpasst“
  *  (über Warteschlange/Ringgruppe nur „vorbei“ – da kann eine Kollegin angenommen haben).
+ *
+ * Beim Annehmen (v. a. über Warteschlange/Ringgruppe) ersetzt die 3CX das klingelnde Bein teils durch
+ * ein neues: Das alte verschwindet, ein neues steht gleich auf „Connected“. Verschwundene Beine werden
+ * deshalb kurz zurückgehalten; taucht an derselben Nebenstelle ein Bein desselben Anrufs (gleiche CallId
+ * oder Gegenstelle) auf, übernimmt es die Meldung samt Schlüssel – die Anrufkarte bleibt offen.
  */
 import type { ThreeCxIncomingCall } from '@tellr/shared';
 import { within } from '../../core/contact-search.js';
@@ -33,6 +38,8 @@ const OUTGOING_GRACE_MS = 45_000;
 /** Höchstens so lange auf die Kontaktsuche warten, bevor gemeldet wird */
 const LOOKUP_WAIT_MS = 1_500;
 const WARM_EVERY_MS = 25 * 60_000;
+/** So lange auf ein Nachfolge-Bein warten, bevor „vorbei“/„verpasst“ gemeldet wird (länger als ein Abfragetakt) */
+const HANDOVER_MS = 4_000;
 
 interface Tracked {
   id: string;
@@ -47,10 +54,15 @@ interface Tracked {
   calls: Map<string, ThreeCxIncomingCall>;
   /** Rufnummer für die Kontaktsuche (nicht bei internen Anrufen) */
   lookupNumber: string | null;
+  /** CallId der 3CX (leer/0 = unbekannt) und Ziffern der Gegenstelle – zum Wiedererkennen nach einer Übergabe */
+  callId: string;
+  party: string;
 }
 
 const clean = (v: string | null | undefined) => (v ?? '').trim() || null;
 const digits = (v: string | null | undefined) => (v ?? '').replace(/\D/g, '');
+/** CallId als Text; 0 bzw. fehlend = unbekannt (manche Anlagen liefern 0 für alle Anrufe) */
+const idOf = (v: number | string | null | undefined) => (v === null || v === undefined || String(v) === '0' ? '' : String(v));
 
 export class CallMonitor {
   private ws: WebSocket | null = null;
@@ -64,6 +76,8 @@ export class CallMonitor {
   private debounce = new Map<string, NodeJS.Timeout>();
   private tracked = new Map<string, Tracked>();
   private outgoing = new Map<string, { until: number; dest: string }>();
+  /** Eben verschwundene, gemeldete Beine – warten kurz auf ein Nachfolge-Bein */
+  private vanished = new Map<string, { t: Tracked; timer: NodeJS.Timeout }>();
   private polling = false;
 
   constructor(private ctx: ModuleContext) {}
@@ -85,6 +99,8 @@ export class CallMonitor {
     this.reconnectTimer = this.renewTimer = this.pollTimer = this.warmTimer = null;
     for (const t of this.debounce.values()) clearTimeout(t);
     this.debounce.clear();
+    for (const v of this.vanished.values()) clearTimeout(v.timer);
+    this.vanished.clear();
     const ws = this.ws;
     this.ws = null;
     try {
@@ -246,40 +262,74 @@ export class CallMonitor {
 
   /** Nebenstelle gehört einem Benutzer mit Benachrichtigung – oder wird gerade verfolgt */
   private relevant(dn: string): boolean {
-    return [...this.tracked.values()].some((t) => t.dn === dn) || extensions.all().some((r) => r.extension === dn && r.notify_calls);
+    return [...this.tracked.values(), ...[...this.vanished.values()].map((v) => v.t)].some((t) => t.dn === dn) || extensions.all().some((r) => r.extension === dn && r.notify_calls);
   }
 
   private apply(dn: string, list: CcParticipant[]) {
-    const seen = new Set<string>();
+    const legId = (p: CcParticipant) => `${dn}|${p.callid ?? ''}|${p.id}`;
+    const ids = new Set(list.map(legId));
+    // Verschwundene zuerst: Ihr Nachfolge-Bein kann schon in dieser Liste stehen
+    for (const [id, t] of this.tracked) {
+      if (t.dn !== dn || ids.has(id)) continue;
+      this.tracked.delete(id);
+      if (t.notify) this.holdVanished(t);
+    }
     for (const p of list) {
-      const id = `${dn}|${p.callid ?? ''}|${p.id}`;
-      seen.add(id);
-      const t = this.tracked.get(id);
+      const id = legId(p);
       const status = String(p.status ?? '');
+      const ringing = /^ringing$/i.test(status);
+      let t = this.tracked.get(id);
       if (!t) {
-        const fresh = this.track(id, dn, p, /^ringing$/i.test(status));
-        this.tracked.set(id, fresh);
-        if (fresh.notify) void this.announce(fresh);
-        continue;
+        const prev = ringing ? null : this.takeVanished(dn, p);
+        if (prev) {
+          // Übergabe: gleiches Gespräch, neues Bein – Meldung (Schlüssel, Name …) weiterführen
+          prev.id = id;
+          t = prev;
+          this.tracked.set(id, t);
+        } else {
+          const fresh = this.track(id, dn, p, ringing);
+          this.tracked.set(id, fresh);
+          if (fresh.notify) void this.announce(fresh);
+          continue;
+        }
       }
       if (/^connected$/i.test(status) && !t.answered) {
         t.answered = true;
         if (t.notify) this.emit(t, 'answered');
       }
     }
-    for (const [id, t] of this.tracked) {
-      if (t.dn !== dn || seen.has(id)) continue;
-      this.tracked.delete(id);
-      if (t.notify) this.emit(t, t.answered || t.group ? 'ended' : 'missed');
+  }
+
+  /** Gemeldetes Bein ist weg – erst nach kurzer Wartezeit ohne Nachfolger als vorbei/verpasst melden */
+  private holdVanished(t: Tracked) {
+    const timer = setTimeout(() => {
+      this.vanished.delete(t.id);
+      this.emit(t, t.answered || t.group ? 'ended' : 'missed');
+    }, HANDOVER_MS);
+    timer.unref();
+    this.vanished.set(t.id, { t, timer });
+  }
+
+  /** Zurückgehaltenes Bein desselben Anrufs an dieser Nebenstelle (gleiche CallId, sonst gleiche Gegenstelle) */
+  private takeVanished(dn: string, p: CcParticipant): Tracked | null {
+    const callId = idOf(p.callid);
+    const party = digits(clean(p.party_caller_id) ?? clean(p.party_dn));
+    const same = (t: Tracked) => (callId && t.callId ? callId === t.callId : !!party && !!t.party && party.slice(-8) === t.party.slice(-8));
+    for (const [id, v] of this.vanished) {
+      if (v.t.dn !== dn || !same(v.t)) continue;
+      clearTimeout(v.timer);
+      this.vanished.delete(id);
+      return v.t;
     }
+    return null;
   }
 
   /** Neuen Teilnehmer aufnehmen; klingelt er bei mir, wird er gemeldet (notify) */
   private track(id: string, dn: string, p: CcParticipant, ringing: boolean): Tracked {
     const via = /queue|ring|hunt/i.test(p.originated_by_type ?? '') ? clean(p.originated_by_dn) : null;
-    const t: Tracked = { id, dn, notify: false, answered: !ringing, group: !!via, userIds: [], calls: new Map(), lookupNumber: null };
-    if (!ringing) return t;
     const number = clean(p.party_caller_id) ?? clean(p.party_dn);
+    const t: Tracked = { id, dn, notify: false, answered: !ringing, group: !!via, userIds: [], calls: new Map(), lookupNumber: null, callId: idOf(p.callid), party: digits(number) };
+    if (!ringing) return t;
     const out = this.outgoing.get(dn);
     if (out && out.until > Date.now()) {
       const d = digits(number);

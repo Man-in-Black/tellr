@@ -13,6 +13,7 @@ import { BottomDock } from './BottomDock';
 import { RightSidebar } from './RightSidebar';
 import { useNavItems, useShellActions, useUserMenuItems } from './shell-helpers';
 import { HOME_PATH, useStartPage } from '@/features/home/start-page';
+import { OnboardingReminder } from '@/features/onboarding/Reminder';
 
 const COLLAPSE_KEY = 'tellr.sidebar.collapsed';
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -213,6 +214,9 @@ function Sidebar({ main, system, collapsed, onToggle }: { main: NavItem[]; syste
           )}
         </button>
       </div>
+
+      {/* Offene Punkte der Einrichtung (nur solange etwas offen ist) */}
+      <OnboardingReminder variant={collapsed ? 'collapsed' : 'rail'} />
 
       <nav className={cn('flex flex-1 flex-col gap-0.5 overflow-y-auto py-2', collapsed ? 'px-2' : 'px-3')}>
         {main.map((n) => (
@@ -428,6 +432,7 @@ function MobileNav({ main, system }: { main: NavItem[]; system: NavItem[] }) {
                 <X className="h-5 w-5" />
               </button>
             </div>
+            <OnboardingReminder variant="mobile" onNavigate={() => setMore(false)} />
             <div className="grid grid-cols-4 gap-2">
               {rest.map((n) => (
                 <MoreNavLink key={n.path} item={n} className="flex flex-col items-center gap-1.5 rounded-xl p-3 text-xs text-fg hover:bg-hover">

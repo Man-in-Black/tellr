@@ -18,7 +18,7 @@ const mod: WebModule = {
   id: 'chat',
   search: [chatConversationSearch, chatMessageSearch],
   feature: 'chat',
-  nav: [{ path: 'chat', label: 'Chat', icon: MessagesSquare, order: 15, useBadge: useUnreadTotal, lastPath: lastChatView }],
+  nav: [{ path: 'chat', label: 'Chat', icon: MessagesSquare, order: 15, useBadge: useUnreadTotal, lastPath: lastChatView, description: 'Team-Chat mit Gruppen, Threads, Umfragen, Sprachnachrichten und Video-Anrufen.' }],
   routes: [
     {
       path: 'chat/*',
@@ -46,7 +46,27 @@ const mod: WebModule = {
       useBadge: useUnreadTotal,
     },
   ],
-  settings: [{ id: 'chat', label: 'Chat', icon: MessagesSquare, order: 27, component: ChatSettingsSection }],
+  settings: [
+    {
+      id: 'chat',
+      label: 'Chat',
+      icon: MessagesSquare,
+      order: 27,
+      component: ChatSettingsSection,
+      onboarding: {
+        group: 'together',
+        order: 1,
+        intro:
+          'Der Team-Chat für schnelle Absprachen – mit Gruppen, Threads, Umfragen, Sprachnachrichten und Video-Anrufen.',
+        points: [
+          'Festlegen, ob und mit welchem Ton du bei neuen Nachrichten benachrichtigt wirst.',
+          'Automatischer Status: Tellr zeigt anderen „Im Termin“ bzw. „Im Gespräch“, solange du beschäftigt bist.',
+          'Ob die Eingabetaste sendet oder eine neue Zeile beginnt.',
+          'Unter „Verbundene Dienste“ holst du Mattermost, Nextcloud Talk oder Microsoft Teams dazu (falls freigeschaltet).',
+        ],
+      },
+    },
+  ],
   services: [ChatService],
   homeWidgets: [{ id: 'chat', title: 'Chats', order: 40, component: ChatHomeWidget }],
 };

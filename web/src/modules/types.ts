@@ -38,6 +38,8 @@ export interface NavItem {
    * eingeklappten Leiste, 'icon' = Markierung am Symbol der mobilen Navigation
    */
   Status?: ComponentType<{ variant: 'rail' | 'dot' | 'icon' }>;
+  /** Ein Satz, was der Bereich ist – für den Rundgang im Einrichtungsassistenten */
+  description?: string;
 }
 
 /** Globale Aktion ohne eigene Seite (z. B. KI-Chat öffnen): Seitenleiste, Befehlspalette, mobil im „Mehr“-Menü */
@@ -172,6 +174,31 @@ export interface SettingsSection {
   icon?: LucideIcon;
   order: number;
   component: ComponentType;
+  /**
+   * Schritt im Einrichtungsassistenten (Einstellungen → Einrichtung): Der Assistent zeigt die Anleitung und darunter
+   * genau diesen Abschnitt zum Einstellen. Ohne Angabe taucht der Abschnitt im Assistenten nicht auf.
+   */
+  onboarding?: OnboardingGuide;
+}
+
+/** Gruppen im Einrichtungsassistenten (Reihenfolge siehe features/onboarding/steps) */
+export type OnboardingGroup = 'basics' | 'mail' | 'together' | 'connect' | 'ai' | 'more';
+
+export interface OnboardingGuide {
+  group: OnboardingGroup;
+  /** Reihenfolge im Assistenten (Standard: order des Abschnitts) */
+  order?: number;
+  /** Ein, zwei Sätze: was ist das, wofür braucht man es */
+  intro: string;
+  /** Kurze Anleitung bzw. was sich hier einstellen lässt */
+  points?: string[];
+  /** Nur ein Hinweis, kein Muss (z. B. API-Schlüssel) – wird als „optional“ gekennzeichnet */
+  optional?: boolean;
+  /**
+   * React-Hook: true, sobald der Abschnitt erkennbar eingerichtet ist (z. B. Konto vorhanden). Der Schritt gilt dann
+   * als erledigt, auch ohne Klick. Darf Abfragen auslösen, muss Fehler aber selbst als false werten.
+   */
+  useConfigured?: () => boolean;
 }
 
 /**

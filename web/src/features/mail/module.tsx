@@ -30,7 +30,7 @@ const fallback = (
 const mod: WebModule = {
   id: 'mail',
   search: [mailSearch],
-  nav: [{ path: 'mail', label: 'Mail', icon: Mail, order: 10, useBadge: useUnifiedUnread, lastPath: lastMailView, Status: MailNavStatus }],
+  nav: [{ path: 'mail', label: 'Mail', icon: Mail, order: 10, useBadge: useUnifiedUnread, lastPath: lastMailView, Status: MailNavStatus, description: 'Alle Postfächer in einer Ansicht – mit Wiedervorlage, Nachfassen, Regeln und Aufgaben aus Mails.' }],
   routes: [
     {
       path: 'mail/*',

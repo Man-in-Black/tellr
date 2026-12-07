@@ -277,6 +277,28 @@ const coreMigrations: { id: string; sql: string; run?: (d: DB) => void }[] = [
       CREATE INDEX audit_log_tenant ON audit_log(tenant_id, id);
     `,
   },
+  {
+    // Einrichtungsassistent: Bestandskonten haben Tellr schon eingerichtet – bei ihnen startet er nicht von selbst
+    // und zeigt keine Erinnerung (unter Einstellungen → Einrichtung lässt er sich jederzeit starten)
+    id: 'core-008-onboarding-existing',
+    sql: '',
+    run: (d) => {
+      const rows = d.prepare('SELECT id, settings_json FROM users').all() as { id: string; settings_json: string | null }[];
+      const upd = d.prepare('UPDATE users SET settings_json = ? WHERE id = ?');
+      for (const r of rows) {
+        let s: Record<string, unknown> = {};
+        try {
+          const parsed: unknown = JSON.parse(r.settings_json || '{}');
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) s = parsed as Record<string, unknown>;
+        } catch {
+          /* kaputtes JSON: wie leer behandeln */
+        }
+        const modules = s.modules && typeof s.modules === 'object' && !Array.isArray(s.modules) ? (s.modules as Record<string, unknown>) : {};
+        if (modules.onboarding) continue;
+        upd.run(JSON.stringify({ ...s, modules: { ...modules, onboarding: { status: 'legacy', steps: {} } } }), r.id);
+      }
+    },
+  },
 ];
 
 /** SHA-256 als Hex (Sitzungs-IDs in der Datenbank) */

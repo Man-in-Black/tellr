@@ -10,7 +10,7 @@ const ContactsPanel = lazy(() => import('./ContactsPanel'));
 const mod: WebModule = {
   id: 'contacts',
   search: [contactsSearch],
-  nav: [{ path: 'contacts', label: 'Kontakte', icon: Users, order: 30 }],
+  nav: [{ path: 'contacts', label: 'Kontakte', icon: Users, order: 30, description: 'Adressbücher aller Konten, mit dem Verlauf je Kontakt.' }],
   routes: [
     {
       path: 'contacts/*',

@@ -50,7 +50,26 @@ function ThreeCxAdmin() {
 const mod: WebModule = {
   id: 'threecx',
   isActive: ({ app }) => can(app.user, 'threecx.config', 'threecx.manage') || !!app.features.threecx,
-  settings: [{ id: 'telephony', label: 'Telefonie', icon: PhoneCall, order: 69, component: ThreeCxSettings }],
+  settings: [
+    {
+      id: 'telephony',
+      label: 'Telefonie',
+      icon: PhoneCall,
+      order: 69,
+      component: ThreeCxSettings,
+      onboarding: {
+        group: 'together',
+        order: 2,
+        intro:
+          'Mit der Telefonanlage (3CX) rufst du per Klick aus Mails, Kontakten und Tickets an und siehst bei eingehenden Anrufen sofort, wer anruft – samt Kundendaten.',
+        points: [
+          'Deine Nebenstelle ordnet die Administration zu; steht hier noch keine, sag dort Bescheid.',
+          'Das bevorzugte Gerät wählen, das beim Anrufen per Klick klingeln soll (Tischtelefon, App …).',
+          'Hinweise für eingehende und verpasste Anrufe einschalten und alles mit dem Probeanruf testen.',
+        ],
+      },
+    },
+  ],
   admin: [{ id: 'threecx', label: '3CX', icon: PhoneCall, order: 64, component: ThreeCxAdmin, permission: ['threecx.config', 'threecx.manage'] }],
 };
 
@@ -60,7 +79,7 @@ export const phoneModule: WebModule = {
   search: [phonebookSearch],
   feature: 'threecx',
   // Badge = verpasste Anrufe seit dem letzten Blick, Punkt = laufender bzw. klingelnder Anruf
-  nav: [{ path: 'phone', label: 'Telefon', icon: Phone, order: 32, useBadge: useMissedCalls, Status: PhoneNavStatus }],
+  nav: [{ path: 'phone', label: 'Telefon', icon: Phone, order: 32, useBadge: useMissedCalls, Status: PhoneNavStatus, description: 'Anrufliste, verpasste Anrufe und Telefonbuch der Telefonanlage.' }],
   routes: [{ path: 'phone/*', element: <PhoneRoute /> }],
   sidePanels: [
     {

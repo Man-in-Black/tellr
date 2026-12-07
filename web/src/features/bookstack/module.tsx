@@ -12,6 +12,7 @@ import { Skeleton } from '@/components/ui';
 import type { AttachSourceDialogProps } from '@/features/mail/extension-types';
 import { wikiSearch } from './search';
 import { can } from '@/lib/permissions';
+import { useBookStackConfig } from './api';
 
 const PageLazy = lazy(() => import('./BookStackPage').then((m) => ({ default: m.BookStackPage })));
 const SettingsLazy = lazy(() => import('./BookStackSettings').then((m) => ({ default: m.BookStackSettingsSection })));
@@ -64,9 +65,27 @@ const mod: WebModule = {
   id: 'bookstack',
   search: [wikiSearch],
   feature: 'bookstack',
-  nav: [{ path: 'wiki', label: 'Wiki', icon: BookOpen, order: 45.6 }],
+  nav: [{ path: 'wiki', label: 'Wiki', icon: BookOpen, order: 45.6, description: 'Bücher und Seiten aus BookStack lesen und durchsuchen.' }],
   routes: [{ path: 'wiki/*', element: <WikiRoute /> }],
-  settings: [{ id: 'bookstack', label: 'BookStack', icon: BookOpen, order: 67, component: BookStackSettings }],
+  settings: [
+    {
+      id: 'bookstack',
+      label: 'BookStack',
+      icon: BookOpen,
+      order: 67,
+      component: BookStackSettings,
+      onboarding: {
+        group: 'connect',
+        order: 4,
+        intro:
+          'BookStack ist das Wiki mit Anleitungen und Dokumentation. Verbunden liest und durchsuchst du es im Bereich „Wiki“, verlinkst Seiten in Chat und Mail, und der KI-Assistent kann darin nachschlagen.',
+        points: [
+          'In BookStack unter deinem Profil ein API-Token anlegen und Token-ID sowie Token-Secret hier eintragen.',
+        ],
+        useConfigured: () => !!useBookStackConfig().data?.configured,
+      },
+    },
+  ],
   composerAttachSources: [{ id: 'bookstack', label: 'Aus BookStack …', icon: <BookOpen />, dialog: BookStackPickerDialog }],
   chatLinkSources: [{ id: 'bookstack', label: 'Wiki-Seite verlinken …', icon: <BookOpen />, dialog: BookStackPickerDialog }],
 };

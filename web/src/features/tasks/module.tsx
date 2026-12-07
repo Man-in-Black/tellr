@@ -12,7 +12,7 @@ const TasksHomeWidget = lazy(() => import('./HomeWidget').then((m) => ({ default
 const mod: WebModule = {
   id: 'tasks',
   search: [tasksSearch],
-  nav: [{ path: 'tasks', label: 'Aufgaben', icon: CheckSquare, order: 40 }],
+  nav: [{ path: 'tasks', label: 'Aufgaben', icon: CheckSquare, order: 40, description: 'Aufgabenlisten deiner Konten und von Tellr – als Liste oder Board.' }],
   routes: [
     {
       path: 'tasks/*',

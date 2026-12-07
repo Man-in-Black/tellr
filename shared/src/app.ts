@@ -179,6 +179,24 @@ export interface UserSettings {
   modules?: Record<string, unknown>;
 }
 
+/**
+ * Fortschritt des Einrichtungsassistenten (liegt unter `UserSettings.modules.onboarding`).
+ * Fehlt der Eintrag, ist das Konto neu: Der Assistent öffnet sich nach der ersten Anmeldung von selbst.
+ */
+export interface OnboardingState {
+  /**
+   * active = begonnen bzw. pausiert, finished = „Einrichtung abschließen“ geklickt (Offenes bleibt als Erinnerung),
+   * legacy = Konto bestand schon vor dem Assistenten (kein automatischer Start, keine Erinnerung, bis man ihn startet)
+   */
+  status: 'active' | 'finished' | 'legacy';
+  /** Erledigte bzw. übersprungene Schritte (ID des Einstellungsabschnitts) – fehlt = offen */
+  steps: Record<string, 'done' | 'skipped'>;
+  /** Zuletzt geöffneter Schritt (zum Fortsetzen) */
+  current?: string | null;
+  /** Erinnerung links oben ausgeblendet */
+  hideReminder?: boolean;
+}
+
 export const DEFAULT_USER_SETTINGS: UserSettings = {
   theme: 'system',
   language: 'de',

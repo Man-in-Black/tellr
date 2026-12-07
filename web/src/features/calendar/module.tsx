@@ -14,7 +14,7 @@ const CalendarHomeWidget = lazy(() => import('./HomeWidget').then((m) => ({ defa
 const mod: WebModule = {
   id: 'calendar',
   search: [calendarSearch],
-  nav: [{ path: 'calendar', label: 'Kalender', icon: CalendarDays, order: 20 }],
+  nav: [{ path: 'calendar', label: 'Kalender', icon: CalendarDays, order: 20, description: 'Termine aller Konten, Kalender von Kollegen und gemeinsame Terminsuche.' }],
   routes: [
     {
       path: 'calendar/*',

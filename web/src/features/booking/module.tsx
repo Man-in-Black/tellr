@@ -9,6 +9,7 @@ import { CalendarCheck } from 'lucide-react';
 import type { WebModule } from '@/modules/types';
 import { Skeleton } from '@/components/ui';
 import { useServerEvent } from '@/lib/events';
+import { useBookingPages } from './api';
 
 const SettingsLazy = lazy(() => import('./BookingSettings'));
 
@@ -35,7 +36,28 @@ const mod: WebModule = {
   id: 'booking',
   feature: 'booking',
   isActive: ({ app }) => !!app.user && !app.user.isGuest,
-  settings: [{ id: 'booking', label: 'Terminbuchung', icon: CalendarCheck, order: 35, component: BookingSettingsSection }],
+  settings: [
+    {
+      id: 'booking',
+      label: 'Terminbuchung',
+      icon: CalendarCheck,
+      order: 35,
+      component: BookingSettingsSection,
+      onboarding: {
+        group: 'together',
+        order: 3,
+        optional: true,
+        intro:
+          'Buchungsseiten funktionieren wie Calendly: Du verschickst einen Link, andere wählen ohne Anmeldung einen freien Termin in deinem Kalender – kein Hin und Her per Mail mehr.',
+        points: [
+          '„Neue Buchungsseite“: Titel, Dauer, Ort und Verfügbarkeit festlegen (die Arbeitszeit aus dem Profil lässt sich übernehmen).',
+          'Puffer, Vorlauf und eine Höchstzahl pro Tag verhindern einen übervollen Kalender.',
+          'Link kopieren und z. B. in die Signatur setzen.',
+        ],
+        useConfigured: () => (useBookingPages().data?.pages.length ?? 0) > 0,
+      },
+    },
+  ],
   services: [BookingSync],
 };
 

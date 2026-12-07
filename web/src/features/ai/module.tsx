@@ -27,7 +27,26 @@ const mod: WebModule = {
       keywords: 'ki ai assistent fragen chat ollama llm',
     },
   ],
-  settings: [{ id: 'ai', label: 'KI-Assistent', icon: Sparkles, order: 70, component: AiSettings }],
+  settings: [
+    {
+      id: 'ai',
+      label: 'KI-Assistent',
+      icon: Sparkles,
+      order: 70,
+      component: AiSettings,
+      onboarding: {
+        group: 'ai',
+        order: 1,
+        intro:
+          'Der KI-Assistent fasst lange Mails und Verläufe zusammen, schlägt Antworten vor, formuliert Texte um und beantwortet Fragen im KI-Chat.',
+        points: [
+          'Die Standardsprache für Entwürfe und Zusammenfassungen wählen.',
+          'Antwortvorschläge: ob frühere eigene Antworten und Wissensquellen (z. B. das Wiki) einbezogen werden.',
+          'Wie lange KI-Chats aufbewahrt werden; das Modell lässt du am besten auf der Vorgabe.',
+        ],
+      },
+    },
+  ],
 };
 
 export default mod;

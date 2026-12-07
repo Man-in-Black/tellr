@@ -141,7 +141,7 @@ export default mod;
 | Punkt | Props | Beispiel |
 |-------|-------|----------|
 | `nav`, `routes` | – | eigene Bereiche; `nav[].useBadge` (React-Hook → Zahl) zeigt einen Zähler, z. B. ungelesene Chats; `nav[].Status` (Komponente, `variant` `rail`/`dot`/`icon`) zeigt einen Zustand unter dem Eintrag bzw. am Symbol, z. B. laufende Timer |
-| `settings` | – | Einstellungsseiten (jeder Benutzer) |
+| `settings` | – | Einstellungsseiten (jeder Benutzer); mit `onboarding` (`group`, `intro`, `points`, `optional`, `useConfigured`) zusätzlich ein Schritt im Einrichtungsassistenten (`features/onboarding`), `NavItem.description` erklärt den Bereich im Rundgang |
 | `admin` | – | Seiten im Admin-Bereich (nur Administratoren) |
 | `composerToolbar` | `ComposerExtensionProps` | KI-Assistent, Teams-Meeting |
 | `composerOptions` | `ComposerExtensionProps` | zusätzliche Versandoptionen |

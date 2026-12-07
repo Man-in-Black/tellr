@@ -83,7 +83,7 @@ function TimetrackSync() {
 const mod: WebModule = {
   id: 'timetrack',
   feature: 'timetrack',
-  nav: [{ path: 'time', label: 'Zeiterfassung', icon: Timer, order: 42, Status: TimerNavStatus }],
+  nav: [{ path: 'time', label: 'Zeiterfassung', icon: Timer, order: 42, Status: TimerNavStatus, description: 'Arbeitszeit per Timer oder nachträglich erfassen, mit Tagesabschluss.' }],
   routes: [{ path: 'time/*', element: <TimeRoute /> }],
   sidePanels: [
     {
@@ -97,7 +97,27 @@ const mod: WebModule = {
       keywords: 'zeiterfassung timer stoppuhr kimai stunden arbeitszeit projekt',
     },
   ],
-  settings: [{ id: 'timetrack', label: 'Zeiterfassung', icon: Timer, order: 70, component: TimetrackSettings }],
+  settings: [
+    {
+      id: 'timetrack',
+      label: 'Zeiterfassung',
+      icon: Timer,
+      order: 70,
+      component: TimetrackSettings,
+      onboarding: {
+        group: 'more',
+        order: 10,
+        intro:
+          'Die Zeiterfassung hält fest, woran du arbeitest – per Timer oder nachträglich, mit Kunde, Projekt und Tätigkeit. Termine und gesendete Mails bietet Tellr als Vorschläge an.',
+        points: [
+          'Rundung: auf wie viele Minuten Zeiten gerundet werden (kann zentral vorgegeben sein).',
+          'Tagesabschluss: deine Kernzeit und ob Tellr nach Terminen fragt „Zeit buchen?“.',
+          'Status-Schlagworte (z. B. „gebucht“) markieren erledigte Einträge.',
+          'Kommst du von Kimai, übernimmst du hier deine bisherigen Zeiten.',
+        ],
+      },
+    },
+  ],
   admin: [{ id: 'timetrack', label: 'Zeiterfassung', icon: Timer, order: 58, component: TimetrackAdmin, permission: 'timetrack.config' }],
   services: [TimetrackSync, EventEndService],
   homeWidgets: [{ id: 'timetrack', title: 'Zeiterfassung', order: 50, component: HomeWidgetLazy }],

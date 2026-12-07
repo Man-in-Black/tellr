@@ -9,6 +9,7 @@ import { Archive } from 'lucide-react';
 import type { WebModule } from '@/modules/types';
 import { Skeleton } from '@/components/ui';
 import { archiveSearch } from './search';
+import { useArchiverConfig } from './api';
 
 const ArchivePageLazy = lazy(() => import('./ArchivePage').then((m) => ({ default: m.ArchivePage })));
 const SettingsLazy = lazy(() => import('./ArchiveSettings').then((m) => ({ default: m.ArchiveSettingsSection })));
@@ -39,9 +40,28 @@ const mod: WebModule = {
   id: 'archive',
   search: [archiveSearch],
   feature: 'mailarchiver',
-  nav: [{ path: 'archive', label: 'Archiv', icon: Archive, order: 45 }],
+  nav: [{ path: 'archive', label: 'Archiv', icon: Archive, order: 45, description: 'Alle archivierten Mails durchsuchen – auch längst gelöschte.' }],
   routes: [{ path: 'archive/*', element: <ArchiveRoute /> }],
-  settings: [{ id: 'archive', label: 'Mail-Archiv', icon: Archive, order: 65, component: ArchiveSettings }],
+  settings: [
+    {
+      id: 'archive',
+      label: 'Mail-Archiv',
+      icon: Archive,
+      order: 65,
+      component: ArchiveSettings,
+      onboarding: {
+        group: 'connect',
+        order: 1,
+        intro:
+          'Das Mail-Archiv bewahrt alle Mails dauerhaft auf – auch solche, die im Postfach längst gelöscht sind. Mit deinem Zugang durchsuchst du es direkt in Tellr im Bereich „Archiv“.',
+        points: [
+          'Im Mail-Archiver deinen persönlichen API-Schlüssel kopieren und hier eintragen.',
+          'Die Adresse brauchst du nur, wenn die Administration keine vorgegeben hat.',
+        ],
+        useConfigured: () => !!useArchiverConfig().data?.configured,
+      },
+    },
+  ],
 };
 
 export default mod;

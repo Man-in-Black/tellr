@@ -52,7 +52,7 @@ function NotesSync() {
 const mod: WebModule = {
   id: 'notes',
   feature: 'notes',
-  nav: [{ path: 'notes', label: 'Notizen', icon: StickyNote, order: 41 }],
+  nav: [{ path: 'notes', label: 'Notizen', icon: StickyNote, order: 41, description: 'Eigene Notizen, schnell festgehalten und durchsuchbar.' }],
   routes: [{ path: 'notes/*', element: <NotesRoute /> }],
   sidePanels: [
     {

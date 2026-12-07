@@ -13,7 +13,7 @@ const mod: WebModule = {
   /** Nur anzeigen, wenn mindestens ein Konto Cloud-Speicher anbietet */
   isActive: ({ accounts }) => accounts.some((a) => a.enabled && a.capabilities.includes('storage')),
   /** Status: offene Office-Dokumente (Bearbeitung läuft im Hintergrund) */
-  nav: [{ path: 'files', label: 'Dateien', icon: Cloud, order: 50, Status: OfficeNavStatus }],
+  nav: [{ path: 'files', label: 'Dateien', icon: Cloud, order: 50, Status: OfficeNavStatus, description: 'Cloud-Speicher deiner Konten; Office-Dokumente direkt im Browser bearbeiten.' }],
   routes: [
     {
       path: 'files/*',

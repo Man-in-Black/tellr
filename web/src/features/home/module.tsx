@@ -13,7 +13,7 @@ const HomePage = lazy(() => import('./HomePage'));
 
 const mod: WebModule = {
   id: 'home',
-  nav: [{ path: HOME_PATH, label: 'Mein Tag', icon: Sun, order: 1 }],
+  nav: [{ path: HOME_PATH, label: 'Mein Tag', icon: Sun, order: 1, description: 'Dein Tag auf einen Blick: Termine, fällige Aufgaben, wichtige Mails, Chats und Zeiten.' }],
   routes: [
     {
       path: `${HOME_PATH}/*`,

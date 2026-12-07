@@ -55,7 +55,28 @@ const mod: WebModule = {
   isActive: ({ app, accounts }) =>
     adminSections.some((s) => canSeeAdminSection(app.user, s)) ||
     (!!app.features.mailcow && accounts.some((a) => a.type === 'mailcow' || a.type === 'imap')),
-  settings: [{ id: 'mailbox', label: 'Mein Postfach', icon: Inbox, order: 15, component: MyMailboxSection }],
+  settings: [
+    {
+      id: 'mailbox',
+      label: 'Mein Postfach',
+      icon: Inbox,
+      order: 15,
+      component: MyMailboxSection,
+      onboarding: {
+        group: 'mail',
+        order: 1,
+        optional: true,
+        intro:
+          'Dein mailcow-Postfach direkt aus Tellr verwalten – ohne die mailcow-Oberfläche.',
+        points: [
+          'Speicherplatz im Blick behalten und deine Aliasse ansehen.',
+          'Wegwerf-Adressen anlegen, z. B. für Anmeldungen in Webshops – sie laufen nach der gewählten Zeit ab.',
+          'App-Passwörter für Mailprogramme auf Handy oder PC erzeugen, statt dein Hauptpasswort zu verwenden.',
+          'Quarantäne prüfen: Hier landen verdächtige Mails, die der Spamfilter zurückgehalten hat.',
+        ],
+      },
+    },
+  ],
   admin: adminSections,
 };
 

@@ -3,6 +3,7 @@
  */
 import { useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
+import { Fragment, Slice } from '@tiptap/pm/model';
 import { toast } from 'sonner';
 import { errorMessage, uploadFile } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -120,6 +121,17 @@ export function RichEditor({
         event.preventDefault();
         void insertImagesRef.current(files);
         return true;
+      },
+      // Klartext (z. B. aus einem Textfeld kopiert): ProseMirror fasst mehrere Zeilenumbrüche zu
+      // einem Absatzwechsel zusammen, Leerzeilen gingen verloren. Hier wird jede Zeile ein Absatz und
+      // jede Leerzeile ein leerer Absatz – passt zu den abstandslosen Absätzen des Mail-Editors.
+      // Code-Blöcke behandelt ProseMirror vorher selbst.
+      clipboardTextParser(text, $context, _plain, view) {
+        const { schema } = view.state;
+        const marks = $context.marks();
+        const lines = text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n');
+        const paragraphs = lines.map((line) => schema.nodes.paragraph.create(null, line ? schema.text(line, marks) : null));
+        return new Slice(Fragment.from(paragraphs), 1, 1);
       },
       handleDrop(view, event) {
         const files = Array.from((event as DragEvent).dataTransfer?.files ?? []);

@@ -399,7 +399,7 @@ export class GraphMailProvider implements MailProvider {
   }
 
   /**
-   * Gleicht die Anhänge eines Entwurfs mit den gewünschten ab: Anhänge mit gleichem Namen und gleicher Content-ID
+   * Gleicht die Anhänge eines Entwurfs mit den gewünschten ab: Anhänge mit gleichem Namen und gleicher Inline-Art
    * bleiben stehen, der Rest wird gelöscht. Liefert die Indizes der gewünschten Anhänge, die schon am Entwurf
    * hängen (nicht erneut hochladen), und ob Exchange das Löschen verweigert hat.
    *
@@ -412,17 +412,18 @@ export class GraphMailProvider implements MailProvider {
     messageId: string,
     wanted: ResolvedOutgoingMessage['attachments'],
   ): Promise<{ present: Set<number>; undeletable: boolean }> {
-    const key = (name: string | null | undefined, inline: boolean | undefined, cid: string | null | undefined) =>
-      `${name ?? ''}\u0000${inline ? (cid ?? '').replace(/^<|>$/g, '').toLowerCase() : ''}`;
-    const wantedKeys = wanted.map((a) => key(a.filename, a.inline, a.contentId));
+    // Nur Basis-Eigenschaften von „attachment“: contentId gibt es erst am Untertyp fileAttachment, ein
+    // $select darauf lehnt Graph beim Auflisten ab („Could not find a property named 'contentId'“)
+    const key = (name: string | null | undefined, inline: boolean | undefined) => `${name ?? ''}\u0000${inline ? 1 : 0}`;
+    const wantedKeys = wanted.map((a) => key(a.filename, a.inline));
     for (let attempt = 0; ; attempt++) {
       const existing = await this.graph.all<GAttachment>(
-        `${mbPath(mb)}/messages/${enc(messageId)}/attachments?$select=id,name,isInline,contentId`,
+        `${mbPath(mb)}/messages/${enc(messageId)}/attachments?$select=id,name,isInline`,
       );
       const present = new Set<number>();
       const toDelete: GAttachment[] = [];
       for (const a of existing) {
-        const k = key(a.name, a.isInline, a.contentId);
+        const k = key(a.name, a.isInline);
         const i = wantedKeys.findIndex((w, j) => w === k && !present.has(j));
         if (i >= 0) present.add(i);
         else toDelete.push(a);
@@ -856,7 +857,7 @@ export class GraphMailProvider implements MailProvider {
         method: 'PATCH',
         body: this.buildMessage(msg, { attachments: false, from }),
       });
-      // Anhänge abgleichen (Name + Content-ID)
+      // Anhänge abgleichen (Name + Inline-Art)
       const { present, undeletable } = await this.pruneAttachments(mb, existing.messageId, msg.attachments);
       if (undeletable) {
         // Nur ein gespeicherter Entwurf – beim Senden entsteht ein neuer, dort greift der Rückfallweg in createDraft

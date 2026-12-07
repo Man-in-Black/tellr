@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDownUp, Bell, BellOff, CheckCheck, ChevronDown, Copy, Flag, ListPlus, ListTodo, Lock, LogOut, Mail, MailOpen, MessageSquare, MessageSquareText, X, MessageSquarePlus, MessagesSquare, Phone, Search, Star, Users, UserRound, Zap } from 'lucide-react';
+import { ArrowDownUp, Bell, BellOff, CheckCheck, ChevronDown, Copy, Flag, ListPlus, ListTodo, Lock, LogOut, Mail, MailOpen, MessageSquare, MessageSquareText, X, MessageSquarePlus, MessagesSquare, Phone, Search, SlidersHorizontal, Star, Users, UserRound, Zap } from 'lucide-react';
 import type { ChatCategory, ChatConversation, ChatConversationPrefs, ChatRevokedConversation, ChatUser, Task } from '@tellr/shared';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { Combobox, type ComboItem } from '@/components/ui/Combobox';
 import { Button, Dropdown, EmptyState, IconButton, Input, Spinner, copyText, useConfirm, useContextMenu, type MenuItem } from '@/components/ui';
 import { canCompose, openCompose } from '@/features/mail/compose-api';
 import { toast } from 'sonner';
@@ -36,6 +37,7 @@ import {
   useTyping,
   useUserMap,
   unreadOf,
+  type ChatSearchScope,
 } from './api';
 import { ChatTaskDialog, ChatTaskLine, chatTaskMenuItems, createChatTask, tasksOf, useChatTaskIndex, type ChatTaskPreset, type ChatTaskSource } from './chat-tasks';
 import { TaskHint } from '@/features/tasks/linked-tasks';
@@ -96,6 +98,8 @@ export default function ChatPage() {
         jumpSeq={jumpSeq}
         jumpThread={jumpThread}
         onJumpDone={() => setSearchParams({}, { replace: true })}
+        // Suche links auf diese Unterhaltung eingrenzen (mobil zurück zur Liste, dort sitzt die Suche)
+        onSearch={() => navigate(`${isMobile ? '/chat' : chatPath(conversation.id)}?in=${encodeURIComponent(conversation.id)}`)}
       />
     </ErrorBoundary>
   ) :id && (single.isLoading || isLoading) ? (
@@ -175,23 +179,38 @@ export function ConversationList({
     const t = setTimeout(() => setDebounced(q.trim()), 250);
     return () => clearTimeout(t);
   }, [q]);
-  // „Alle Chat-Treffer“ aus der zentralen Suche: /chat?q=… belegt die Suche vor (nur im Chat-Bereich, nicht im Seitenpanel)
+  /** Nachrichtensuche eingrenzen: in einer Unterhaltung und/oder mit einer Person */
+  const [scope, setScope] = useState<ChatSearchScope>({});
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const scoped = !!(scope.conversationId || scope.userId);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const searchWithin = (next: ChatSearchScope) => {
+    setScope(next);
+    setFiltersOpen(true);
+    requestAnimationFrame(() => searchInput.current?.focus());
+  };
+  // „Alle Chat-Treffer“ aus der zentralen Suche: /chat?q=… belegt die Suche vor, ?in=…/?with=… die Eingrenzung
+  // (nur im Chat-Bereich, nicht im Seitenpanel)
   const location = useLocation();
   const [urlParams, setUrlParams] = useSearchParams();
-  const urlQ = location.pathname.startsWith('/chat') ? urlParams.get('q') : null;
+  const onChat = location.pathname.startsWith('/chat');
+  const urlQ = onChat ? urlParams.get('q') : null;
+  const urlIn = onChat ? urlParams.get('in') : null;
+  const urlWith = onChat ? urlParams.get('with') : null;
   useEffect(() => {
-    if (urlQ === null) return;
-    setQ(urlQ);
+    if (urlQ === null && urlIn === null && urlWith === null) return;
+    if (urlQ !== null) setQ(urlQ);
+    if (urlIn !== null || urlWith !== null) searchWithin({ conversationId: urlIn || undefined, userId: urlWith || undefined });
     setUrlParams(
       (p) => {
         const next = new URLSearchParams(p);
-        next.delete('q');
+        for (const k of ['q', 'in', 'with']) next.delete(k);
         return next;
       },
       { replace: true },
     );
-  }, [urlQ, setUrlParams]);
-  const hits = useChatSearch(debounced);
+  }, [urlQ, urlIn, urlWith, setUrlParams]);
+  const hits = useChatSearch(debounced, scope);
 
   /* Rechtsklick auf eine Unterhaltung */
   const qc = useQueryClient();
@@ -250,6 +269,8 @@ export function ConversationList({
     const email = other?.email;
     return [
       { label: 'Öffnen', icon: <MessageSquare />, onClick: () => onOpen(c.id) },
+      { label: 'In dieser Unterhaltung suchen', icon: <Search />, onClick: () => searchWithin({ conversationId: c.id }) },
+      ...(other ? [{ label: `Alle Nachrichten mit ${other.name} suchen`, icon: <UserRound />, onClick: () => searchWithin({ userId: other.id }) }] : []),
       unreadOf(c) > 0
         ? { label: 'Als gelesen markieren', icon: <CheckCheck />, onClick: () => markRead(c) }
         : { label: 'Als ungelesen markieren', icon: <MailOpen />, onClick: () => markUnread(c) },
@@ -309,6 +330,39 @@ export function ConversationList({
   /** Filter „Wichtig“: markierte Unterhaltungen plus Liste der markierten Nachrichten */
   const importantCount = useMemo(() => (list ?? []).filter(isImportant).length, [list]);
   const flagged = useFlaggedMessages(source === 'important');
+
+  /* Auswahl für die eingegrenzte Suche: Tellr zuerst, dann die Verbindungen in ihrer Reihenfolge */
+  const sourceKey = (id: string) => (id.startsWith('x~') ? (id.split('~')[1] ?? '') : 'tellr');
+  const sourceOrder = (key: string) => (key === 'tellr' ? 0 : 1 + (connections?.findIndex((c) => c.id === key) ?? 0));
+  const sourceLabel = (key: string) => (key === 'tellr' ? 'Tellr' : (connections?.find((c) => c.id === key)?.label ?? 'Verbunden'));
+  const grouped = !!connections?.length;
+  const byGroup = (items: (ComboItem & { key: string })[]): ComboItem[] =>
+    items
+      .sort((a, b) => sourceOrder(a.key) - sourceOrder(b.key) || a.label.localeCompare(b.label, 'de'))
+      .map(({ key, ...it }) => ({ ...it, group: grouped ? sourceLabel(key) : undefined }));
+  const scopeConversations = useMemo(
+    (): ComboItem[] => [
+      { id: '', label: 'Alle Unterhaltungen' },
+      ...byGroup((list ?? []).map((c) => ({ id: c.id, key: sourceKey(c.id), label: conversationTitle(c, me, users), hint: c.kind === 'direct' ? 'Direkt' : undefined }))),
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [list, me, users, connections],
+  );
+  // Mit eingegrenzter Unterhaltung nur Personen desselben Dienstes (Tellr-Personen kommen in Mattermost & Co. nicht vor)
+  const scopePeople = useMemo((): ComboItem[] => {
+    const only = scope.conversationId ? sourceKey(scope.conversationId) : null;
+    const people = [...users.values()].filter((u) => u.id !== me && (!only || sourceKey(u.id) === only));
+    return [
+      { id: '', label: 'Alle Personen' },
+      ...byGroup(people.map((u) => ({ id: u.id, key: sourceKey(u.id), label: u.name || u.email || 'Unbekannt', search: u.email, hint: u.guest ? 'Gast' : undefined }))),
+    ];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [users, me, scope.conversationId, connections]);
+  const scopeTitle = useMemo(() => {
+    const conv = scope.conversationId ? scopeConversations.find((i) => i.id === scope.conversationId)?.label : null;
+    const person = scope.userId ? (users.get(scope.userId)?.name ?? null) : null;
+    return [conv && `in „${conv}“`, person && `mit ${person}`].filter(Boolean).join(' ');
+  }, [scope, scopeConversations, users]);
 
   const sections = useMemo((): Section[] => {
     const sortBy = (items: ChatConversation[], mode: ChatCategory['sorting']) => {
@@ -402,8 +456,64 @@ export function ConversationList({
       <div className="shrink-0 p-3 pb-2">
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
-          <Input className="pl-8" placeholder="Unterhaltungen & Nachrichten suchen" value={q} onChange={(e) => setQ(e.target.value)} />
+          <Input
+            ref={searchInput}
+            className="pl-8 pr-9"
+            placeholder={scoped ? 'Nachrichten durchsuchen' : 'Unterhaltungen & Nachrichten suchen'}
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+          <button
+            type="button"
+            title={filtersOpen || scoped ? 'Eingrenzung aufheben' : 'Suche auf Unterhaltung oder Person eingrenzen'}
+            aria-label="Suche eingrenzen"
+            aria-pressed={filtersOpen || scoped}
+            onClick={() => {
+              if (filtersOpen || scoped) {
+                setFiltersOpen(false);
+                setScope({});
+              } else setFiltersOpen(true);
+            }}
+            className={cn(
+              'absolute right-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-muted transition-colors hover:bg-hover hover:text-fg',
+              (filtersOpen || scoped) && 'bg-primary-soft text-primary hover:text-primary',
+            )}
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+          </button>
         </div>
+        {(filtersOpen || scoped) && (
+          <div className="mt-2 grid gap-1.5">
+            <Combobox
+              items={scopeConversations}
+              value={scope.conversationId ?? ''}
+              onChange={(id) =>
+                setScope((s) => ({
+                  conversationId: id || undefined,
+                  // Person aus einem anderen Dienst passt nicht mehr zur Unterhaltung
+                  userId: s.userId && (!id || sourceKey(id) === sourceKey(s.userId)) ? s.userId : undefined,
+                }))
+              }
+              placeholder="In allen Unterhaltungen"
+              display={(i) => (i.id ? `In: ${i.label}` : 'In allen Unterhaltungen')}
+              ariaLabel="Suche auf eine Unterhaltung eingrenzen"
+              searchPlaceholder="Unterhaltung suchen …"
+              dots={false}
+              className="h-8 text-xs"
+            />
+            <Combobox
+              items={scopePeople}
+              value={scope.userId ?? ''}
+              onChange={(id) => setScope((s) => ({ ...s, userId: id || undefined }))}
+              placeholder="Mit allen Personen"
+              display={(i) => (i.id ? `Mit: ${i.label}` : 'Mit allen Personen')}
+              ariaLabel="Suche auf eine Person eingrenzen"
+              searchPlaceholder="Person suchen …"
+              dots={false}
+              className="h-8 text-xs"
+            />
+          </div>
+        )}
         {(!!connections?.length || importantCount > 0 || source === 'important') && (
           <div className="mt-2 flex flex-wrap gap-1.5">
             {[
@@ -439,7 +549,14 @@ export function ConversationList({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-        {loading ? (
+        {scoped ? (
+          debounced.length < 2 && (
+            <div className="px-3 py-4 text-center text-sm text-muted">
+              Suchbegriff eingeben, um Nachrichten {scopeTitle || 'gezielt'} zu finden.
+              {scope.userId && !scope.conversationId && <span className="mt-1 block text-xs text-subtle">Gefunden werden ihre Nachrichten überall und eure Direktnachricht.</span>}
+            </div>
+          )
+        ) : loading ? (
           <div className="flex justify-center p-6">
             <Spinner />
           </div>
@@ -563,7 +680,10 @@ export function ConversationList({
         {debounced.length >= 2 && (
           <div className="mt-3">
             <div className="flex items-center gap-2 px-2 pb-1 text-xs font-semibold uppercase tracking-wide text-muted">
-              Nachrichten {hits.isFetching && <Spinner className="h-3 w-3" />}
+              <span className="min-w-0 truncate">
+                Nachrichten{scoped && scopeTitle && <span className="font-normal normal-case"> {scopeTitle}</span>}
+              </span>
+              {hits.isFetching && <Spinner className="h-3 w-3 shrink-0" />}
             </div>
             {hits.data?.length === 0 && <div className="px-2 py-2 text-sm text-muted">Keine Treffer</div>}
             {hits.data?.map((m) => {

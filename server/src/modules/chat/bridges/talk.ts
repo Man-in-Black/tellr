@@ -13,7 +13,7 @@ import { AppError, AuthError, BadRequestError, HttpError, NotFoundError } from '
 import { withQuery } from '../../../core/http.js';
 import { safeFetch } from '../../../core/safe-fetch.js';
 import { nextcloudUserInfo } from '../../dav/storage.js';
-import { BridgeBase, CHAT_FILE_MAX_BYTES, msToIso, type BinaryFile, type BridgeHost, type ChatBridge, type ConnectionRecord } from './common.js';
+import { BridgeBase, CHAT_FILE_MAX_BYTES, msToIso, type BinaryFile, type BridgeHost, type BridgeSearchScope, type ChatBridge, type ConnectionRecord } from './common.js';
 import { BRIDGE_TEXT_MAX, extractMarkdownImages, keepMarkdownGifs } from './gif.js';
 
 /* ───────────────────────────── Typen der API ───────────────────────────── */
@@ -613,12 +613,19 @@ export class TalkBridge extends BridgeBase implements ChatBridge {
     /* Talk meldet Tippen nur über das Signaling – nicht unterstützt */
   }
 
-  async search(q: string): Promise<ChatMessage[]> {
-    const data = await this.ocs<{ entries?: { title: string; subline: string; attributes?: { conversation?: string; messageId?: string } }[] }>(
-      '/search/providers/talk-message/search',
-      { query: { term: q, limit: 20 } },
-    ).catch(() => ({ entries: [] }));
-    const hits = (data.entries ?? []).filter((e) => e.attributes?.conversation && e.attributes.messageId).slice(0, 15);
+  async search(q: string, scope: BridgeSearchScope = {}): Promise<ChatMessage[]> {
+    type Entries = { entries?: { title: string; subline: string; attributes?: { conversation?: string; messageId?: string } }[] };
+    const valid = (d: Entries | undefined) => (d?.entries ?? []).filter((e) => e.attributes?.conversation && e.attributes.messageId);
+    // In einer Unterhaltung: Suchanbieter „aktuelle Unterhaltung“ (wie in der Talk-Oberfläche, Route der Unterhaltung als from)
+    let hits = scope.remoteConversationId
+      ? valid(
+          await this.ocs<Entries>('/search/providers/talk-message-current/search', {
+            query: { term: q, limit: 30, from: `/call/${scope.remoteConversationId}` },
+          }).catch(() => ({ entries: [] })),
+        )
+      : [];
+    if (!hits.length) hits = valid(await this.ocs<Entries>('/search/providers/talk-message/search', { query: { term: q, limit: 20 } }).catch(() => ({ entries: [] })));
+    hits = hits.slice(0, scope.remoteConversationId ? 30 : 15);
     const out = await Promise.all(
       hits.map(async (e): Promise<ChatMessage | null> => {
         const token = e.attributes!.conversation!;

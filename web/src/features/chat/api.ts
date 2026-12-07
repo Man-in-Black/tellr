@@ -36,7 +36,7 @@ export const chatKeys = {
   conversations: ['chat', 'conversations'] as const,
   revoked: ['chat', 'revoked'] as const,
   messages: (id: string) => ['chat', 'messages', id] as const,
-  search: (q: string) => ['chat', 'search', q] as const,
+  search: (q: string, scope: ChatSearchScope = {}) => ['chat', 'search', q, scope.conversationId ?? '', scope.userId ?? ''] as const,
   connections: ['chat', 'connections'] as const,
   categories: ['chat', 'categories'] as const,
   participants: (id: string) => ['chat', 'participants', id] as const,
@@ -208,10 +208,16 @@ export function useFlaggedMessages(enabled = true) {
   return useQuery({ queryKey: chatKeys.flagged, queryFn: () => api<ChatFlaggedMessage[]>('/chat/flagged'), staleTime: 60_000, enabled });
 }
 
-export function useChatSearch(q: string) {
+/** Eingrenzung der Nachrichtensuche: in einer Unterhaltung und/oder mit einer Person (ihre Nachrichten + eure Direktnachricht) */
+export interface ChatSearchScope {
+  conversationId?: string;
+  userId?: string;
+}
+
+export function useChatSearch(q: string, scope: ChatSearchScope = {}) {
   return useQuery({
-    queryKey: chatKeys.search(q),
-    queryFn: ({ signal }) => api<ChatMessage[]>('/chat/search', { query: { q }, signal }),
+    queryKey: chatKeys.search(q, scope),
+    queryFn: ({ signal }) => api<ChatMessage[]>('/chat/search', { query: { q, in: scope.conversationId, with: scope.userId }, signal }),
     enabled: q.length >= 2,
     staleTime: 30_000,
   });

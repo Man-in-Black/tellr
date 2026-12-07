@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ArrowDown, ArrowLeft, Bell, BellOff, ExternalLink, Flag, Info, Phone, Star, Upload, Video, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, Bell, BellOff, ExternalLink, Flag, Info, Phone, Search, Star, Upload, Video, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import type { ChatCall, ChatConversation, ChatConversationPrefs, ChatMessage, ChatUser } from '@tellr/shared';
 import { useFeature } from '@/lib/queries';
@@ -64,6 +64,7 @@ export function ConversationView({
   jumpSeq,
   jumpThread,
   onJumpDone,
+  onSearch,
 }: {
   conversation: ChatConversation;
   onBack?: () => void;
@@ -73,6 +74,8 @@ export function ConversationView({
   /** Thread dieser Nachricht öffnen (Suche, Benachrichtigung) */
   jumpThread?: string | null;
   onJumpDone?: () => void;
+  /** Knopf „In dieser Unterhaltung suchen“ (nur, wo eine Nachrichtensuche daneben sitzt) */
+  onSearch?: () => void;
 }) {
   const qc = useQueryClient();
   const me = useMe();
@@ -550,6 +553,11 @@ export function ConversationView({
           {c.source && webUrl && !onClose && (
             <IconButton label={`In ${c.source.label} öffnen`} onClick={() => openExternal(webUrl)}>
               <ExternalLink className="h-[18px] w-[18px]" />
+            </IconButton>
+          )}
+          {onSearch && !onClose && (
+            <IconButton label="In dieser Unterhaltung suchen" onClick={onSearch}>
+              <Search className="h-[18px] w-[18px]" />
             </IconButton>
           )}
           <IconButton label="Details" onClick={() => setInfoOpen(true)}>

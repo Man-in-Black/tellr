@@ -34,6 +34,7 @@ import {
   nameFromEmoji,
   type BinaryFile,
   type BridgeHost,
+  type BridgeSearchScope,
   type ChatBridge,
   type ConnectionRecord,
 } from './common.js';
@@ -987,14 +988,20 @@ export class MattermostBridge extends BridgeBase implements ChatBridge {
     this.ws.send(JSON.stringify({ action: 'user_typing', seq: this.wsSeq++, data: { channel_id: remoteId, parent_id: '' } }));
   }
 
-  async search(q: string): Promise<ChatMessage[]> {
-    const teams = await this.getTeams();
+  async search(q: string, scope: BridgeSearchScope = {}): Promise<ChatMessage[]> {
+    const { terms, teamId } = await this.scopedTerms(q, scope);
+    const all = await this.getTeams();
+    const teams = all.some((t) => t.id === teamId) ? all.filter((t) => t.id === teamId) : all;
+    // Eingegrenzt: mehr Treffer je Anfrage, damit nach dem Nachfiltern genug übrig bleiben
+    const wide = terms.length > 1 || !!scope.remoteConversationId;
     const results = await Promise.all(
-      teams.map((t) =>
-        this.api<MmPostList>(`/teams/${t.id}/posts/search`, {
-          method: 'POST',
-          body: { terms: q, is_or_search: false, include_deleted_channels: false, time_zone_offset: 0, page: 0, per_page: 20 },
-        }).catch(() => ({ order: [], posts: {} }) as MmPostList),
+      teams.flatMap((t) =>
+        terms.map((term) =>
+          this.api<MmPostList>(`/teams/${t.id}/posts/search`, {
+            method: 'POST',
+            body: { terms: term, is_or_search: false, include_deleted_channels: false, time_zone_offset: 0, page: 0, per_page: wide ? 40 : 20 },
+          }).catch(() => ({ order: [], posts: {} }) as MmPostList),
+        ),
       ),
     );
     const seen = new Set<string>();
@@ -1011,8 +1018,42 @@ export class MattermostBridge extends BridgeBase implements ChatBridge {
     await this.ensureUsers(posts.map((p) => p.user_id));
     return posts
       .sort((a, b) => b.create_at - a.create_at)
-      .slice(0, 30)
+      .slice(0, wide ? 60 : 30)
       .map((p) => this.toMessage(p));
+  }
+
+  /**
+   * Suchbegriffe mit Mattermost-Filtern: `in:kanal` bzw. `in:@name` (Direktnachricht) und `from:name`.
+   * „Mit Person“ = zwei Suchen (ihre Nachrichten überall + unsere Direktnachricht). Lässt sich etwas nicht
+   * auflösen, bleibt es bei der globalen Suche – der Aufrufer filtert ohnehin nach.
+   */
+  private async scopedTerms(q: string, scope: BridgeSearchScope): Promise<{ terms: string[]; teamId?: string }> {
+    const usernameOf = async (remoteUserId: string) => {
+      await this.ensureUsers([remoteUserId]);
+      const name = this.users.get(remoteUserId)?.username;
+      return name && /^[\w.-]+$/.test(name) ? name : null;
+    };
+    try {
+      let inTerm: string | null = null;
+      let teamId: string | undefined;
+      if (scope.remoteConversationId) {
+        const ch = this.channels.get(scope.remoteConversationId) ?? (await this.api<MmChannel>(`/channels/${encodeURIComponent(scope.remoteConversationId)}`));
+        if (ch.type === 'D') {
+          const other = this.otherOf(ch);
+          const name = other ? await usernameOf(other) : null;
+          if (name) inTerm = `in:@${name}`;
+        } else if ((ch.type === 'O' || ch.type === 'P') && /^[\w-]+$/.test(ch.name)) {
+          inTerm = `in:${ch.name}`;
+          teamId = ch.team_id || undefined;
+        }
+      }
+      const person = scope.remoteUserId ? await usernameOf(scope.remoteUserId) : null;
+      if (inTerm) return { terms: [`${q} ${inTerm}`], teamId };
+      if (person) return { terms: [`${q} from:${person}`, `${q} in:@${person}`] };
+    } catch {
+      /* Kanal/Person nicht abrufbar → globale Suche */
+    }
+    return { terms: [q] };
   }
 
   async file(ref: string, inline: boolean): Promise<BinaryFile> {

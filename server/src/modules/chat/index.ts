@@ -54,7 +54,7 @@ import { callHooks } from './calls.js';
 import { MAX_FLAG_EXCERPT, chatMarks, markMigrations } from './marks.js';
 import { MAX_OPTION_LABEL, MAX_QUESTION, pollMigrations } from './polls.js';
 import { chatStatus, startAutoStatus, statusMigrations, stopAutoStatus } from './status.js';
-import { MAX_ATTACHMENTS, MAX_BODY, PAGE_SIZE, chatInvites, chatStore, migrations } from './store.js';
+import { MAX_ATTACHMENTS, MAX_BODY, PAGE_SIZE, chatInvites, chatStore, migrations, type ChatSearchScope } from './store.js';
 import { chatKnowledgeSource } from './knowledge.js';
 
 /**
@@ -855,13 +855,25 @@ export default defineModule({
       return chatMarks.flagged(req.user.id).filter((f) => (isExternalId(f.conversationId) ? !req.user.isGuest : !!chatStore.member(f.conversationId, req.user.id)));
     });
 
-    /** Volltextsuche in allen eigenen Unterhaltungen */
-    app.get<{ Querystring: { q?: string } }>('/search', async (req) => {
-      const q = (req.query.q ?? '').trim();
+    /**
+     * Volltextsuche in allen eigenen Unterhaltungen; `in` grenzt auf eine Unterhaltung ein, `with` auf eine Person
+     * (ihre Nachrichten in allen Unterhaltungen plus die Direktnachricht mit ihr). Tellr-Unterhaltungen und -Personen
+     * gibt es nur im Tellr-Chat, externe (x~…) nur in ihrer Verbindung.
+     */
+    app.get<{ Querystring: { q?: string; in?: string; with?: string } }>('/search', async (req) => {
+      const q = (req.query.q ?? '').trim().slice(0, 200);
       if (q.length < 2) return [];
-      const own = chatStore.search(req.user.id, q.slice(0, 200));
-      if (!manager || req.user.isGuest) return own;
-      const ext = await manager.search(req.user.id, q.slice(0, 200));
+      const scope: ChatSearchScope = {
+        conversationId: req.query.in?.trim().slice(0, 300) || undefined,
+        userId: req.query.with?.trim().slice(0, 300) || undefined,
+      };
+      const scoped = [scope.conversationId, scope.userId].filter((x): x is string => !!x);
+      const inTellr = scoped.every((x) => !isExternalId(x));
+      const inBridges = scoped.every(isExternalId);
+      const limit = scoped.length ? 80 : 40;
+      const own = inTellr ? chatStore.search(req.user.id, q, limit, scope) : [];
+      if (!manager || req.user.isGuest || !inBridges) return own;
+      const ext = await manager.search(req.user.id, q, scope);
       return [...own, ...ext].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 80);
     });
 

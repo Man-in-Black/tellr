@@ -39,6 +39,12 @@ import { chatStatus } from './status.js';
 
 const ISO_NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
 
+/** Eingrenzung der Nachrichtensuche: in einer Unterhaltung und/oder mit einer Person */
+export interface ChatSearchScope {
+  conversationId?: string;
+  userId?: string;
+}
+
 export const migrations = [
   {
     id: 'chat-001',
@@ -1147,16 +1153,35 @@ export const chatStore = {
     return this.message(r.id);
   },
 
-  search(userId: string, q: string, limit = 40): ChatMessage[] {
+  /**
+   * Volltextsuche in meinen Unterhaltungen. Eingrenzen auf eine Unterhaltung (`conversationId`) und/oder
+   * eine Person (`userId`: ihre Nachrichten überall plus unsere Direktnachricht, also auch meine Antworten).
+   */
+  search(userId: string, q: string, limit = 40, scope: ChatSearchScope = {}): ChatMessage[] {
     const term = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    const where: string[] = [];
+    const args: string[] = [];
+    if (scope.conversationId) {
+      where.push('AND x.conversation_id = ?');
+      args.push(scope.conversationId);
+    }
+    if (scope.userId) {
+      // Direktnachricht: die äußere Verknüpfung stellt schon sicher, dass ich ebenfalls Mitglied bin
+      where.push(
+        `AND (x.user_id = ? OR x.conversation_id IN (
+           SELECT c.id FROM chat_conversations c JOIN chat_members p ON p.conversation_id = c.id AND p.user_id = ? WHERE c.kind = 'direct'))`,
+      );
+      args.push(scope.userId, scope.userId);
+    }
     const rows = db()
       .prepare(
         `SELECT x.* FROM chat_messages x
          JOIN chat_members m ON m.conversation_id = x.conversation_id AND m.user_id = ?
          WHERE x.kind = 'text' AND x.deleted_at IS NULL AND x.body LIKE ? ESCAPE '\\'
+         ${where.join(' ')}
          ORDER BY x.seq DESC LIMIT ?`,
       )
-      .all(userId, term, limit) as MsgRow[];
+      .all(userId, term, ...args, limit) as MsgRow[];
     return this.messagesFor(hydrate(rows), userId);
   },
 

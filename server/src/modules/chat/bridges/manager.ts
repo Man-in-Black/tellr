@@ -9,7 +9,7 @@ import { AppError, BadRequestError, NotFoundError } from '../../../core/errors.j
 import type { ModuleContext } from '../../../core/module.js';
 import { users } from '../../../core/users.js';
 import { chatMarks } from '../marks.js';
-import { connectionOf, connectionStore, extPrefs, type BridgeHost, type ChatBridge, type ConnectionRecord } from './common.js';
+import { connectionOf, connectionStore, extPrefs, isExternalId, parseExtId, type BridgeHost, type ChatBridge, type ConnectionRecord } from './common.js';
 import { MattermostBridge, setupMattermost } from './mattermost.js';
 import { TalkBridge, setupTalk } from './talk.js';
 import { TeamsBridge, setupTeams, teamsGraph } from './teams.js';
@@ -257,11 +257,44 @@ export class BridgeManager {
     return lists.flat().map((c) => this.withPrefs(userId, c, prefs, marks));
   }
 
-  async search(userId: string, q: string): Promise<ChatMessage[]> {
+  /** Nachrichtensuche in allen Verbindungen; mit Eingrenzung nur in der Verbindung der Unterhaltung bzw. Person */
+  async search(userId: string, q: string, scope: { conversationId?: string; userId?: string } = {}): Promise<ChatMessage[]> {
     if (!bridgesAllowed(userId)) return [];
-    const mine = [...this.bridges.values()].filter((b) => b.conn.userId === userId);
-    const lists = await Promise.all(mine.map((b) => withTimeout(b.search(q), LIST_TIMEOUT, b.conn.label).catch(() => [] as ChatMessage[])));
+    const scoped = [scope.conversationId, scope.userId].filter(isExternalId);
+    const conns = new Set(scoped.map(connectionOf));
+    if (conns.size > 1) return [];
+    const mine = [...this.bridges.values()].filter((b) => b.conn.userId === userId && (!conns.size || conns.has(b.conn.id)));
+    const lists = await Promise.all(
+      mine.map((b) => withTimeout(this.searchIn(b, q, scope), LIST_TIMEOUT, b.conn.label).catch(() => [] as ChatMessage[])),
+    );
     return lists.flat();
+  }
+
+  /**
+   * Suche in einer Verbindung. Der Dienst bekommt die Eingrenzung als Hinweis (Mattermost sucht damit gezielt),
+   * das Ergebnis wird hier aber in jedem Fall nachgefiltert – Teams und Talk suchen nur global.
+   */
+  private async searchIn(b: ChatBridge, q: string, scope: { conversationId?: string; userId?: string }): Promise<ChatMessage[]> {
+    const remote = (id: string | undefined, parts: number) => {
+      if (!id) return undefined;
+      try {
+        const p = parseExtId(id, parts);
+        return p.connectionId === b.conn.id ? p.parts[0] : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    let hits = await b.search(q, { remoteConversationId: remote(scope.conversationId, 1), remoteUserId: remote(scope.userId, 1) });
+    if (scope.conversationId) hits = hits.filter((m) => m.conversationId === scope.conversationId);
+    const person = scope.userId;
+    if (person && hits.some((m) => m.senderId !== person)) {
+      // Meine Antworten zählen nur in der Direktnachricht mit der Person
+      const direct = new Set(
+        (await b.listConversations()).filter((c) => c.kind === 'direct' && c.members.some((m) => m.userId === person)).map((c) => c.id),
+      );
+      hits = hits.filter((m) => m.senderId === person || direct.has(m.conversationId));
+    }
+    return hits;
   }
 
   /* ─────────── Einrichten / Entfernen ─────────── */

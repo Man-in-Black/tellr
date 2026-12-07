@@ -243,6 +243,12 @@ export interface BridgeHost {
   ringing(conversationId: string, info: ChatRing): void;
 }
 
+/** Eingrenzung einer Suche mit entfernten IDs: in einer Unterhaltung bzw. mit einer Person */
+export interface BridgeSearchScope {
+  remoteConversationId?: string;
+  remoteUserId?: string;
+}
+
 export interface ChatBridge {
   readonly conn: ConnectionRecord;
   readonly capabilities: ChatCapabilities;
@@ -266,7 +272,8 @@ export interface ChatBridge {
   react(remoteId: string, messageId: string, emoji: string): Promise<ChatMessage>;
   markRead(remoteId: string): Promise<void>;
   typing(remoteId: string): Promise<void>;
-  search(q: string): Promise<ChatMessage[]>;
+  /** Volltextsuche; `scope` ist nur ein Hinweis zum Eingrenzen (der Aufrufer filtert selbst nach) */
+  search(q: string, scope?: BridgeSearchScope): Promise<ChatMessage[]>;
   file(ref: string, inline: boolean): Promise<BinaryFile>;
   avatar(remoteUserId: string): Promise<BinaryFile>;
   searchUsers(q: string): Promise<ChatUser[]>;

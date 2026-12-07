@@ -151,6 +151,21 @@ export function decId(value: string): { mb: string; id: string } {
   return { mb: value.slice(0, i) || 'me', id: value.slice(i + 1) };
 }
 
+/**
+ * Exchange führt einen $batch auf dem Postfachserver des angemeldeten Benutzers aus. Liegt ein freigegebenes
+ * Postfach auf einem anderen Server, scheitern dessen Anfragen dort mit ErrorMailboxMoveInProgress
+ * („Cross Server access is not allowed“, intern WrongServerException) – dieselbe Anfrage einzeln geht aber.
+ */
+function isCrossServer(r: BatchResponse): boolean {
+  if (r.status < 400) return false;
+  const e = r.body?.error;
+  return (
+    e?.code === 'ErrorMailboxMoveInProgress' ||
+    /Cross Server access is not allowed/i.test(String(e?.message ?? '')) ||
+    /WrongServerException/.test(String(e?.innererror?.internalexception?.type ?? ''))
+  );
+}
+
 /** Führt fn für alle Elemente mit begrenzter Parallelität aus. */
 export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
@@ -247,9 +262,39 @@ export class GraphClient {
       }));
       const res = await this.json<{ responses: BatchResponse[] }>('/$batch', { method: 'POST', body: { requests: chunk } });
       const byId = new Map((res?.responses ?? []).map((x) => [x.id, x]));
-      for (const c of chunk) results.push(byId.get(c.id) ?? { id: c.id, status: 500, body: { error: { message: 'Keine Antwort im Batch' } } });
+      const out = chunk.map((c) => byId.get(c.id) ?? { id: c.id, status: 500, body: { error: { message: 'Keine Antwort im Batch' } } });
+      if (out.some(isCrossServer)) {
+        // Einzeln nachholen: die betroffenen Anfragen und die, die nur an deren Fehlschlag hingen (424)
+        for (let j = 0; j < chunk.length; j++) {
+          if (!isCrossServer(out[j]!) && out[j]!.status !== 424) continue;
+          if (opts.sequential && j > 0 && out[j - 1]!.status >= 400) {
+            out[j] = { id: chunk[j]!.id, status: 424, body: { error: { code: 'FailedDependency', message: 'Vorherige Anfrage fehlgeschlagen' } } };
+            continue;
+          }
+          out[j] = await this.single(requests[i + j]!, chunk[j]!.id);
+        }
+      }
+      results.push(...out);
     }
     return results;
+  }
+
+  /** Eine Batch-Anfrage als eigenen Aufruf ausführen, Ergebnis in Batch-Form */
+  private async single(r: BatchRequest, id: string): Promise<BatchResponse> {
+    try {
+      const res = await this.raw(r.url, { method: r.method, body: r.body, headers: r.headers });
+      const text = await res.text();
+      let body: unknown;
+      try {
+        body = text ? JSON.parse(text) : undefined;
+      } catch {
+        body = text;
+      }
+      return { id, status: res.status, body };
+    } catch (err) {
+      if (err instanceof HttpError) return { id, status: err.status, body: err.body ?? { error: { message: err.message } } };
+      throw err;
+    }
   }
 
   /** Wie batch(), wirft aber beim ersten Fehler. */

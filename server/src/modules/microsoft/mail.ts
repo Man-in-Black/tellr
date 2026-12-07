@@ -28,7 +28,19 @@ import { apiFetch } from '../../core/http.js';
 import { referencedCids } from '../../core/mime.js';
 import type { AccountContext } from '../../core/module.js';
 import type { BinaryContent, MailProvider, PollResult, RawSendEnvelope, ResolvedOutgoingMessage } from '../../core/providers.js';
-import { assertDownloadSize, decId, enc, encId, fromGraphDateTime, mapLimit, mbPath, qs, toGraphUtc, type GraphClient } from './graph.js';
+import {
+  assertDownloadSize,
+  decId,
+  enc,
+  encId,
+  fromGraphDateTime,
+  isCrossServerError,
+  mapLimit,
+  mbPath,
+  qs,
+  toGraphUtc,
+  type GraphClient,
+} from './graph.js';
 
 /* ───────────────────────────── Graph-Typen (Ausschnitt) ───────────────────────────── */
 
@@ -386,10 +398,35 @@ export class GraphMailProvider implements MailProvider {
     }
   }
 
-  private async deleteAllAttachments(mb: string, messageId: string, keepNames?: Set<string>): Promise<string[]> {
+  /**
+   * Gleicht die Anhänge eines Entwurfs mit den gewünschten ab: Anhänge mit gleichem Namen und gleicher Content-ID
+   * bleiben stehen, der Rest wird gelöscht. Liefert die Indizes der gewünschten Anhänge, die schon am Entwurf
+   * hängen (nicht erneut hochladen), und ob Exchange das Löschen verweigert hat.
+   *
+   * Hintergrund: In freigegebenen Postfächern lehnt Exchange das Löschen von Anhängen, die createReply/createForward
+   * aus der Originalmail übernommen hat, mit ErrorMailboxMoveInProgress („Cross Server access is not allowed“) ab –
+   * auch einzeln. Hinzufügen und Senden gehen. Daher nur löschen, was wirklich weg soll.
+   */
+  private async pruneAttachments(
+    mb: string,
+    messageId: string,
+    wanted: ResolvedOutgoingMessage['attachments'],
+  ): Promise<{ present: Set<number>; undeletable: boolean }> {
+    const key = (name: string | null | undefined, inline: boolean | undefined, cid: string | null | undefined) =>
+      `${name ?? ''}\u0000${inline ? (cid ?? '').replace(/^<|>$/g, '').toLowerCase() : ''}`;
+    const wantedKeys = wanted.map((a) => key(a.filename, a.inline, a.contentId));
     for (let attempt = 0; ; attempt++) {
-      const existing = await this.graph.all<GAttachment>(`${mbPath(mb)}/messages/${enc(messageId)}/attachments?$select=id,name`);
-      const toDelete = existing.filter((a) => !keepNames || !keepNames.has(a.name ?? ''));
+      const existing = await this.graph.all<GAttachment>(
+        `${mbPath(mb)}/messages/${enc(messageId)}/attachments?$select=id,name,isInline,contentId`,
+      );
+      const present = new Set<number>();
+      const toDelete: GAttachment[] = [];
+      for (const a of existing) {
+        const k = key(a.name, a.isInline, a.contentId);
+        const i = wantedKeys.findIndex((w, j) => w === k && !present.has(j));
+        if (i >= 0) present.add(i);
+        else toDelete.push(a);
+      }
       try {
         if (toDelete.length) {
           // Nacheinander: parallele Löschungen an derselben Nachricht scheitern am ChangeKey
@@ -398,8 +435,9 @@ export class GraphMailProvider implements MailProvider {
             { sequential: true },
           );
         }
-        return existing.filter((a) => !toDelete.includes(a)).map((a) => a.name ?? '');
+        return { present, undeletable: false };
       } catch (err) {
+        if (isCrossServerError(err)) return { present, undeletable: true };
         // Exchange bearbeitet frisch erzeugte Antwort-Entwürfe noch im Hintergrund → kurz warten, neu einlesen
         if (!(err instanceof AppError && err.status === 409) || attempt >= 2) throw err;
         await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
@@ -407,8 +445,14 @@ export class GraphMailProvider implements MailProvider {
     }
   }
 
-  /** Erstellt einen Entwurf (Antwort/Weiterleitung über createReply…, sonst neu) ohne Anhänge. */
-  private async createDraft(msg: ResolvedOutgoingMessage): Promise<{ mb: string; id: string; parentFolderId?: string }> {
+  /**
+   * Erstellt einen Entwurf (Antwort/Weiterleitung über createReply…, sonst neu). `present` = Indizes der
+   * gewünschten Anhänge, die schon am Entwurf hängen; die übrigen muss der Aufrufer noch hinzufügen.
+   */
+  private async createDraft(
+    msg: ResolvedOutgoingMessage,
+    mailbox?: string,
+  ): Promise<{ mb: string; id: string; parentFolderId?: string; present: Set<number> }> {
     if (msg.reference) {
       const ref = decId(msg.reference.folderId);
       const action = { reply: 'createReply', replyAll: 'createReplyAll', forward: 'createForward' }[msg.reference.type];
@@ -416,21 +460,30 @@ export class GraphMailProvider implements MailProvider {
         method: 'POST',
         body: {},
       });
-      // Vom Client gelieferte Anhänge sind maßgeblich → automatisch übernommene entfernen
-      await this.deleteAllAttachments(ref.mb, draft.id);
+      // Vom Client gelieferte Anhänge sind maßgeblich → nicht gewünschte übernommene entfernen
+      const { present, undeletable } = await this.pruneAttachments(ref.mb, draft.id, msg.attachments);
+      if (undeletable) {
+        // Sonst gingen Anhänge mit, die der Benutzer entfernt hat → neuer Entwurf ohne Bezug (ohne Threading)
+        this.ctx.log.warn(
+          { mailbox: ref.mb, type: msg.reference.type },
+          'Exchange verweigert das Entfernen übernommener Anhänge – sende als neue Nachricht ohne Bezug',
+        );
+        await this.graph.raw(`${mbPath(ref.mb)}/messages/${enc(draft.id)}`, { method: 'DELETE' }).catch(() => undefined);
+        return this.createDraft({ ...msg, reference: undefined }, ref.mb);
+      }
       const { from } = this.sendContext(msg, ref.mb);
       await this.graph.json(`${mbPath(ref.mb)}/messages/${enc(draft.id)}`, {
         method: 'PATCH',
         body: this.buildMessage(msg, { attachments: false, from }),
       });
-      return { mb: ref.mb, id: draft.id, parentFolderId: draft.parentFolderId };
+      return { mb: ref.mb, id: draft.id, parentFolderId: draft.parentFolderId, present };
     }
-    const { mb, from } = this.sendContext(msg);
+    const { mb, from } = this.sendContext(msg, mailbox);
     const draft = await this.graph.json<GMessage>(`${mbPath(mb)}/messages`, {
       method: 'POST',
       body: this.buildMessage(msg, { attachments: false, from }),
     });
-    return { mb, id: draft.id, parentFolderId: draft.parentFolderId };
+    return { mb, id: draft.id, parentFolderId: draft.parentFolderId, present: new Set() };
   }
 
   /* ───────────── Ordner ───────────── */
@@ -775,7 +828,7 @@ export class GraphMailProvider implements MailProvider {
     // Antworten/Weiterleitungen (Threading) und große Anhänge: Entwurf → Anhänge → Senden
     const draft = await this.createDraft(msg);
     try {
-      await this.addAttachments(draft.mb, draft.id, msg.attachments);
+      await this.addAttachments(draft.mb, draft.id, msg.attachments.filter((_, i) => !draft.present.has(i)));
       await this.graph.raw(`${mbPath(draft.mb)}/messages/${enc(draft.id)}/send`, { method: 'POST' });
     } catch (err) {
       await this.graph.raw(`${mbPath(draft.mb)}/messages/${enc(draft.id)}`, { method: 'DELETE' }).catch(() => undefined);
@@ -803,18 +856,21 @@ export class GraphMailProvider implements MailProvider {
         method: 'PATCH',
         body: this.buildMessage(msg, { attachments: false, from }),
       });
-      // Anhänge abgleichen (über den Dateinamen)
-      const wanted = new Set(msg.attachments.map((a) => a.filename));
-      const kept = new Set(await this.deleteAllAttachments(mb, existing.messageId, wanted));
+      // Anhänge abgleichen (Name + Content-ID)
+      const { present, undeletable } = await this.pruneAttachments(mb, existing.messageId, msg.attachments);
+      if (undeletable) {
+        // Nur ein gespeicherter Entwurf – beim Senden entsteht ein neuer, dort greift der Rückfallweg in createDraft
+        this.ctx.log.warn({ mailbox: mb }, 'Exchange verweigert das Entfernen übernommener Anhänge im Entwurf');
+      }
       await this.addAttachments(
         mb,
         existing.messageId,
-        msg.attachments.filter((a) => !kept.has(a.filename)),
+        msg.attachments.filter((_, i) => !present.has(i)),
       );
       return existing;
     }
     const draft = await this.createDraft(msg);
-    await this.addAttachments(draft.mb, draft.id, msg.attachments);
+    await this.addAttachments(draft.mb, draft.id, msg.attachments.filter((_, i) => !draft.present.has(i)));
     let parent = draft.parentFolderId;
     if (!parent) parent = (await this.roles(draft.mb)).get('drafts');
     return { folderId: encId(draft.mb, parent ?? 'drafts'), messageId: draft.id };

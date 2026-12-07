@@ -152,13 +152,23 @@ export function decId(value: string): { mb: string; id: string } {
 }
 
 /**
- * Exchange führt einen $batch auf dem Postfachserver des angemeldeten Benutzers aus. Liegt ein freigegebenes
- * Postfach auf einem anderen Server, scheitern dessen Anfragen dort mit ErrorMailboxMoveInProgress
- * („Cross Server access is not allowed“, intern WrongServerException) – dieselbe Anfrage einzeln geht aber.
+ * ErrorMailboxMoveInProgress („Cross Server access is not allowed“, intern WrongServerException): Exchange landet
+ * mit der Anfrage auf einem Server, der das (freigegebene) Postfach nicht hält. Im $batch kann das an der Bündelung
+ * liegen → batch() holt solche Anfragen einzeln nach. Manche Vorgänge scheitern aber auch einzeln dauerhaft, etwa das
+ * Löschen von Anhängen, die createReply/createForward in freigegebenen Postfächern übernommen hat (siehe
+ * pruneAttachments in mail.ts).
  */
 function isCrossServer(r: BatchResponse): boolean {
-  if (r.status < 400) return false;
-  const e = r.body?.error;
+  return r.status >= 400 && isCrossServerBody(r.body);
+}
+
+/** Wie isCrossServer, für einen geworfenen Fehler (z. B. aus batchOrThrow) */
+export function isCrossServerError(err: unknown): boolean {
+  return err instanceof HttpError && isCrossServerBody(err.body);
+}
+
+function isCrossServerBody(body: any): boolean {
+  const e = body?.error;
   return (
     e?.code === 'ErrorMailboxMoveInProgress' ||
     /Cross Server access is not allowed/i.test(String(e?.message ?? '')) ||

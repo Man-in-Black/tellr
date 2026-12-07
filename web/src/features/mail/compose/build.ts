@@ -29,11 +29,37 @@ function addrHtml(a?: EmailAddress) {
 }
 
 function originalBodyHtml(m: MessageDetail): string {
-  if (m.html) {
-    const doc = new DOMParser().parseFromString(sanitizeFragment(m.html), 'text/html');
-    return doc.body.innerHTML;
-  }
-  return textToHtml(m.text ?? '');
+  return m.html ? paragraphGapsToBlankLines(sanitizeFragment(m.html)) : textToHtml(m.text ?? '');
+}
+
+/**
+ * Fremdes Mail-HTML für den Editor: Viele Programme und Werkzeuge trennen Absätze nur über den
+ * Standardrand von <p> (1em oben/unten) – Outlook und die Mailansicht zeigen dort eine Leerzeile.
+ * Im Editor haben Absätze keinen Rand (eine Leerzeile ist dort ein leerer Absatz), die Absätze
+ * klebten also aneinander. Deshalb wird an jeder Stelle, an der so ein Rand wirkt, ein leerer
+ * Absatz eingefügt. Absätze mit eigenem Inline-Rand (z. B. aus Tellr selbst, s. inlineEditorSpacing)
+ * und Outlooks MsoNormal-Absätze (Rand 0 per <style>, das beim Bereinigen wegfällt) bleiben unberührt.
+ */
+export function paragraphGapsToBlankLines(html: string): string {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const ignorable = (n: Node) => n.nodeType === Node.COMMENT_NODE || (n.nodeType === Node.TEXT_NODE && !n.textContent?.trim());
+  const neighbour = (n: Node, dir: 'previousSibling' | 'nextSibling') => {
+    let s = n[dir];
+    while (s && ignorable(s)) s = s[dir];
+    return s;
+  };
+  // Vor diesen Knoten kommt jeweils genau eine Leerzeile (Ränder benachbarter Absätze fallen zusammen)
+  const gapBefore = new Set<Node>();
+  doc.body.querySelectorAll('p').forEach((p) => {
+    if (/(^|\s)mso/i.test(p.className)) return;
+    if (!p.textContent?.trim() && !p.querySelector('img')) return;
+    const prev = neighbour(p, 'previousSibling');
+    const next = neighbour(p, 'nextSibling');
+    if (prev && !p.style.marginTop) gapBefore.add(p);
+    if (next && !p.style.marginBottom) gapBefore.add(next);
+  });
+  for (const node of gapBefore) node.parentNode?.insertBefore(doc.createElement('p'), node);
+  return doc.body.innerHTML;
 }
 
 export function buildQuote(m: MessageDetail, kind: 'reply' | 'forward'): string {
@@ -180,7 +206,7 @@ export function buildEditInit(
   ownImages: ReadonlySet<string> = new Set(),
   opts: { isDraft?: boolean } = {},
 ): { init: ComposerInit; removedRemote: number } {
-  let html = detail.html ? sanitizeFragment(detail.html) : textToHtml(detail.text ?? '');
+  let html = detail.html ? paragraphGapsToBlankLines(sanitizeFragment(detail.html)) : textToHtml(detail.text ?? '');
   let removedRemote = 0;
   const encrypted = isEncryptedMessage(detail) || hasEncryptMarker(detail);
   if (encrypted && detail.html) {

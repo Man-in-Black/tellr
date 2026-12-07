@@ -20,24 +20,24 @@ Läuft als ein Docker-Container.
 | **Nextcloud / WebDAV** | Kalender, Kontakte, Aufgaben und Dateien inkl. Freigabelinks |
 | **Mehrere Konten** | Gemeinsamer Posteingang (kontoübergreifend sortiert), Suche im Ordner, im ganzen Konto (alle Unterordner) oder kontoübergreifend, Farben pro Konto |
 | **Konversationsansicht** | Nachrichten nach Unterhaltung gruppiert (Thread-ID von Microsoft/Gmail, bei IMAP über Message-ID/In-Reply-To und Betreff), Leseansicht mit allen Nachrichten des Threads – *Einstellungen → Allgemein*; Doppelklick öffnet eine Nachricht oder Unterhaltung (auch eine einzelne Nachricht einer aufgeklappten Unterhaltung) in einem **eigenen Fenster** |
-| **Aufgaben** | Microsoft To Do, Google Tasks, CalDAV (VTODO) und **Tellr-eigene Aufgabenlisten** (in der Tellr-Datenbank, auch ohne passendes Konto; Listen anlegen, umbenennen, löschen) in einer Ansicht, „Fällig & überfällig“ über alle Listen; aus jeder Mail per Klick eine **Aufgabe** (mit Verweis zurück auf die Mail) oder einen **Termin** anlegen – auf Wunsch als Besprechung mit Absender oder allen Beteiligten |
+| **Aufgaben** | Microsoft To Do, Google Tasks, CalDAV (VTODO) und **Tellr-eigene Aufgabenlisten** (in der Tellr-Datenbank, auch ohne passendes Konto; Listen anlegen, umbenennen, löschen) in einer Ansicht, „Fällig & überfällig“ über alle Listen; aus jeder Mail per Klick eine **Aufgabe** (mit Verweis zurück auf die Mail) oder einen **Termin** anlegen – auf Wunsch als Besprechung mit Absender oder allen Beteiligten; **Aufgaben-Vorlagen** (Rückruf, Antworten, Nachfassen, Erledigen) an Mails (auch im Rechtsklick-Menü) und Chat-Nachrichten, gesammelt in eigenen Listen „E-Mail“ und „Chat“, mit Hinweis an Mail bzw. Nachricht und direkt abhakbar |
 | **Notizen** | Formatierte Notizen direkt in Tellr (Editor mit Bildern, Listen, Tabellen), automatisches Speichern, anheften, farbig markieren, Volltextsuche; als eigener Bereich und als Panel in der Seitenleiste rechts (neben einer Mail mitschreiben); jede Mail per Klick **als Notiz speichern** (mit Verweis zurück); Treffer in der zentralen Suche |
 | **Kalender** | Überlagert *oder* nebeneinander (getrennte Spalten), Drag & Drop, Serien, Teilnehmer, Zu-/Absagen, Online-Meeting per Klick, auf Wunsch nur die eigene **Arbeitszeit** ± Puffer sichtbar (Termine außerhalb erweitern den Bereich); zusätzlich als **Kalender-Leiste** rechts (Agenda der nächsten 7 Tage), anpinnbar neben Mail & Co. |
 | **Editor** | TipTap-WYSIWYG: Schriftarten, Farben, Tabellen, Bilder (inline/cid), Links, Vorlagen, Nur-Text-Modus |
 | **Signaturen** | **HTML** (im Editor bearbeitbar) und **RAW** (Quelltext wird byte-genau angehängt) – pro Konto/Absender, Standard für Neu/Antwort |
 | **S/MIME** | Signieren, Verschlüsseln, Prüfen, Entschlüsseln; .p12/.pfx-Import; Empfängerzertifikate werden automatisch gesammelt |
-| **KI (Ollama)** | Umschreiben, formeller/freundlicher, kürzen/erweitern, Rechtschreibung, Übersetzen, Betreff vorschlagen, Zusammenfassen, Antwort vorschlagen, freie Anweisung – alles lokal; Zusammenfassen, Antwort und Aufgaben auch für ganze Unterhaltungen; **KI-Chat** für freie Fragen – global (auf Wunsch mit Postfach-Suche und Quellen), zu einer Mail oder zu einem ganzen Verlauf |
+| **KI (Ollama)** | Umschreiben, formeller/freundlicher, kürzen/erweitern, Rechtschreibung, Übersetzen, Betreff vorschlagen, Zusammenfassen, Antwort vorschlagen, freie Anweisung – alles lokal; Zusammenfassen, Antwort und Aufgaben auch für ganze Unterhaltungen; **KI-Chat** für freie Fragen – global (auf Wunsch mit Postfach-Suche und Quellen), zu einer Mail oder zu einem ganzen Verlauf; statt Ollama auch jede OpenAI-kompatible API, welche Modelle wählbar sind, legt die Administration fest |
 | **Frag Tellr** | Der KI-Chat durchsucht auf Wunsch neben Postfach und Wiki auch Notizen, Team-Chat, Aufgaben aller Quellen und den Kalender – Quellen im Chat wählbar, jede Aussage mit klickbarem Treffer (Hook `knowledgeSources`); **Antwortvorschläge mit Wissen** aus früheren eigenen Antworten und Wissensquellen; **Wochenrückblick** „Was war diese Woche?“ mit wählbarem Zeitraum, Quellen und Postfächern (Hook `reviewSources`) |
 | **KI-Triage** | Neue Mails automatisch nach **Priorität** (hoch/normal/niedrig) und **Kategorie** einordnen: Etikett in der Liste, Filter „Wichtig“, nach Priorität sortieren/filtern, Begründung in der Leseansicht, Korrektur per Klick, als erledigt markieren, eigene Kategorien und Regeln, Webhook `mail.triage` – *Einstellungen → KI-Triage* |
 | **Cloud-Anhänge** | Aus OneDrive / Google Drive / Nextcloud anhängen oder als Freigabelink einfügen; Mail-Anhänge in der Cloud speichern |
 | **Office-Editor** | Word-, Excel-, PowerPoint- und OpenDocument-Dateien aus OneDrive, Google Drive und Nextcloud direkt in Tellr bearbeiten – **gemeinsam in Echtzeit** mit Kolleginnen und Kollegen (Collabora Online, optional) – siehe [Office-Editor](#office-editor) |
 | **Benachrichtigungen** | Echtzeit (SSE), Desktop-Benachrichtigungen, Web Push (auch bei geschlossenem Tab), Terminerinnerungen |
-| **Mehrbenutzer & Admin** | Anmeldung per **SSO (OpenID Connect)**, z. B. Authentik oder Keycloak, Benutzerverwaltung (anlegen, sperren, Rollen, Passwort-Reset mit Änderungspflicht, 2FA zurücksetzen, überall abmelden), Richtlinien (2FA-Pflicht, Registrierung, Sitzungsdauer, erlaubte Kontotypen, max. Konten), Audit-Log, System-Übersicht |
-| **Profil & Sicherheit** | Profilbild und Stammdaten, **Arbeitszeiten** (für Terminsuche, Buchungsseiten und Kalenderansicht), Passwort, **2FA per TOTP** (Authenticator-App) mit Wiederherstellungscodes, aktive Sitzungen/Geräte verwalten, Datenexport |
+| **Mehrbenutzer & Admin** | Anmeldung per **SSO (OpenID Connect)**, z. B. Authentik oder Keycloak, Benutzerverwaltung (anlegen, sperren, Passwort-Reset mit Änderungspflicht, 2FA zurücksetzen, überall abmelden), **Rollen** mit Modul-Berechtigungen (Anbindung einrichten bzw. verwalten) neben den Super-Admins, Richtlinien (2FA-Pflicht, Registrierung, Sitzungsdauer, erlaubte Kontotypen, max. Konten, Links in der Desktop-App), **KI-Modelle** global und je Benutzer freigeben, Module ein-/ausschalten, Audit-Log, System-Übersicht |
+| **Profil & Sicherheit** | Profilbild und Stammdaten, **Arbeitszeiten** (für Terminsuche, Buchungsseiten und Kalenderansicht), Passwort, **2FA per TOTP** (Authenticator-App) mit Wiederherstellungscodes, aktive Sitzungen/Geräte verwalten, Datenexport, **Sichern & Übertragen** (eigene Konfiguration als Datei exportieren und in derselben oder einer anderen Instanz wieder einspielen, Zugangsdaten nur mit Passphrase und dann verschlüsselt; Admins sichern so auch System und alle Benutzer) |
 | **API** | REST-API für alle Funktionen, persönliche **API-Tokens** mit Scopes (read/write/admin), interaktive Doku (OpenAPI/Swagger) unter `/api/docs`, **Webhooks** mit HMAC-Signatur (z. B. für n8n, Node-RED) |
 | **mailcow** | Admin: Postfächer, Domains, Aliasse, Quarantäne, Provisionierung (Postfach + Tellr-Konto in einem Schritt). Benutzer: Kontingent, Wegwerf-Adressen, App-Passwörter, Quarantäne, Passwort ändern. Kontotyp „mailcow“ richtet IMAP/SMTP + SOGo-Kalender/Kontakte automatisch ein |
-| **Team-Chat** | Direktnachrichten und Gruppen zwischen Tellr-Benutzern in Echtzeit (SSE): WYSIWYG-Eingabe mit Markdown-Kürzeln, @-Erwähnungen (Personen, @all), Dateien & Bilder, Antworten, Reaktionen, Bearbeiten/Löschen, Lesebestätigungen, „schreibt …“, Online-Status, Suche, Stummschalten/Anheften, Web Push, Webhook `chat.message`, **Threads**, **Umfragen und Terminabstimmungen**, **Sprachnachrichten** (mit Wellenform, 1×/1,5×/2×), **Statusnachricht mit Ablauf** (optional automatisch „Im Termin bis …“ bzw. „Im Gespräch“); zusätzlich **Mattermost, Nextcloud Talk und Microsoft Teams** in derselben Oberfläche |
-| **Anrufe** | Audio- und Videoanrufe im Team-Chat (direkt und in Gruppen) über einen selbst gehosteten LiveKit-Server: **Bildschirmfreigabe**, gemeinsames **Whiteboard** (Excalidraw, als Bild in den Chat stellbar), Klingeln mit Annehmen/Ablehnen, Web Push, verpasste Anrufe mit „Zurückrufen“, Anruf-Karte mit Dauer im Verlauf, verkleinerbares Anruf-Fenster, Hintergrund weichzeichnen oder ersetzen, für alle beenden; weitere Personen dazuholen, **Gäste ohne Konto** per Link mit Wartebereich, **Meeting-Links im Kalender**, optional **Aufzeichnung** (LiveKit Egress, MP4 oder nur Ton) mit **Transkript, Zusammenfassung und Aufgaben** |
+| **Team-Chat** | Direktnachrichten und Gruppen zwischen Tellr-Benutzern in Echtzeit (SSE): WYSIWYG-Eingabe mit Markdown-Kürzeln, @-Erwähnungen (Personen, @all), Dateien & Bilder, Antworten, Reaktionen, Bearbeiten/Löschen, Lesebestätigungen, „schreibt …“, Online-Status, Suche, Stummschalten/Anheften, Web Push, Webhook `chat.message`, **Threads**, **Umfragen und Terminabstimmungen**, **Sprachnachrichten** (mit Wellenform, 1×/1,5×/2×), **Statusnachricht mit Ablauf** (optional automatisch „Im Termin bis …“ bzw. „Im Gespräch“), **als ungelesen** oder **wichtig** markieren (Unterhaltung oder einzelne Nachricht, Filter „Wichtig“), Suche eingrenzbar auf eine Unterhaltung oder eine Person; zusätzlich **Mattermost, Nextcloud Talk und Microsoft Teams** in derselben Oberfläche |
+| **Anrufe** | Audio- und Videoanrufe im Team-Chat (direkt und in Gruppen) über einen selbst gehosteten LiveKit-Server: **Bildschirmfreigabe**, gemeinsames **Whiteboard** (Excalidraw, als Bild in den Chat stellbar), Klingeln mit Annehmen/Ablehnen, Web Push, verpasste Anrufe mit „Zurückrufen“, Anruf-Karte mit Dauer im Verlauf, verkleinerbares Anruf-Fenster, Hintergrund weichzeichnen oder ersetzen, Gesichter in den Kacheln automatisch mittig, **Hand heben**, Ansichten (Auto, Galerie, Sprecher, Fokus, eigenes Bild aus), Zoom in Freigaben, Chat der Unterhaltung neben dem Video, für alle beenden; weitere Personen dazuholen, **Gäste ohne Konto** per Link mit Wartebereich, **Meeting-Links im Kalender**, optional **Aufzeichnung** (LiveKit Egress, MP4 oder nur Ton) mit **Transkript, Zusammenfassung und Aufgaben** |
 | **Mail-Archiver** | Archiv durchsuchen (Volltext, Zeitraum, Konto, Ordner), Mails lesen, Anhänge/.eml laden, aus dem Archiv weiterleiten oder antworten – per persönlichem API-Schlüssel |
 | **Paperless-ngx** | Eigener Bereich zum Durchsuchen, Ansehen und Versenden per Mail; im Editor Dokumente per Volltext, Korrespondent, Typ und Tag suchen und **anhängen** (Archiv-PDF oder Original) oder als **Freigabelink** mit Ablaufdatum einfügen; Mail-Anhänge per Klick **an Paperless übergeben** (Titel, Korrespondent, Dokumenttyp, Tags optional) – per persönlichem API-Token |
 | **BookStack** | Bereich **Wiki**: Bücher, Kapitel und Seiten durchblättern, durchsuchen und lesen, Seiten per Mail senden (Link oder Inhalt); Wiki-Treffer in der Befehlspalette; im Editor und im Team-Chat **Seitenlinks einfügen**; im **KI-Chat** das Wiki als Quelle („Wiki“) mit klickbaren Zitaten – per persönlichem API-Token |
@@ -52,9 +52,9 @@ Läuft als ein Docker-Container.
 | **Aufgaben-Board** | Aufgabenlisten als Kanban-Board; Tellr-eigene Listen mit Offen / In Arbeit / Erledigt, Drag & Drop und eigener Reihenfolge, Ansicht je Liste gemerkt |
 | **Server-Sicherung** | Automatische, verschlüsselte Sicherung der ganzen Installation (Datenbank, Uploads, Chat-Dateien, Schlüssel) nach Zeitplan oder auf Knopfdruck – lokal, per WebDAV (z. B. Nextcloud) oder auf S3-kompatiblen Speicher, mit Aufbewahrung, Verlauf und Push bei Fehlern; Wiederherstellung offline per Skript – siehe [Server-Sicherung](#server-sicherung) |
 | **Mandanten** | Mehrere abgeschottete Firmen oder Teams in einer Instanz: Benutzer sehen und erreichen im Chat, bei Anrufen, in Gruppen, Team-Postfächern und in der Zeiterfassung nur ihren Mandanten; Zuordnung neuer Benutzer über die (bestätigte) E-Mail-Domain; **Mandanten-Admins** verwalten die Benutzer ihres Mandanten; als Modul abschaltbar – siehe [Mandanten](#mandanten) |
-| **Oberfläche** | Modernes, responsives Design (Desktop, Tablet, Smartphone mit eigener Mobil-Navigation), Hell/Dunkel/System, Befehlspalette (Strg/⌘+K), einklappbare Seitenleiste, installierbar als PWA oder als [Desktop-App](#desktop-app) |
+| **Oberfläche** | Modernes, responsives Design (Desktop, Tablet, Smartphone mit eigener Mobil-Navigation), Hell/Dunkel/System, Befehlspalette (Strg/⌘+K), einklappbare Seitenleiste, installierbar als PWA oder als [Desktop-App](#desktop-app) (Links dort im Browser, in einer abgeschotteten Sandbox oder nach Rückfrage öffnen); **Einrichtungsassistent** führt neue Benutzer durch alle persönlichen Einstellungen, mit Rundgang durch Bereiche, Seitenleiste und Schnellaktionen |
 | **Suche** | Lokaler Volltext-Index (Meilisearch) über alle Konten: Treffer in wenigen Millisekunden, Suche beim Tippen, tippfehlertolerant, Hervorhebung, Suchbefehle (`from:`, `to:`, `has:attachment`, `is:unread`, `in:sent`, `after:`/`before:` …), Mail-Treffer direkt in der Befehlspalette |
-| **Komfort** | Senden rückgängig machen, später senden, Entwürfe automatisch speichern, Tastaturkürzel, Dunkelmodus, PWA, Tracking-Schutz (externe Inhalte blockiert), Vorlagen/Textbausteine, Mehrbenutzer, mailto:-Links öffnen den Tellr-Editor (auch als Standard-Mailprogramm im Browser festlegbar) |
+| **Komfort** | Senden rückgängig machen, später senden, Entwürfe automatisch speichern, **„Nicht gesendet“**: fehlgeschlagene Sendungen mit Hinweis in der Navigation, eigener Ansicht und Bearbeiten/Erneut senden/Verwerfen, Mailinhalt hell oder dunkel (Einstellung + Sonne/Mond je Nachricht), Tastaturkürzel, Dunkelmodus, PWA, Tracking-Schutz (externe Inhalte blockiert), Vorlagen/Textbausteine, Mehrbenutzer, mailto:-Links öffnen den Tellr-Editor (auch als Standard-Mailprogramm im Browser festlegbar) |
 
 ---
 
@@ -133,6 +133,15 @@ setzen, wenn der Port zusätzlich direkt erreichbar ist.
 Caddy: `tellr.example.com { reverse_proxy 127.0.0.1:8080 { flush_interval -1 } }` (WebSockets ohne weitere Angaben)
 
 ---
+
+## Einrichtungsassistent
+
+Neue Benutzer landen nach der ersten Anmeldung im **Einrichtungsassistenten** (`/onboarding`): Schritt für Schritt
+durch alle persönlichen Einstellungen der eingeschalteten Module – Konten, Signaturen, Profil, Chat, KI … –, jeweils
+mit kurzer Erklärung und dem passenden Einstellungsabschnitt direkt eingebettet. Erledigtes hakt Tellr automatisch
+ab, Übersprungenes bleibt als Erinnerung links oben unter der Suche. Zum Schluss gibt es einen Rundgang durch die
+Bereiche, die Seitenleiste rechts und die Schnellaktionen. Fortsetzen oder zurücksetzen unter
+*Einstellungen → Einrichtung*. Bestehende Konten werden beim Update nicht in den Assistenten geschickt.
 
 ## Konten einrichten
 
@@ -229,6 +238,11 @@ Das Modell lässt sich pro Benutzer in *Einstellungen → KI-Assistent* wählen.
 nie die eigene Infrastruktur (sofern das LLM lokal läuft).
 
 Empfehlungen: `llama3.1:8b`, `qwen2.5:7b`, `mistral-nemo` (gutes Deutsch), mit GPU auch größere Modelle.
+
+**Modellfreigabe:** Unter *Admin → KI-Modelle* (nur Super-Admins) legt die Administration fest, welche Modelle
+zur Auswahl stehen – global für alle und als Ausnahme je Benutzer (erben, alle oder eine eigene Liste). Der Server
+erzwingt die Freigabe bei allen KI-Funktionen, auch für Super-Admins. Modelle, die der KI-Server gerade nicht
+anbietet (etwa nach einem Wechsel des Anbieters), überspringt Tellr und nimmt das nächste erlaubte.
 
 ### KI-Chat
 
@@ -331,6 +345,13 @@ oder per Mehrfachauswahl → „Mit KI einordnen“.
   *Admin → Benutzer* (Filter „SSO noch nicht verknüpft“) die Konten ohne SSO-Verknüpfung durchsehen; im Bearbeiten-Dialog
   zeigt Tellr „E-Mail vom Benutzer selbst gewählt“ an. Wer eine fremde Adresse eingetragen haben könnte, bekommt eine
   von der Administration gesetzte Adresse (oder das Konto wird vor dem Einschalten von SSO verknüpft bzw. geprüft).
+- **Rollen:** Unter *Admin → Rollen* lassen sich Rechte gezielt vergeben, ohne jemanden zum Super-Admin zu machen –
+  etwa Benutzer verwalten oder je Modul die Anbindung einrichten bzw. verwalten (z. B. mailcow, 3CX, Team-Postfächer).
+  Rollen werden in *Admin → Benutzer* angezeigt und dort direkt zugewiesen; wer Rollen vergeben darf, kann nur
+  Rechte weitergeben, die er selbst hat.
+- **Links in der Desktop-App:** Unter *Admin → Richtlinien → Links* legt die Administration fest, wie
+  [Tellr Desktop](#desktop-app) Links auf fremde Seiten öffnet (Browser, Sandbox oder nachfragen) und ob Benutzer
+  das selbst ändern dürfen.
 - **Audit-Log:** Anmeldungen (auch fehlgeschlagene), 2FA-Änderungen, Admin-Aktionen, Tokens und Konten werden
   protokolliert (Aufbewahrung 365 Tage).
 - **Module:** Unter *Admin → Module* lassen sich Module ein- und ausschalten (z. B. Chat, Anrufe, KI-Triage, 3CX).
@@ -405,6 +426,11 @@ stummgeschalteten Unterhaltungen.
 Benachrichtigungen (Hinweis, Desktop, Ton, Web Push) stellt jeder unter *Einstellungen → Chat* ein; eine
 Desktop-Benachrichtigung kommt auch, wenn Tellr zwar sichtbar, aber nicht das aktive Fenster ist. Ungelesene
 Nachrichten zählt ein Badge an **Chat**, ungelesene Mails im Sammel-Posteingang eines an **Mail**.
+Unterhaltungen lassen sich **als ungelesen** markieren, Unterhaltungen und einzelne Nachrichten als **wichtig**
+(Filter „Wichtig“); aus jeder Nachricht entsteht per Vorlage (Rückruf, Antworten, Nachfassen, Erledigen) eine
+Aufgabe in der Liste „Chat“, die an der Nachricht und im Kopf der Unterhaltung angezeigt wird. Markierungen und
+Aufgaben speichert nur Tellr – auch bei Mattermost, Talk und Teams. Die **Suche** lässt sich auf eine Unterhaltung
+(Lupe im Kopf) oder eine Person eingrenzen.
 Abschalten für die ganze Instanz: `TELLR_DISABLED_MODULES=chat`.
 
 **Mattermost, Nextcloud Talk & Teams:** Zusätzlich kann jeder Benutzer unter *Einstellungen → Chat → Verbundene Dienste*
@@ -423,6 +449,10 @@ Zeichnung als Bild in die Unterhaltung) und Verkleinern, um Tellr währenddessen
 Erkennung (MediaPipe) läuft nur im Browser, Modell und WASM liefert Tellr selbst aus. Wer den Anruf gestartet hat (bei
 Meetings auch, wer es angelegt hat), kann ihn über das Auflegen-Menü **für alle beenden** – auch Gäste werden getrennt.
 Direktanrufe enden nach 45 s ohne Antwort; wer nicht dabei war, sieht „Verpasster Anruf“ mit „Zurückrufen“.
+Weiter im Anruf: **Hand heben**, Ansicht wählen (Auto, Galerie, Sprecher, Fokus, eigenes Bild ausblenden), in
+Freigaben hineinzoomen (nur für einen selbst) und bei Anrufen aus einer Unterhaltung deren **Chat** neben dem Video,
+mit Hinweisen und Zähler am Chat-Knopf. Gesichter rücken in den Videokacheln automatisch in die Mitte – das eigene
+Kamerabild wird dafür im Browser ausgewertet, nur die Kopfposition geht an die anderen.
 
 **Personen und Gäste einladen** (Knopf 👤+ im Anruf):
 
@@ -706,7 +736,10 @@ damit nach Sekunden durchsuchbar –, danach werden Nachrichtentexte und Anhangn
 Tellr-Oberfläche für Linux, Windows und macOS: eigenes Fenster, Symbol im Infobereich mit Hinweis auf neue
 Nachrichten, Autostart und mailto:-Links aus dem System. Links auf andere Seiten öffnen im Standardbrowser des
 Systems – Chromium-Browser nehmen dafür das zuletzt aktive Profil, anders als eine installierte PWA, die immer
-ihr eigenes Profil verwendet. Die App lädt die Oberfläche vom Server; neue Tellr-Funktionen brauchen also kein
+ihr eigenes Profil verwendet. Alternativ öffnen sie in einer **Sandbox** (eigenes Fenster der App mit flüchtiger
+Sitzung, ohne Cookies, Anmeldungen und Downloads, mit Knopf „Im Browser öffnen“) oder Tellr fragt jedes Mal nach –
+einstellbar unter *Einstellungen → Allgemein*, Vorgabe unter *Admin → Richtlinien*.
+Die App lädt die Oberfläche vom Server; neue Tellr-Funktionen brauchen also kein
 App-Update. Web Push entfällt dort, Benachrichtigungen kommen, solange die App läuft.
 Pakete für alle Systeme gibt es unter [Releases](https://github.com/Man-in-Black/tellr-desktop/releases/latest).
 

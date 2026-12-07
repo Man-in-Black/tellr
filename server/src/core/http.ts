@@ -111,6 +111,8 @@ export async function apiFetch(url: string, opts: RequestOptions = {}): Promise<
     if (res.ok) return res;
 
     const text = await res.text().catch(() => '');
+    const blocked = cloudflareBlock(res, text, fullUrl);
+    if (blocked) throw new HttpError(502, blocked);
     let parsed: unknown = text;
     try {
       parsed = JSON.parse(text);
@@ -146,6 +148,23 @@ export async function apiBuffer(url: string, opts: RequestOptions = {}): Promise
     contentType: res.headers.get('content-type') ?? 'application/octet-stream',
     headers: res.headers,
   };
+}
+
+/**
+ * Sperr- bzw. Prüfseite einer vorgeschalteten Cloudflare (Firewall-/WAF-Regel, IP-Sperre, Bot-Schutz) statt einer
+ * Antwort des eigentlichen Dienstes. Ohne diese Erkennung erschiene das als „keine Berechtigung“ und sähe nach
+ * fehlenden Rechten des Tokens aus, obwohl die Anfrage den Dienst nie erreicht hat. `Server: cloudflare` allein reicht
+ * nicht (tragen auch durchgereichte Antworten des Dienstes) – erst Cloudflares eigene Seite bzw. `cf-mitigated`.
+ */
+export function cloudflareBlock(res: Pick<Response, 'status' | 'headers'>, text: string, url: string): string | null {
+  if (res.status !== 403) return null;
+  if (!/cloudflare/i.test(res.headers.get('server') ?? '')) return null;
+  const challenge = /challenge/i.test(res.headers.get('cf-mitigated') ?? '') || /cf-chl-|challenge-platform/i.test(text);
+  if (!challenge && !/cf-error-details|Attention Required! \| Cloudflare|you have been blocked/i.test(text)) return null;
+  const host = new URL(url).host;
+  const ray = res.headers.get('cf-ray')?.split('-')[0];
+  const what = challenge ? 'verlangt von diesem Tellr-Server eine Browser-Prüfung' : 'blockiert Anfragen dieses Tellr-Servers';
+  return `Cloudflare vor ${host} ${what} – die Anfrage hat den Dienst nicht erreicht. Bitte in Cloudflare eine Ausnahme für die Adresse des Tellr-Servers einrichten${ray ? ` (Ray-ID ${ray})` : ''}.`;
 }
 
 /** Google meldet Ratenbegrenzung teils als 403 (rateLimitExceeded/userRateLimitExceeded) statt 429 */

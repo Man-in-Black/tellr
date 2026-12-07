@@ -179,6 +179,39 @@ export function getBackend(): LlmBackend {
   return cached.backend;
 }
 
+/** Modellliste kurz zwischenspeichern, damit nicht jede KI-Anfrage den Server danach fragt */
+const MODELS_TTL_MS = 60_000;
+const MODELS_FAILED_TTL_MS = 15_000;
+let modelCache: { key: string; at: number; ttl: number; names: Promise<Set<string> | null> } | null = null;
+
+/**
+ * Namen der Modelle auf dem KI-Server. null, wenn die Liste nicht abrufbar ist – dann wird nichts aussortiert,
+ * und der eigentliche Aufruf liefert die aussagekräftigere Fehlermeldung.
+ */
+export function availableModels(): Promise<Set<string> | null> {
+  const ai = config.ai;
+  const key = `${ai.backend}|${ai.baseUrl}|${ai.apiKey}`;
+  const now = Date.now();
+  if (modelCache?.key === key && now - modelCache.at < modelCache.ttl) return modelCache.names;
+  const entry: NonNullable<typeof modelCache> = { key, at: now, ttl: MODELS_TTL_MS, names: Promise.resolve(null) };
+  entry.names = getBackend()
+    .listModels()
+    .then(
+      (list) => new Set(list.map((m) => m.name)),
+      () => {
+        entry.ttl = MODELS_FAILED_TTL_MS;
+        return null;
+      },
+    );
+  modelCache = entry;
+  return entry.names;
+}
+
+/** Liegt das Modell auf dem Server? Ollama nimmt „name“ auch für „name:latest“. Ohne Liste: ja. */
+export function isModelAvailable(known: Set<string> | null, model: string): boolean {
+  return !known || known.has(model) || (!model.includes(':') && known.has(`${model}:latest`));
+}
+
 /** Komplette (nicht gestreamte) Antwort */
 export async function chatComplete(model: string, messages: ChatMessage[], opts: ChatOptions): Promise<string> {
   let out = '';

@@ -8,6 +8,7 @@ import { config } from '../../config.js';
 import { getDb, kv } from '../../core/db.js';
 import { AppError } from '../../core/errors.js';
 import { users } from '../../core/users.js';
+import { availableModels, isModelAvailable } from './backends.js';
 
 const KV_SCOPE = 'ai';
 const KV_GLOBAL = 'allowed-models';
@@ -91,20 +92,28 @@ function noModels(): never {
   throw new AppError(403, 'ai_no_models', 'Für dich ist kein KI-Modell freigegeben – bitte an die Administration wenden');
 }
 
-/** Standardmodell für diesen Benutzer (ohne seine eigene Wahl): Server-Standard, sonst das erste freigegebene */
-export function defaultModelFor(userId: string, allowed = modelAccess.allowedFor(userId)): string {
+/**
+ * Standardmodell für diesen Benutzer (ohne seine eigene Wahl): Server-Standard, sonst das erste freigegebene,
+ * das auf dem KI-Server liegt (`known`, null = unbekannt).
+ */
+export function defaultModelFor(userId: string, allowed = modelAccess.allowedFor(userId), known: Set<string> | null = null): string {
   if (isAllowed(allowed, config.ai.model)) return config.ai.model;
-  return allowed?.[0] ?? noModels();
+  if (!allowed?.length) return noModels();
+  return allowed.find((m) => isModelAvailable(known, m)) ?? allowed[0];
 }
 
 /**
  * Modell für einen KI-Aufruf: das erste freigegebene aus den Wünschen (Anfrage, Modul-Einstellung …), dann die
- * Wahl des Benutzers, dann sein Standardmodell. Wirft 403, wenn für ihn gar kein Modell freigegeben ist.
+ * Wahl des Benutzers, dann sein Standardmodell. Übersprungen wird auch, was auf dem KI-Server nicht (mehr) liegt –
+ * etwa ein Ollama-Modell aus den Einstellungen nach dem Wechsel zu einem anderen Anbieter. Wirft 403, wenn für
+ * den Benutzer gar kein Modell freigegeben ist.
  */
-export function resolveModel(userId: string, ...wanted: (string | null | undefined)[]): string {
+export async function resolveModel(userId: string, ...wanted: (string | null | undefined)[]): Promise<string> {
   const allowed = modelAccess.allowedFor(userId);
+  if (allowed?.length === 0) noModels();
+  const known = await availableModels();
   for (const m of [...wanted, users.getSettings(userId).ai.model]) {
-    if (m && isAllowed(allowed, m)) return m;
+    if (m && isAllowed(allowed, m) && isModelAvailable(known, m)) return m;
   }
-  return defaultModelFor(userId, allowed);
+  return defaultModelFor(userId, allowed, known);
 }

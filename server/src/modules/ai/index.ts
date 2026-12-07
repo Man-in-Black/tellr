@@ -208,7 +208,7 @@ export default defineModule({
       requireEnabled();
       const body = parse(requestSchema, req.body) as AiRequest;
       const settings = users.getSettings(req.user.id);
-      const model = resolveModel(req.user.id, body.model);
+      const model = await resolveModel(req.user.id, body.model);
       const messages = buildMessages(body, settings.ai.defaultLanguage || 'Deutsch');
 
       const controller = new AbortController();
@@ -263,7 +263,7 @@ export default defineModule({
     app.post('/reply-context', { config: aiRateLimit('reply-context') }, async (req, reply): Promise<AiReplyContextResult> => {
       requireEnabled();
       const body = parse(replyContextSchema, req.body) as AiReplyContextRequest;
-      const model = resolveModel(req.user.id, body.model);
+      const model = await resolveModel(req.user.id, body.model);
       const controller = new AbortController();
       reply.raw.on('close', () => {
         if (!reply.raw.writableFinished) controller.abort();
@@ -310,7 +310,7 @@ export default defineModule({
       requireEnabled();
       const body = parse(chatSchema, req.body) as AiChatRequest;
       const settings = users.getSettings(req.user.id);
-      const model = resolveModel(req.user.id, body.model);
+      const model = await resolveModel(req.user.id, body.model);
       const language = settings.ai.defaultLanguage || 'Deutsch';
       const history = trimHistory(body.messages);
 

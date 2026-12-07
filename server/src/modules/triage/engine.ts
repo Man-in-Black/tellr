@@ -329,7 +329,7 @@ export class TriageQueue {
     // freigegeben, still überspringen – ein Fehler würde wie ein Ausfall des KI-Servers die Warteschlange anhalten.
     let model: string;
     try {
-      model = resolveModel(job.userId, settings.model);
+      model = await resolveModel(job.userId, settings.model);
     } catch {
       this.log.debug({ userId: job.userId }, 'KI-Triage: für den Benutzer ist kein Modell freigegeben');
       return;

@@ -82,7 +82,7 @@ export function AiSettings() {
           )}
           {settings.ai.model && !status?.models.includes(settings.ai.model) && (
             <option value={settings.ai.model}>
-              {settings.ai.model} ({status?.restricted ? 'nicht freigegeben' : 'nicht mehr verfügbar'})
+              {settings.ai.model} ({status?.restricted ? 'nicht freigegeben' : 'nicht mehr verfügbar'} – es gilt der Server-Standard)
             </option>
           )}
         </Select>

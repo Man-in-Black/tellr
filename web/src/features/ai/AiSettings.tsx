@@ -57,7 +57,10 @@ export function AiSettings() {
         ) : null}
       </div>
 
-      <Field label="Modell" hint="Server-Standard = vom Administrator festgelegtes Modell">
+      <Field
+        label="Modell"
+        hint={status?.restricted ? 'Zur Auswahl stehen die von der Administration freigegebenen Modelle.' : 'Server-Standard = vom Administrator festgelegtes Modell'}
+      >
         <Select value={settings.ai.model ?? ''} onChange={(e) => save({ model: e.target.value || null })}>
           <option value="">Server-Standard{status?.model ? ` (${status.model})` : ''}</option>
           {groupModels(status?.modelDetails ?? (status?.models ?? []).map((name) => ({ name }))).map((g) =>
@@ -78,7 +81,9 @@ export function AiSettings() {
             ),
           )}
           {settings.ai.model && !status?.models.includes(settings.ai.model) && (
-            <option value={settings.ai.model}>{settings.ai.model} (nicht mehr verfügbar)</option>
+            <option value={settings.ai.model}>
+              {settings.ai.model} ({status?.restricted ? 'nicht freigegeben' : 'nicht mehr verfügbar'})
+            </option>
           )}
         </Select>
       </Field>

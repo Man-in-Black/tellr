@@ -1,11 +1,12 @@
 import { lazy } from 'react';
-import { BotMessageSquare, Sparkles } from 'lucide-react';
+import { Bot, BotMessageSquare, Sparkles } from 'lucide-react';
 import type { WebModule } from '@/modules/types';
 import { AiComposerButton } from './AiComposerButton';
 import { AiConversationActions } from './AiConversationActions';
 import { AiMessageActions } from './AiMessageActions';
 import { AiSettings } from './AiSettings';
 import { AI_PANEL_ID } from './chat-store';
+import { ModelAccessSection } from './ModelAccessSection';
 
 const AiChatPanel = lazy(() => import('./AiChatPanel'));
 
@@ -48,6 +49,8 @@ const mod: WebModule = {
       },
     },
   ],
+  // Nur Super-Admins (ohne permission): welche Modelle Benutzer wählen dürfen
+  admin: [{ id: 'ai-models', label: 'KI-Modelle', icon: Bot, order: 16, component: ModelAccessSection }],
 };
 
 export default mod;

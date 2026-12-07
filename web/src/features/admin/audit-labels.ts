@@ -74,6 +74,7 @@ const LABELS: Record<string, string> = {
   'meet.config_updated': 'Anruf-Anbindung (LiveKit) geändert',
   'meet.meeting_created': 'Meeting-Link angelegt',
   'meet.meeting_deleted': 'Meeting-Link gelöscht',
+  'ai.model_access_updated': 'KI-Modelle: Freigabe geändert',
   'backup.config_updated': 'Server-Sicherung: Einstellungen geändert',
   'backup.passphrase_changed': 'Server-Sicherung: Passphrase geändert',
   'backup.run_started': 'Server-Sicherung gestartet',

@@ -19,7 +19,9 @@ import { safeTimeZone } from '../../core/knowledge.js';
 import { buildChatSystem, formatSources, planSearch, searchMailbox, trimHistory } from './chat.js';
 import { collectReview, formatKnowledge, formatReview, pickSources, planKnowledgeSearch, registerCoreSources, reviewLabel, reviewSourceInfos, searchSources, sourceInfos, toKnowledgeItems } from './knowledge.js';
 import { BACKGROUND_MAX, buildReplyContext } from './reply-context.js';
-import { chatStore, migrations } from './store.js';
+import { chatStore, migrations as chatMigrations } from './store.js';
+import { accessMigrations, defaultModelFor, modelAccess, resolveModel } from './access.js';
+import { modelAccessRoutes, modelAccessConfigSections } from './access-routes.js';
 
 let pruneTimer: NodeJS.Timeout | null = null;
 
@@ -159,7 +161,8 @@ export default defineModule({
   get features() {
     return config.ai.enabled ? ['ai'] : [];
   },
-  migrations,
+  migrations: [...chatMigrations, ...accessMigrations],
+  configSections: modelAccessConfigSections,
 
   init(ctx) {
     const log = ctx.log.child({ module: 'ai' });
@@ -179,22 +182,33 @@ export default defineModule({
       // Interne Adresse des KI-Servers und rohe Fehlermeldungen (Hostnamen, IPs, Ports) nur für Admins
       const admin = isAdminReq(req);
       const baseUrl = admin ? config.ai.baseUrl : undefined;
-      if (!config.ai.enabled) return { enabled: false, reachable: false, baseUrl, model: config.ai.model, models: [] };
+      // Nur die für diesen Benutzer freigegebenen Modelle; Standardmodell = das für ihn geltende
+      const allowed = modelAccess.allowedFor(req.user.id);
+      const restricted = allowed !== null;
+      let model: string | undefined;
       try {
-        const details = await getBackend().listModels();
-        return { enabled: true, reachable: true, baseUrl, model: config.ai.model, models: details.map((m) => m.name), modelDetails: details };
+        model = defaultModelFor(req.user.id, allowed) || undefined;
+      } catch {
+        model = undefined;
+      }
+      if (!config.ai.enabled) return { enabled: false, reachable: false, baseUrl, model, models: [], restricted };
+      try {
+        const details = (await getBackend().listModels()).filter((m) => !allowed || allowed.includes(m.name));
+        return { enabled: true, reachable: true, baseUrl, model, models: details.map((m) => m.name), modelDetails: details, restricted };
       } catch (err) {
         const error = admin ? (err as Error).message : 'Der KI-Server ist derzeit nicht erreichbar';
-        return { enabled: true, reachable: false, baseUrl, model: config.ai.model, models: [], error };
+        return { enabled: true, reachable: false, baseUrl, model, models: [], restricted, error };
       }
     });
+
+    modelAccessRoutes(app);
 
     /** Führt eine KI-Aktion aus und streamt das Ergebnis als text/plain */
     app.post('/run', { config: aiRateLimit('run') }, async (req, reply) => {
       requireEnabled();
       const body = parse(requestSchema, req.body) as AiRequest;
       const settings = users.getSettings(req.user.id);
-      const model = body.model || settings.ai.model || config.ai.model;
+      const model = resolveModel(req.user.id, body.model);
       const messages = buildMessages(body, settings.ai.defaultLanguage || 'Deutsch');
 
       const controller = new AbortController();
@@ -249,8 +263,7 @@ export default defineModule({
     app.post('/reply-context', { config: aiRateLimit('reply-context') }, async (req, reply): Promise<AiReplyContextResult> => {
       requireEnabled();
       const body = parse(replyContextSchema, req.body) as AiReplyContextRequest;
-      const settings = users.getSettings(req.user.id);
-      const model = body.model || settings.ai.model || config.ai.model;
+      const model = resolveModel(req.user.id, body.model);
       const controller = new AbortController();
       reply.raw.on('close', () => {
         if (!reply.raw.writableFinished) controller.abort();
@@ -297,7 +310,7 @@ export default defineModule({
       requireEnabled();
       const body = parse(chatSchema, req.body) as AiChatRequest;
       const settings = users.getSettings(req.user.id);
-      const model = body.model || settings.ai.model || config.ai.model;
+      const model = resolveModel(req.user.id, body.model);
       const language = settings.ai.defaultLanguage || 'Deutsch';
       const history = trimHistory(body.messages);
 

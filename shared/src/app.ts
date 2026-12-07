@@ -519,6 +519,36 @@ export interface AiStatus {
   model?: string;
   models: string[];
   modelDetails?: AiModelInfo[];
+  /** Die Administration hat die wählbaren Modelle eingeschränkt (models enthält nur die freigegebenen) */
+  restricted?: boolean;
+  error?: string;
+}
+
+/**
+ * Welche Modelle ein Benutzer wählen darf: 'inherit' = wie die globale Freigabe, 'all' = alle Modelle des
+ * KI-Servers, Liste = nur diese Modelle.
+ */
+export type AiUserModelRule = 'inherit' | 'all' | string[];
+
+export interface AiModelAccessUser {
+  id: string;
+  name: string;
+  email: string;
+  isAdmin: boolean;
+  isGuest: boolean;
+  disabled: boolean;
+  rule: AiUserModelRule;
+}
+
+/** Admin → KI-Modelle */
+export interface AiModelAccessView {
+  /** Globale Freigabe: null = alle Modelle des KI-Servers */
+  global: string[] | null;
+  users: AiModelAccessUser[];
+  /** Auf dem KI-Server installierte Modelle (leer, wenn er nicht erreichbar ist) */
+  available: AiModelInfo[];
+  /** Standardmodell aus „Dienste & Anmeldung“ */
+  defaultModel: string;
   error?: string;
 }
 

@@ -87,7 +87,9 @@ export default function AiChatPanel() {
 
   const status = useQuery({ queryKey: ['ai', 'status'], queryFn: () => api<AiStatus>('/ai/status'), staleTime: 60_000 });
   const models = status.data?.models ?? [];
-  const defaultModel = defaults.model || status.data?.model;
+  // Eigene Wahl nur, solange die Administration sie freigibt (der Server weicht sonst ohnehin aus)
+  const ownModel = defaults.model && (!status.data?.restricted || models.includes(defaults.model)) ? defaults.model : undefined;
+  const defaultModel = ownModel || status.data?.model;
   const sendOpts = { model: defaults.model, search: searching, knowledgeSources: activeSources.map((k) => k.id) };
 
   useEffect(() => {

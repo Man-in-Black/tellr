@@ -17,6 +17,7 @@ import { runInBackground } from '../../core/background.js';
 import { htmlToText } from '../../core/mime.js';
 import type { ModuleContext } from '../../core/module.js';
 import { users } from '../../core/users.js';
+import { resolveModel } from '../ai/access.js';
 import { chatComplete, getBackend, type ChatMessage } from '../ai/backends.js';
 import { failedStore, refKey, triageStore } from './store.js';
 
@@ -324,6 +325,15 @@ export class TriageQueue {
     const userSettings = users.getSettings(job.userId);
     const settings = getTriageSettings(userSettings);
     if (!job.manual && (!settings.enabled || settings.excludedAccounts.includes(job.accountId))) return;
+    // Nur von der Administration freigegebene Modelle (Admin → KI-Modelle). Ist für den Benutzer keines
+    // freigegeben, still überspringen – ein Fehler würde wie ein Ausfall des KI-Servers die Warteschlange anhalten.
+    let model: string;
+    try {
+      model = resolveModel(job.userId, settings.model);
+    } catch {
+      this.log.debug({ userId: job.userId }, 'KI-Triage: für den Benutzer ist kein Modell freigegeben');
+      return;
+    }
     if (!job.overwrite && triageStore.get(job)) {
       failedStore.remove(job);
       return;
@@ -346,7 +356,6 @@ export class TriageQueue {
     run.subject = msg.subject || '(ohne Betreff)';
     run.from = msg.from?.name || msg.from?.address;
 
-    const model = settings.model || userSettings.ai.model || config.ai.model;
     run.model = model;
     const answer = await chatComplete(model, buildTriagePrompt(msg, settings, acc.email), {
       temperature: 0,

@@ -99,12 +99,15 @@ export function announceSend(accountId: string, subject: string, res: SendResult
   }
 }
 
-export async function retryJob(jobId: string) {
+/** Fehlgeschlagenen Auftrag erneut einreihen; `quiet` = ohne Erfolgsmeldung (Sammelaktion meldet selbst) */
+export async function retryJob(jobId: string, opts: { quiet?: boolean } = {}): Promise<boolean> {
   try {
     await api(`/mail/scheduled/${pathId(jobId)}/retry`, { method: 'POST' });
-    toast.info('Versand wird erneut versucht');
+    if (!opts.quiet) toast.info('Versand wird erneut versucht');
+    return true;
   } catch (err) {
     toast.error(errorMessage(err));
+    return false;
   }
 }
 

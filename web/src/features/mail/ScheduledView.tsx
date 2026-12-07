@@ -1,14 +1,18 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
 import { format } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { CalendarClock, PenLine, RotateCcw, Trash2, X } from 'lucide-react';
+import { CalendarClock, CircleCheck, PenLine, RotateCcw, Trash2, X } from 'lucide-react';
 import type { ScheduledSend } from '@tellr/shared';
 import { errorMessage } from '@/lib/api';
 import { useAccountMap } from '@/lib/queries';
 import { Badge, Button, ColorDot, EmptyState, Spinner, useConfirm } from '@/components/ui';
-import { fetchScheduled, mailKeys } from './api';
+import { mailKeys } from './api';
 import { cancelJob, discardJob, restoreInit, retryJob } from './compose/send';
 import { openComposer } from './compose/store';
+import { useScheduledSends } from './failed-sends';
 
 const STATUS: Record<ScheduledSend['status'], { label: string; color: string }> = {
   pending: { label: 'Geplant', color: '#2563eb' },
@@ -18,21 +22,47 @@ const STATUS: Record<ScheduledSend['status'], { label: string; color: string }> 
   cancelled: { label: 'Abgebrochen', color: '#6b7280' },
 };
 
-/** Geplanter / verzögerter Versand */
-export function ScheduledView() {
+/** Geplanter / verzögerter Versand; `only="failed"` = nur nicht gesendete Nachrichten (/mail/failed) */
+export function ScheduledView({ only }: { only?: 'failed' } = {}) {
   const qc = useQueryClient();
   const accounts = useAccountMap();
-  const { data, isLoading, error } = useQuery({ queryKey: mailKeys.scheduled, queryFn: fetchScheduled, refetchInterval: 30_000 });
+  const { data: all, isLoading, error } = useScheduledSends();
+  const data = only ? all?.filter((j) => j.status === only) : all;
+  const [retryingAll, setRetryingAll] = useState(false);
 
   const { confirm, dialog: confirmDialog } = useConfirm();
 
   const refresh = () => void qc.invalidateQueries({ queryKey: mailKeys.scheduled });
 
+  const failed = data?.filter((j) => j.status === 'failed') ?? [];
+  const retryAll = async () => {
+    setRetryingAll(true);
+    try {
+      let ok = 0;
+      for (const j of failed) if (await retryJob(j.id, { quiet: true })) ok++;
+      if (ok) toast.info(ok === 1 ? 'Versand wird erneut versucht' : `${ok} Nachrichten werden erneut gesendet`);
+    } finally {
+      setRetryingAll(false);
+      refresh();
+    }
+  };
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-surface">
-      <div className="border-b border-border px-4 py-3">
-        <h1 className="text-base font-semibold">Geplanter Versand</h1>
-        <div className="text-xs text-muted">Später gesendete und zurückgehaltene Nachrichten</div>
+      <div className="flex items-center gap-3 border-b border-border px-4 py-3">
+        <div className="min-w-0 flex-1">
+          <h1 className="text-base font-semibold">{only ? 'Nicht gesendet' : 'Geplanter Versand'}</h1>
+          <div className="text-xs text-muted">
+            {only
+              ? 'Nachrichten, deren Versand fehlgeschlagen ist – erneut senden, bearbeiten oder verwerfen'
+              : 'Später gesendete und zurückgehaltene Nachrichten'}
+          </div>
+        </div>
+        {failed.length > 1 && (
+          <Button size="sm" icon={<RotateCcw className="h-3.5 w-3.5" />} loading={retryingAll} onClick={() => void retryAll()}>
+            Alle erneut senden
+          </Button>
+        )}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {isLoading ? (
@@ -41,6 +71,13 @@ export function ScheduledView() {
           </div>
         ) : error ? (
           <EmptyState title="Fehler">{errorMessage(error)}</EmptyState>
+        ) : !data?.length && only ? (
+          <EmptyState icon={<CircleCheck />} title="Alles gesendet">
+            Es gibt keine fehlgeschlagenen Sendungen.{' '}
+            <Link to="/mail/scheduled" className="text-primary hover:underline">
+              Geplanter Versand
+            </Link>
+          </EmptyState>
         ) : !data?.length ? (
           <EmptyState icon={<CalendarClock />} title="Keine geplanten Nachrichten">
             Über „Später senden“ im Verfassen-Fenster lassen sich Nachrichten zeitversetzt verschicken.
@@ -50,68 +87,89 @@ export function ScheduledView() {
             const acc = accounts.get(j.accountId);
             const st = STATUS[j.status];
             return (
-              <div key={j.id} className="flex items-center gap-3 border-b border-border/60 px-4 py-3">
-                <ColorDot color={acc?.color} />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-medium">{j.subject || '(ohne Betreff)'}</div>
-                  <div className="truncate text-xs text-muted">
-                    an {j.to.map((a) => a.name || a.address).join(', ')} · {format(new Date(j.sendAt), "EEE, d. MMM yyyy 'um' HH:mm", { locale: de })}
+              <div key={j.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border/60 px-4 py-3">
+                <div className="flex min-w-[16rem] flex-1 items-center gap-3">
+                  <ColorDot color={acc?.color} />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium">{j.subject || '(ohne Betreff)'}</div>
+                    <div className="truncate text-xs text-muted">
+                      an {j.to.map((a) => a.name || a.address).join(', ')} · {format(new Date(j.sendAt), "EEE, d. MMM yyyy 'um' HH:mm", { locale: de })}
+                    </div>
+                    {j.error && (
+                      <div className="line-clamp-2 text-xs text-danger" title={j.error}>
+                        {j.error}
+                      </div>
+                    )}
                   </div>
-                  {j.error && <div className="truncate text-xs text-danger">{j.error}</div>}
                 </div>
-                <Badge color={st.color}>{st.label}</Badge>
-                {j.status === 'pending' && (
-                  <>
-                    <Button
-                      size="sm"
-                      icon={<PenLine className="h-3.5 w-3.5" />}
-                      onClick={async () => {
-                        const msg = await cancelJob(j.id);
-                        if (msg) openComposer(restoreInit(j.accountId, msg));
-                        refresh();
-                      }}
-                    >
-                      Bearbeiten
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      icon={<X className="h-3.5 w-3.5" />}
-                      onClick={async () => {
-                        await cancelJob(j.id);
-                        refresh();
-                      }}
-                    >
-                      Abbrechen
-                    </Button>
-                  </>
-                )}
-                {j.status === 'failed' && (
-                  <>
-                    <Button
-                      size="sm"
-                      icon={<RotateCcw className="h-3.5 w-3.5" />}
-                      onClick={async () => {
-                        await retryJob(j.id);
-                        refresh();
-                      }}
-                    >
-                      Erneut senden
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      icon={<Trash2 className="h-3.5 w-3.5" />}
-                      onClick={async () => {
-                        if (!(await confirm('Diese Nachricht verwerfen? Inhalt und Anhänge werden gelöscht.', { danger: true }))) return;
-                        await discardJob(j.id);
-                        refresh();
-                      }}
-                    >
-                      Verwerfen
-                    </Button>
-                  </>
-                )}
+                <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
+                  <Badge color={st.color}>{st.label}</Badge>
+                  {j.status === 'pending' && (
+                    <>
+                      <Button
+                        size="sm"
+                        icon={<PenLine className="h-3.5 w-3.5" />}
+                        onClick={async () => {
+                          const msg = await cancelJob(j.id);
+                          if (msg) openComposer(restoreInit(j.accountId, msg));
+                          refresh();
+                        }}
+                      >
+                        Bearbeiten
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon={<X className="h-3.5 w-3.5" />}
+                        onClick={async () => {
+                          await cancelJob(j.id);
+                          refresh();
+                        }}
+                      >
+                        Abbrechen
+                      </Button>
+                    </>
+                  )}
+                  {j.status === 'failed' && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon={<PenLine className="h-3.5 w-3.5" />}
+                        title="Zurück in den Editor holen"
+                        onClick={async () => {
+                          const msg = await cancelJob(j.id);
+                          if (msg) openComposer(restoreInit(j.accountId, msg));
+                          refresh();
+                        }}
+                      >
+                        Bearbeiten
+                      </Button>
+                      <Button
+                        size="sm"
+                        icon={<RotateCcw className="h-3.5 w-3.5" />}
+                        onClick={async () => {
+                          await retryJob(j.id);
+                          refresh();
+                        }}
+                      >
+                        Erneut senden
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon={<Trash2 className="h-3.5 w-3.5" />}
+                        onClick={async () => {
+                          if (!(await confirm('Diese Nachricht verwerfen? Inhalt und Anhänge werden gelöscht.', { danger: true }))) return;
+                          await discardJob(j.id);
+                          refresh();
+                        }}
+                      >
+                        Verwerfen
+                      </Button>
+                    </>
+                  )}
+                </div>
               </div>
             );
           })

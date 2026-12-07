@@ -7,7 +7,7 @@ import { useMemo, useState, type DragEvent, type MouseEvent as ReactMouseEvent, 
 import { Link, useNavigate } from 'react-router-dom';
 import { useQueryClient, type QueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { AlarmClock, AlertTriangle, ArrowDown, ArrowUp, CalendarClock, ChevronDown, ChevronRight, FolderPlus, Inbox, MailMinus, Pencil, Pin, PinOff, Settings, SlidersHorizontal, Star, Trash2, Users } from 'lucide-react';
+import { AlarmClock, AlertTriangle, ArrowDown, CircleAlert, ArrowUp, CalendarClock, ChevronDown, ChevronRight, FolderPlus, Inbox, MailMinus, Pencil, Pin, PinOff, Settings, SlidersHorizontal, Star, Trash2, Users } from 'lucide-react';
 import { DEFAULT_USER_SETTINGS, type AccountInfo, type FavoriteFolder, type FolderListResult, type MailFolder, type UserSettings } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { qk, useFeature, useSettings, useUpdateSettings } from '@/lib/queries';
@@ -21,6 +21,7 @@ import { UnifiedInboxDialog } from './components/UnifiedInboxDialog';
 import { openComposer } from './compose/store';
 import { MailTasksSection } from '@/features/tasks/mail-tasks';
 import { useDueFollowUpCount } from '@/features/mailtools/hooks';
+import { useFailedSendCount } from './failed-sends';
 
 export const DRAG_MIME = 'application/x-tellr-mail';
 /** Interne Drag-Typen zum Umsortieren (nur Kleinbuchstaben – dataTransfer.types ist kleingeschrieben) */
@@ -112,7 +113,7 @@ function saveCollapsed(s: Set<string>) {
   }
 }
 
-type Current = ListView | 'scheduled' | 'snoozed' | 'newsletters';
+type Current = ListView | 'scheduled' | 'failed' | 'snoozed' | 'newsletters';
 
 const FAVORITES_KEY = '__favorites';
 const TASKS_KEY = '__tasks';
@@ -219,6 +220,7 @@ export function MailSidebar({ current }: { current: Current }) {
   // Wiedervorlage & Newsletter (Modul mailtools)
   const mailtools = useFeature('mailtools');
   const dueFollowUps = useDueFollowUpCount();
+  const failedSends = useFailedSendCount();
 
   return (
     <aside className="flex h-full w-60 shrink-0 flex-col border-r border-border bg-surface">
@@ -228,6 +230,16 @@ export function MailSidebar({ current }: { current: Current }) {
         </Button>
       </div>
       <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-4 text-sm">
+        {failedSends > 0 && (
+          <SideLink
+            to="/mail/failed"
+            active={current === 'failed'}
+            icon={<CircleAlert className="h-4 w-4" />}
+            label="Nicht gesendet"
+            count={failedSends}
+            tone="danger"
+          />
+        )}
         <SideLink
           to="/mail/unified"
           active={isUnified && !isFlagged}
@@ -302,6 +314,7 @@ function SideLink({
   icon,
   label,
   count,
+  tone,
   onContextMenu,
   action,
 }: {
@@ -310,6 +323,8 @@ function SideLink({
   icon: React.ReactNode;
   label: string;
   count?: number;
+  /** 'danger' = rot hervorgehoben (z. B. fehlgeschlagener Versand) */
+  tone?: 'danger';
   onContextMenu?: (e: ReactMouseEvent) => void;
   /** Optionale Schaltfläche, die beim Überfahren rechts eingeblendet wird */
   action?: { label: string; icon: React.ReactNode; onClick: () => void };
@@ -320,12 +335,18 @@ function SideLink({
         to={to}
         className={cn(
           'flex items-center gap-2 rounded-md px-2 py-1.5 text-fg/90 hover:bg-hover',
-          active && 'bg-primary-soft font-medium text-primary hover:bg-primary-soft',
+          tone === 'danger' && 'font-medium text-danger',
+          active && (tone === 'danger' ? 'bg-danger/10 hover:bg-danger/10' : 'bg-primary-soft font-medium text-primary hover:bg-primary-soft'),
         )}
       >
-        <span className={cn('text-muted', active && 'text-primary')}>{icon}</span>
+        <span className={cn('text-muted', tone === 'danger' ? 'text-danger' : active && 'text-primary')}>{icon}</span>
         <span className="min-w-0 flex-1 truncate">{label}</span>
-        {!!count && <span className={cn('text-xs font-semibold text-primary', action && 'group-focus-within:invisible group-hover:invisible')}>{count}</span>}
+        {!!count &&
+          (tone === 'danger' ? (
+            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[10px] font-semibold tabular-nums text-white">{count}</span>
+          ) : (
+            <span className={cn('text-xs font-semibold text-primary', action && 'group-focus-within:invisible group-hover:invisible')}>{count}</span>
+          ))}
       </Link>
       {action && (
         <button

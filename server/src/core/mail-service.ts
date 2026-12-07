@@ -314,19 +314,20 @@ export class MailService {
   cancel(userId: string, jobId: string): OutgoingMessage {
     const row = getDb().prepare('SELECT * FROM scheduled_sends WHERE id = ? AND user_id = ?').get(jobId, userId) as ScheduledRow | undefined;
     if (!row) throw new NotFoundError('Geplanter Versand');
-    if (row.status !== 'pending') throw new BadRequestError('Die Nachricht wurde bereits verarbeitet');
+    // Fehlgeschlagene lassen sich ebenfalls zurückholen (zum Bearbeiten statt erneut senden)
+    if (row.status !== 'pending' && row.status !== 'failed') throw new BadRequestError('Die Nachricht wurde bereits verarbeitet');
     const msg = decryptJson<OutgoingMessage>(row.payload_enc);
     // Inhalt geht mit dieser Antwort an den Client (Entwurf wiederherstellen) – auf dem Server nicht weiter aufbewahren.
-    // Bedingung auf 'pending': Hat der Scheduler den Auftrag inzwischen übernommen, gilt er als verarbeitet.
+    // Bedingung auf den gelesenen Status: Hat der Scheduler den Auftrag inzwischen übernommen, gilt er als verarbeitet.
     const r = getDb()
       // Abgebrochene Aufträge zählen nicht mehr zum Kontingent und bleiben bis 7 Tage nach send_at stehen → Betreff und
       // Empfängerliste kürzen, damit Planen + Abbrechen den Datenträger nicht füllen kann
       .prepare(
         `UPDATE scheduled_sends SET status = 'cancelled', payload_enc = ?, subject = substr(subject, 1, 300),
            recipients_json = CASE WHEN length(recipients_json) > 4000 THEN '[]' ELSE recipients_json END
-         WHERE id = ? AND status = 'pending'`,
+         WHERE id = ? AND status = ?`,
       )
-      .run(encryptJson({}), jobId);
+      .run(encryptJson({}), jobId, row.status);
     if (!r.changes) throw new BadRequestError('Die Nachricht wurde bereits verarbeitet');
     // Reservierung der Anhänge auf eine kurze Frist zum Weiterbearbeiten verkürzen
     const ids = uploadIdsOf(msg);

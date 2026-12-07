@@ -95,7 +95,7 @@ export function MailPage() {
 
   /* ───────────── Ansicht aus URL ───────────── */
   const seg = loc.pathname.replace(/^\/mail\/?/, '').split('/');
-  const view: ListView | 'scheduled' | 'snoozed' | 'newsletters' = useMemo(() => {
+  const view: ListView | 'scheduled' | 'failed' | 'snoozed' | 'newsletters' = useMemo(() => {
     if (seg[0] === 'f' && seg[1] && seg[2]) {
       return {
         kind: 'folder',
@@ -107,6 +107,7 @@ export function MailPage() {
       };
     }
     if (seg[0] === 'scheduled') return 'scheduled';
+    if (seg[0] === 'failed') return 'failed';
     if (mailtools && seg[0] === 'snoozed') return 'snoozed';
     if (mailtools && seg[0] === 'newsletters') return 'newsletters';
     if (seg[0] === 'search') return { kind: 'search', q, accountId: params.get('account') || undefined };
@@ -449,7 +450,7 @@ export function MailPage() {
 
   const listEl =
     typeof view !== 'object' ? (
-      view === 'snoozed' ? <SnoozedView /> : view === 'newsletters' ? <NewsletterView /> : <ScheduledView />
+      view === 'snoozed' ? <SnoozedView /> : view === 'newsletters' ? <NewsletterView /> : <ScheduledView only={view === 'failed' ? 'failed' : undefined} />
     ) : (
       <MessageList
         title={title}

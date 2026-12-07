@@ -8,6 +8,7 @@ import { MailDock } from './MailDock';
 import { useUnifiedUnread } from './hooks';
 import { mailSearch } from './search';
 import { lastMailView } from './last-view';
+import { MailNavStatus } from './failed-sends';
 
 const MailPage = lazy(() => import('./MailPage').then((m) => ({ default: m.MailPage })));
 const ComposeWindowPage = lazy(() => import('./compose/ComposeWindow').then((m) => ({ default: m.ComposeWindowPage })));
@@ -29,7 +30,7 @@ const fallback = (
 const mod: WebModule = {
   id: 'mail',
   search: [mailSearch],
-  nav: [{ path: 'mail', label: 'Mail', icon: Mail, order: 10, useBadge: useUnifiedUnread, lastPath: lastMailView }],
+  nav: [{ path: 'mail', label: 'Mail', icon: Mail, order: 10, useBadge: useUnifiedUnread, lastPath: lastMailView, Status: MailNavStatus }],
   routes: [
     {
       path: 'mail/*',

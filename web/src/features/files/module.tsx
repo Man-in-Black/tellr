@@ -3,6 +3,7 @@ import { Cloud } from 'lucide-react';
 import type { WebModule } from '@/modules/types';
 import { Spinner } from '@/components/ui';
 import { filesSearch } from './search';
+import { OfficeNavStatus } from '@/features/office/OfficeHost';
 
 const FilesPage = lazy(() => import('./FilesPage'));
 
@@ -11,7 +12,8 @@ const mod: WebModule = {
   search: [filesSearch],
   /** Nur anzeigen, wenn mindestens ein Konto Cloud-Speicher anbietet */
   isActive: ({ accounts }) => accounts.some((a) => a.enabled && a.capabilities.includes('storage')),
-  nav: [{ path: 'files', label: 'Dateien', icon: Cloud, order: 50 }],
+  /** Status: offene Office-Dokumente (Bearbeitung läuft im Hintergrund) */
+  nav: [{ path: 'files', label: 'Dateien', icon: Cloud, order: 50, Status: OfficeNavStatus }],
   routes: [
     {
       path: 'files/*',

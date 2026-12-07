@@ -1,0 +1,43 @@
+# Office-Editor (optional): Collabora Online (CODE) zum gemeinsamen Bearbeiten von Word-, Excel- und PowerPoint-Dateien
+# aus OneDrive, Google Drive und Nextcloud direkt in Tellr. Voraussetzungen:
+#   - eigene Subdomain für den Editor (z. B. office.example.com) hinter dem Reverse Proxy, mit WebSocket-Weiterleitung
+#     auf http://<host>:9980 (Collabora braucht WebSockets unter /cool/…)
+#   - in der .env:
+#       COLLABORA_URL=https://office.example.com          (so erreichen Browser den Editor)
+#       COLLABORA_DOMAIN=office.example.com               (Hostname für die Editor-Adressen, ohne https://)
+#     Den Rest setzt diese Datei: Tellr holt die Discovery intern (http://collabora:9980), Collabora lädt und speichert
+#     die Dateien intern über http://tellr:8080 – dafür steht genau diese Adresse in aliasgroup1.
+#   - optional COLLABORA_ADMIN_USER / COLLABORA_ADMIN_PASSWORD für die Admin-Konsole (https://office.example.com/browser/dist/admin/admin.html)
+# Starten:
+#   docker compose -f docker-compose.yml -f docker-compose.office.yml up -d
+# (oder in der .env: COMPOSE_FILE=docker-compose.yml:docker-compose.office.yml)
+# Im Admin-Bereich unter „Dienste & Anmeldung → Office-Editor“ mit „Verbindung testen“ prüfen.
+# Hinweis: CODE ist die freie Entwicklerversion von Collabora (MPL-2.0) und blendet ab etwa 20 gleichzeitig offenen
+# Dokumenten einen Hinweis ein – für mehr Last gibt es Collabora Online mit Supportvertrag (gleiche Anbindung).
+services:
+  tellr:
+    environment:
+      COLLABORA_URL: ${COLLABORA_URL:?COLLABORA_URL in der .env setzen (z. B. https://office.example.com)}
+      COLLABORA_INTERNAL_URL: http://collabora:9980
+      OFFICE_WOPI_URL: http://tellr:8080
+      OFFICE_ENABLED: "true"
+
+  collabora:
+    image: collabora/code:${COLLABORA_VERSION:-latest}
+    container_name: tellr-collabora
+    restart: unless-stopped
+    ports:
+      # Nur lokal – der Reverse Proxy auf dem Host leitet office.example.com hierher weiter
+      - "127.0.0.1:${COLLABORA_PORT:-9980}:9980"
+    environment:
+      # Erlaubter WOPI-Host: nur Tellr selbst (interne Adresse, siehe OFFICE_WOPI_URL oben)
+      aliasgroup1: http://tellr:8080
+      server_name: ${COLLABORA_DOMAIN:?COLLABORA_DOMAIN in der .env setzen (z. B. office.example.com)}
+      # TLS macht der Reverse Proxy. frame_ancestors: Collabora erlaubt das Einbetten sonst nur dem Host aus der
+      # WOPI-Adresse (hier das interne „tellr“) – der Browser zeigte dann in Tellr nur eine weiße Seite.
+      extra_params: --o:ssl.enable=false --o:ssl.termination=true --o:net.frame_ancestors=${PUBLIC_URL:?PUBLIC_URL in der .env setzen}
+      dictionaries: de_DE en_GB en_US
+      username: ${COLLABORA_ADMIN_USER:-admin}
+      password: ${COLLABORA_ADMIN_PASSWORD:-}
+    cap_add:
+      - MKNOD

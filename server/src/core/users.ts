@@ -30,6 +30,12 @@ declare module 'fastify' {
   interface FastifyContextConfig {
     /** Route ohne Login erreichbar */
     public?: boolean;
+    /**
+     * Route prüft ihre Berechtigung vollständig selbst (z. B. WOPI-Aufrufe von Collabora mit eigenem Zugriffstoken):
+     * kein Sitzungs-/API-Token-Check, kein CSRF-Header. Collabora schickt sein Token zusätzlich als
+     * „Authorization: Bearer“ – das darf nicht als Tellr-API-Token ausgewertet werden.
+     */
+    ownAuth?: boolean;
   }
 }
 

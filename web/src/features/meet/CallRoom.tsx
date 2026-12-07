@@ -59,6 +59,7 @@ import { toast } from 'sonner';
 import type { ChatConversation } from '@tellr/shared';
 import {
   Check,
+  FileText,
   Focus,
   Hand,
   LayoutGrid,
@@ -96,6 +97,7 @@ import { CallChatPanel } from './CallChat';
 import { lobbyWaiting, PeoplePanel, useMeetCallState } from './People';
 import { GUEST_PREFIX, isGuestParticipant, ParticipantLabel, plainName } from './names';
 import { RecordButton, RecordingIndicator } from './Recording';
+import { CallOfficeStage, useCallOffice } from '@/features/office/CallOffice';
 
 const Whiteboard = lazy(() => import('./Whiteboard'));
 
@@ -437,6 +439,8 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
   // Whiteboard-Abgleich läuft, solange man im Anruf ist (auch bei geschlossenem Whiteboard)
   const sync = useMemo(() => new WhiteboardSync(room), [room]);
   useEffect(() => () => sync.dispose(), [sync]);
+  // Office-Dokumente im Anruf (Modul office): Auswahl, Hinweise, Meldung an später Beitretende
+  const office = useCallOffice(room, call);
   useEffect(() => {
     if (state === ConnectionState.Connected) sync.requestState();
   }, [state, sync]);
@@ -609,7 +613,23 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
     cameras.find((t) => !t.participant.isLocal && t.participant.identity === speaker) ?? cameras.find((t) => !t.participant.isLocal) ?? cameras[0];
 
   let stage: ReactNode;
-  if (call.whiteboard) {
+  if (office.enabled && call.document) {
+    const strip = [...screens, ...visibleCameras];
+    stage = (
+      <div className="flex h-full min-h-0 flex-col gap-2 xl:flex-row">
+        <div className="min-h-0 min-w-0 flex-1">
+          <CallOfficeStage fileId={call.document} />
+        </div>
+        {view.mode !== 'focus' && strip.length > 0 && (
+          <div className="h-28 shrink-0 xl:h-auto xl:w-56">
+            <CarouselLayout tracks={strip} className="lk-carousel h-full">
+              <Tile />
+            </CarouselLayout>
+          </div>
+        )}
+      </div>
+    );
+  } else if (call.whiteboard) {
     const strip = [...screens, ...visibleCameras];
     stage = (
       // Kacheln erst ab xl daneben: Excalidraws Werkzeugleiste braucht in der Desktop-Ansicht rund 1000 px
@@ -666,6 +686,7 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
   return (
     <div className="flex h-full min-h-0 flex-col">
       {teamChatWatch}
+      {office.picker}
       {/* Kopf */}
       <header className="flex h-12 shrink-0 items-center gap-3 px-3 sm:px-4">
         <span className="min-w-0 flex-1">
@@ -759,10 +780,19 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
             dot={!call.whiteboard && wbActivity}
             onClick={() => {
               setWbActivity(false);
-              callState.patch({ whiteboard: !call.whiteboard });
+              callState.patch({ whiteboard: !call.whiteboard, document: null });
             }}
           >
             <PenLine className="h-5 w-5" />
+          </RoundButton>
+        )}
+        {office.enabled && (
+          <RoundButton
+            label={call.document ? 'Dokument ausblenden' : 'Dokument gemeinsam bearbeiten'}
+            active={!!call.document}
+            onClick={() => (call.document ? callState.patch({ document: null }) : office.openPicker())}
+          >
+            <FileText className="h-5 w-5" />
           </RoundButton>
         )}
         <RoundButton

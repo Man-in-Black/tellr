@@ -5,8 +5,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { AudioLines, Bot, ExternalLink, Fingerprint, KeyRound, Link2, MapPin, RotateCcw, RotateCw, Search, Sparkles, Wifi } from 'lucide-react';
-import type { AiModelInfo, SearchAdminStatus, ServiceFieldState, ServiceKey, ServiceSettingsPatch, ServiceSettingsView, TranscriptionTestResult } from '@tellr/shared';
+import { AudioLines, Bot, ExternalLink, FileText, Fingerprint, KeyRound, Link2, MapPin, RotateCcw, RotateCw, Search, Sparkles, Wifi } from 'lucide-react';
+import type { AiModelInfo, OfficeTestResult, SearchAdminStatus, ServiceFieldState, ServiceKey, ServiceSettingsPatch, ServiceSettingsView, TranscriptionTestResult } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { qk, useFeature } from '@/lib/queries';
 import { cn, formatSize } from '@/lib/utils';
@@ -36,6 +36,7 @@ function initialDraft(view: ServiceSettingsView): Draft {
     places: pick(view.places),
     sso: pick(view.sso),
     transcription: pick(view.transcription),
+    office: pick(view.office),
   };
 }
 
@@ -57,7 +58,7 @@ export function ServicesSection() {
   const patch = useMemo<ServiceSettingsPatch>(() => {
     if (!view || !draft) return {};
     const out: ServiceSettingsPatch = {};
-    for (const key of ['microsoft', 'google', 'ai', 'search', 'places', 'sso', 'transcription'] as ServiceKey[]) {
+    for (const key of ['microsoft', 'google', 'ai', 'search', 'places', 'sso', 'transcription', 'office'] as ServiceKey[]) {
       const section = view[key] as Record<string, ServiceFieldState>;
       const changes: Record<string, Value | null> = {};
       for (const [field, state] of Object.entries(section)) {
@@ -234,6 +235,9 @@ export function ServicesSection() {
       {/* ───────────── KI ───────────── */}
       <AiCard view={view} draft={draft.ai} field={(n) => field('ai', n)} />
       <TranscriptionCard draft={draft.transcription} field={(n) => field('transcription', n)} />
+
+      {/* ───────────── Office-Editor ───────────── */}
+      <OfficeCard view={view} draft={draft.office} field={(n) => field('office', n)} dirty={!!patch.office} />
 
       {/* ───────────── Suchindex ───────────── */}
       <SearchCard draft={draft.search} field={(n) => field('search', n)} saved={view.search} />
@@ -776,6 +780,62 @@ function TranscriptionCard({ draft, field }: { draft: Record<string, Value>; fie
           )}
         </div>
       )}
+    </Card>
+  );
+}
+
+function OfficeCard({ view, draft, field, dirty }: { view: ServiceSettingsView; draft: Record<string, Value>; field: (name: string) => FieldProps; dirty: boolean }) {
+  const enabled = field('enabled');
+  const [test, setTest] = useState<OfficeTestResult | null>(null);
+  const run = useMutation({
+    mutationFn: () => api<OfficeTestResult>('/office/admin/test', { method: 'POST' }),
+    onSuccess: setTest,
+    onError: (err) => setTest({ ok: false, error: errorMessage(err) }),
+  });
+  return (
+    <Card
+      icon={<FileText />}
+      title="Office-Editor (Collabora Online)"
+      description="Word-, Excel- und PowerPoint-Dateien aus OneDrive, Google Drive und Nextcloud direkt in Tellr bearbeiten – mehrere Personen gleichzeitig. Tellr liefert die Dateien per WOPI an einen Collabora-Online-Server (z. B. aus docker-compose.office.yml) und speichert Änderungen zurück in den Speicher."
+      actions={draft.enabled && draft.url ? <Badge tone="success">Aktiv</Badge> : <Badge>Aus</Badge>}
+    >
+      <SettingRow label={<Label text="Office-Editor aktivieren" {...enabled} />} hint="Blendet „Bearbeiten“ an Office-Dateien in der Dateiansicht ein.">
+        <Switch checked={!!draft.enabled} onChange={(v) => enabled.onChange(v)} />
+      </SettingRow>
+      <FieldRow
+        label="Collabora-Adresse (für Browser)"
+        {...field('url')}
+        placeholder="https://office.firma.de"
+        hint="So erreichen die Browser den Editor. Muss per https erreichbar sein, wenn Tellr per https läuft."
+      />
+      <FieldRow
+        label="Interne Collabora-Adresse (optional)"
+        {...field('internalUrl')}
+        placeholder="http://collabora:9980"
+        hint="Über diese Adresse holt Tellr die Fähigkeiten des Servers (Discovery) – leer = Browser-Adresse. Interne Adressen sind erlaubt (nur genau dieser Host und Port)."
+      />
+      <FieldRow
+        label="Tellr-Adresse für Collabora (optional)"
+        {...field('wopiUrl')}
+        placeholder={view.publicUrl}
+        hint={
+          <>
+            Über diese Adresse lädt und speichert Collabora die Dateien – leer = {view.publicUrl}. In Collabora muss sie als erlaubter WOPI-Host
+            eingetragen sein (<code>aliasgroup1</code>).
+          </>
+        }
+      />
+      <div className="flex flex-wrap items-center gap-3 pt-3">
+        <Button size="sm" icon={<Wifi className="h-4 w-4" />} loading={run.isPending} disabled={dirty || !draft.url} onClick={() => run.mutate()}>
+          Verbindung testen
+        </Button>
+        {dirty && <span className="text-xs text-muted">Erst speichern, dann testen.</span>}
+        {test && !dirty && (
+          <span className={cn('text-xs', test.ok ? 'text-success' : 'text-danger')}>
+            {test.ok ? `Verbunden – ${test.editable ?? 0} bearbeitbare Dateitypen` : test.error}
+          </span>
+        )}
+      </div>
     </Card>
   );
 }

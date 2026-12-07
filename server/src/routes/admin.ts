@@ -664,6 +664,7 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
         places: fields.optional(),
         sso: fields.optional(),
         transcription: fields.optional(),
+        office: fields.optional(),
       }),
       req.body,
     );

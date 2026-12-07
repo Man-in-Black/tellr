@@ -1279,6 +1279,11 @@ export const meetCalls = {
     return { callId: c.id, room: c.room, conversationId: c.conversationId };
   },
 
+  /** Ist der Benutzer gerade in diesem Anruf? (z. B. Office-Dokument im Anruf – Zugriff nur während der Teilnahme) */
+  isParticipant(callId: string, userId: string): boolean {
+    return !!byId.get(callId)?.participants.has(userId);
+  },
+
   /** Läuft der Anruf noch? (Aufnahme-Abgleich) */
   active(callId: string): boolean {
     return byId.has(callId);

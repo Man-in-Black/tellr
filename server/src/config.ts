@@ -108,6 +108,16 @@ export interface ServiceConfig {
     /** Höchstgröße einer Audiodatei in MB */
     maxMb: number;
   };
+  /** Office-Editor: Collabora Online (oder ein anderer WOPI-Client) bearbeitet Dateien aus den Cloud-Speichern */
+  office: {
+    enabled: boolean;
+    /** Adresse von Collabora, wie Browser sie erreichen, z. B. https://office.firma.de */
+    url: string;
+    /** Optional: Adresse, über die Tellr Collabora erreicht (Discovery), z. B. http://collabora:9980 – leer = url */
+    internalUrl: string;
+    /** Optional: Adresse, über die Collabora Tellr erreicht (WOPI), z. B. http://tellr:8080 – leer = PUBLIC_URL */
+    wopiUrl: string;
+  };
 }
 
 export type ServiceOverrides = { [K in keyof ServiceConfig]?: Partial<ServiceConfig[K]> };
@@ -165,6 +175,12 @@ const envDefaults: ServiceConfig = {
     apiKey: env('TRANSCRIBE_API_KEY'),
     language: env('TRANSCRIBE_LANGUAGE', 'de'),
     maxMb: Number(env('TRANSCRIBE_MAX_MB', '100')),
+  },
+  office: {
+    enabled: env('OFFICE_ENABLED', env('COLLABORA_URL') ? 'true' : 'false') === 'true',
+    url: env('COLLABORA_URL').replace(/(?<!\/)\/+$/, ''),
+    internalUrl: env('COLLABORA_INTERNAL_URL').replace(/(?<!\/)\/+$/, ''),
+    wopiUrl: env('OFFICE_WOPI_URL').replace(/(?<!\/)\/+$/, ''),
   },
 };
 
@@ -270,6 +286,10 @@ export const config = {
   /** Spracherkennung (Transkription) – .env-Vorgabe, im Admin-Bereich überschreibbar */
   get transcription(): ServiceConfig['transcription'] {
     return merged('transcription');
+  },
+  /** Office-Editor (Collabora Online über WOPI) – .env-Vorgabe, im Admin-Bereich überschreibbar */
+  get office(): ServiceConfig['office'] {
+    return merged('office');
   },
   /** Ursprüngliche Werte aus der Umgebung (.env), ohne Admin-Überschreibungen */
   envDefaults,

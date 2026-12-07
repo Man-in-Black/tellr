@@ -5,9 +5,9 @@
 import { useEffect, useState } from 'react';
 import { Cloud, FolderInput, Search } from 'lucide-react';
 import type { StorageItem } from '@tellr/shared';
-import { Button, EmptyState, Input, Modal, Select } from '@/components/ui';
+import { Button, EmptyState, Input, Modal } from '@/components/ui';
 import { useAccountsWith } from '@/lib/queries';
-import { Breadcrumbs, StorageItemList, useStorageNav } from './browser';
+import { Breadcrumbs, StorageAccountSelect, StorageItemList, useStorageNav } from './browser';
 
 export interface StoragePickResult {
   accountId: string;
@@ -101,13 +101,7 @@ export function StoragePickerDialog({ open, onClose, mode, title, multiple, onPi
         <div className="-mx-5 -mb-5 -mt-1 flex h-[calc(100%+1.5rem)] flex-col">
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-2.5">
             {accounts.length > 1 && (
-              <Select className="w-52" value={nav.accountId} onChange={(e) => nav.setAccountId(e.target.value)}>
-                {accounts.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </Select>
+              <StorageAccountSelect accounts={accounts} value={nav.accountId} onChange={nav.setAccountId} />
             )}
             <div className="relative min-w-48 flex-1">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />

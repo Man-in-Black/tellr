@@ -204,6 +204,10 @@ export interface StorageProvider {
   search?(query: string): Promise<StorageItem[]>;
   download(itemId: string): Promise<BinaryContent>;
   upload(folderId: string | null | undefined, filename: string, data: Buffer, contentType: string): Promise<StorageItem>;
+  /** Metadaten einer Datei (Name, Größe, Änderungszeit) ohne Inhalt – für den Office-Editor */
+  stat?(itemId: string): Promise<StorageItem>;
+  /** Inhalt einer bestehenden Datei ersetzen (gleiche ID, kein Duplikat) – für den Office-Editor */
+  update?(itemId: string, data: Buffer, contentType: string): Promise<StorageItem>;
   createShareLink?(itemId: string, opts?: { expiresDays?: number; password?: string }): Promise<ShareLink>;
   dispose?(): Promise<void>;
 }

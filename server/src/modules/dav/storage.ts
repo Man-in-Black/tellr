@@ -246,6 +246,32 @@ export class WebDavStorage implements StorageProvider {
     }
   }
 
+  async stat(itemId: string): Promise<StorageItem> {
+    try {
+      return this.toItem((await this.client.stat(normPath(itemId))) as FileStat);
+    } catch (err) {
+      throw mapWebDavError(err);
+    }
+  }
+
+  /** Inhalt einer bestehenden Datei überschreiben (nur vorhandene Dateien, keine Ordner) */
+  async update(itemId: string, data: Buffer, contentType: string): Promise<StorageItem> {
+    const p = normPath(itemId);
+    if (p === '/') throw new BadRequestError('Ungültiger Pfad');
+    try {
+      const before = (await this.client.stat(p)) as FileStat;
+      if (before.type !== 'file') throw new BadRequestError('Nur Dateien lassen sich überschreiben');
+      await this.client.putFileContents(p, data, {
+        overwrite: true,
+        contentLength: data.length,
+        headers: { 'Content-Type': contentType || guessMime(p) },
+      });
+      return this.toItem((await this.client.stat(p)) as FileStat);
+    } catch (err) {
+      throw mapWebDavError(err);
+    }
+  }
+
   /* ───────────── Nextcloud-spezifisch ───────────── */
 
   private authHeader(): string {

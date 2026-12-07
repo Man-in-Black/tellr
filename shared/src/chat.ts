@@ -198,7 +198,8 @@ export interface ChatSystemEvent {
   /** 'call' = Tellr-Anruf (Modul meet): wird als Anruf-Karte angezeigt */
   /** 'joined' = über einen Einladungslink beigetreten (actorId = neue Person, userIds = [wer eingeladen hat]) */
   /** 'recording' = Aufnahme eines Tellr-Anrufs (Modul meet): wird als Aufnahme-Karte angezeigt */
-  action: 'created' | 'added' | 'removed' | 'left' | 'renamed' | 'text' | 'call' | 'joined' | 'recording';
+  /** 'office' = Dokument zum gemeinsamen Bearbeiten geteilt (Modul office): wird als Dokument-Karte angezeigt */
+  action: 'created' | 'added' | 'removed' | 'left' | 'renamed' | 'text' | 'call' | 'joined' | 'recording' | 'office';
   actorId: string;
   userIds?: string[];
   name?: string;
@@ -207,6 +208,8 @@ export interface ChatSystemEvent {
   call?: ChatCallInfo;
   /** Nur bei 'recording' */
   recording?: ChatRecordingRef;
+  /** Nur bei 'office' */
+  office?: { fileId: string; name: string };
 }
 
 export interface ChatMessage {

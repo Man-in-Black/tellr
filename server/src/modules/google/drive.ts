@@ -134,6 +134,35 @@ export class GoogleDriveProvider implements StorageProvider {
     return this.toItem(f);
   }
 
+  async stat(itemId: string): Promise<StorageItem> {
+    const f = await this.g.json<GFile>(gurl(`${BASE}/files/${encodeURIComponent(itemId)}`, { fields: FILE_FIELDS, supportsAllDrives: true }));
+    return this.toItem(f);
+  }
+
+  /** Inhalt ersetzen (PATCH auf die Upload-Adresse) – Name, Ordner und Freigaben bleiben */
+  async update(itemId: string, data: Buffer, contentType: string): Promise<StorageItem> {
+    const type = contentType || 'application/octet-stream';
+    const target = `${UPLOAD}/${encodeURIComponent(itemId)}`;
+    if (data.length <= SIMPLE_UPLOAD_LIMIT) {
+      const f = await this.g.json<GFile>(gurl(target, { uploadType: 'media', fields: FILE_FIELDS, supportsAllDrives: true }), {
+        method: 'PATCH',
+        body: data,
+        headers: { 'Content-Type': type },
+        timeoutMs: 300_000,
+      });
+      return this.toItem(f);
+    }
+    const init = await this.g.fetch(gurl(target, { uploadType: 'resumable', fields: FILE_FIELDS, supportsAllDrives: true }), {
+      method: 'PATCH',
+      body: {},
+      headers: { 'X-Upload-Content-Type': type, 'X-Upload-Content-Length': String(data.length) },
+    });
+    const location = init.headers.get('location');
+    if (!location) throw new HttpError(502, 'Google Drive lieferte keine Upload-Adresse');
+    const f = await this.g.json<GFile>(location, { method: 'PUT', body: data, headers: { 'Content-Type': type }, timeoutMs: 900_000, retries: 1 });
+    return this.toItem(f);
+  }
+
   async createShareLink(itemId: string): Promise<ShareLink> {
     // Ablaufdatum/Passwort werden von Google für "Jeder mit dem Link" nicht unterstützt
     await this.g.json(gurl(`${BASE}/files/${encodeURIComponent(itemId)}/permissions`, { supportsAllDrives: true }), {

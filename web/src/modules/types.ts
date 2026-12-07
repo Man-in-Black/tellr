@@ -126,6 +126,8 @@ export interface LinkSourceDialogProps {
   onClose: () => void;
   /** Link an der Cursorposition einfügen */
   insertLink: (name: string, url: string) => void;
+  /** Unterhaltung, in die gerade geschrieben wird (verbundene Dienste: x~…) */
+  conversationId?: string;
 }
 
 /** Zusätzlicher Eintrag im Menü „Anhängen“ der Chat-Eingabe (z. B. „Wiki-Seite verlinken …“) */

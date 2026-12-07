@@ -94,10 +94,37 @@ export class OneDriveProvider implements StorageProvider {
       method: 'POST',
       body: { item: { '@microsoft.graph.conflictBehavior': 'rename', name: filename } },
     });
+    return this.toItem(await this.uploadChunks(session.uploadUrl, data));
+  }
+
+  async stat(itemId: string): Promise<StorageItem> {
+    return this.toItem(await this.graph.json<GDriveItem>(`/me/drive/items/${enc(itemId)}${qs({ $select: ITEM_SELECT })}`));
+  }
+
+  /** Inhalt ersetzen (gleiche Element-ID, OneDrive legt eine neue Version an) */
+  async update(itemId: string, data: Buffer, contentType: string): Promise<StorageItem> {
+    if (data.length <= SIMPLE_UPLOAD_LIMIT) {
+      const item = await this.graph.json<GDriveItem>(`/me/drive/items/${enc(itemId)}/content`, {
+        method: 'PUT',
+        body: data,
+        headers: { 'Content-Type': contentType || 'application/octet-stream' },
+        timeoutMs: 300_000,
+      });
+      return this.toItem(item);
+    }
+    const session = await this.graph.json<{ uploadUrl: string }>(`/me/drive/items/${enc(itemId)}/createUploadSession`, {
+      method: 'POST',
+      body: { item: { '@microsoft.graph.conflictBehavior': 'replace' } },
+    });
+    return this.toItem(await this.uploadChunks(session.uploadUrl, data));
+  }
+
+  /** Große Datei in Stücken an eine Upload-Sitzung schicken; liefert das fertige Element */
+  private async uploadChunks(uploadUrl: string, data: Buffer): Promise<GDriveItem> {
     let last: GDriveItem | undefined;
     for (let start = 0; start < data.length; start += UPLOAD_CHUNK) {
       const end = Math.min(start + UPLOAD_CHUNK, data.length);
-      const res = await apiFetch(session.uploadUrl, {
+      const res = await apiFetch(uploadUrl, {
         method: 'PUT',
         body: data.subarray(start, end),
         headers: { 'Content-Range': `bytes ${start}-${end - 1}/${data.length}` },
@@ -108,7 +135,7 @@ export class OneDriveProvider implements StorageProvider {
       else await res.arrayBuffer().catch(() => undefined);
     }
     if (!last) throw new HttpError(502, 'Upload zu OneDrive wurde nicht abgeschlossen');
-    return this.toItem(last);
+    return last;
   }
 
   async createShareLink(itemId: string, opts?: { expiresDays?: number; password?: string }): Promise<ShareLink> {

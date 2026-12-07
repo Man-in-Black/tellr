@@ -250,6 +250,8 @@ export function systemText(body: string, users: Map<string, ChatUser>, me: strin
       return self ? '📞 Nicht angenommen' : '📞 Verpasster Anruf';
     case 'recording':
       return e.recording?.mode === 'audio' ? '⏺ Tonaufnahme des Anrufs' : '⏺ Aufnahme des Anrufs';
+    case 'office':
+      return `📄 ${actor} ${self ? 'hast' : 'hat'} „${e.office?.name ?? 'ein Dokument'}“ zum gemeinsamen Bearbeiten geteilt`;
     default:
       return '';
   }

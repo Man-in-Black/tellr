@@ -106,6 +106,12 @@ export const SERVICE_FIELDS: { [K in ServiceKey]: Record<keyof ServiceConfig[K],
       validate: (v) => (typeof v === 'number' && (v < 1 || v > 2000) ? 'Höchstgröße zwischen 1 und 2000 MB' : null),
     },
   },
+  office: {
+    enabled: { type: 'boolean', env: ['OFFICE_ENABLED'] },
+    url: { type: 'string', env: ['COLLABORA_URL'], validate: urlCheck },
+    internalUrl: { type: 'string', env: ['COLLABORA_INTERNAL_URL'], validate: urlCheck },
+    wopiUrl: { type: 'string', env: ['OFFICE_WOPI_URL'], validate: urlCheck },
+  },
 };
 
 const KEYS = Object.keys(SERVICE_FIELDS) as ServiceKey[];
@@ -231,6 +237,7 @@ export const systemSettings = {
       places: build('places') as ServiceSettingsView['places'],
       sso: build('sso') as ServiceSettingsView['sso'],
       transcription: build('transcription') as ServiceSettingsView['transcription'],
+      office: build('office') as ServiceSettingsView['office'],
       publicUrl: config.publicUrl,
       redirectUri: config.oauthRedirectUri,
       ssoRedirectUri: config.ssoRedirectUri,

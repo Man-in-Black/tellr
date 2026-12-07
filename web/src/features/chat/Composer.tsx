@@ -558,7 +558,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(p, r
           e.target.value = '';
         }}
       />
-      {ActiveLinkDialog && <ActiveLinkDialog open onClose={() => setLinkSource(null)} insertLink={insertLink} />}
+      {ActiveLinkDialog && <ActiveLinkDialog open onClose={() => setLinkSource(null)} insertLink={insertLink} conversationId={p.conversationId} />}
       <StoragePickerDialog
         open={cloudMode !== null}
         onClose={() => setCloudMode(null)}

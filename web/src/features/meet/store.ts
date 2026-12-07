@@ -15,6 +15,8 @@ export interface ActiveCall extends MeetJoinResult {
   minimized: boolean;
   /** Whiteboard geöffnet */
   whiteboard: boolean;
+  /** Office-Dokument auf der Bühne (Modul office), null/fehlt = Video bzw. Whiteboard */
+  document?: string | null;
   /** Einladen-Bereich (Personen, Gäste, Wartebereich) geöffnet */
   people: boolean;
   /** Chat-Bereich geöffnet */

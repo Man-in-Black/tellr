@@ -22,3 +22,4 @@ export * from './timeline';
 export * from './teaminbox';
 export * from './backup';
 export * from './mailtools';
+export * from './office';

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
@@ -13,6 +13,7 @@ import {
   List,
   Mail,
   MoreHorizontal,
+  Pencil,
   RefreshCw,
   Search,
   Share2,
@@ -24,8 +25,9 @@ import { errorMessage } from '@/lib/api';
 import { useAccountsWith } from '@/lib/queries';
 import { cn, escapeHtml, openExternal } from '@/lib/utils';
 import { openCompose } from '@/features/mail/compose-api';
+import { openOfficeFile, useOfficeEditable } from '@/features/office/api';
 import { attachItem, downloadUrl, shareItem, uploadToStorage } from './api';
-import { Breadcrumbs, StorageItemList, useStorageNav } from './browser';
+import { Breadcrumbs, StorageAccountSelect, StorageItemList, storageAccountLabel, useStorageNav } from './browser';
 
 interface UploadProgress {
   id: number;
@@ -67,6 +69,21 @@ export default function FilesPage() {
   const fileInput = useRef<HTMLInputElement>(null);
   const ctx = useContextMenu();
   const uploadSeq = useRef(0);
+  const navigate = useNavigate();
+  const officeEditable = useOfficeEditable();
+
+  /** Im Office-Editor öffnen (gemeinsam bearbeiten) */
+  const editInOffice = async (item: StorageItem) => {
+    if (!nav.accountId) return;
+    const t = toast.loading(`„${item.name}“ wird geöffnet …`);
+    try {
+      const { fileId } = await openOfficeFile(nav.accountId, item.id);
+      toast.dismiss(t);
+      navigate(`/office/${encodeURIComponent(fileId)}`);
+    } catch (err) {
+      toast.error(errorMessage(err), { id: t });
+    }
+  };
 
   const changeView = (v: 'list' | 'grid') => {
     setView(v);
@@ -141,6 +158,7 @@ export default function FilesPage() {
     ...(item.isFolder
       ? [{ label: 'Öffnen', icon: <FolderOpen />, onClick: () => nav.open(item) }]
       : [
+          ...(officeEditable(item) ? [{ label: 'Bearbeiten', icon: <Pencil />, onClick: () => void editInOffice(item) }] : []),
           { label: 'Herunterladen', icon: <Download />, onClick: () => triggerDownload(downloadUrl(nav.accountId!, item.id)) },
           { label: 'Per Mail senden', icon: <Mail />, onClick: () => void sendByMail(item) },
           { label: 'Freigabelink erstellen', icon: <Share2 />, onClick: () => setShareFor(item) },
@@ -168,6 +186,11 @@ export default function FilesPage() {
       ) : null
     ) : (
       <>
+        {officeEditable(item) && (
+          <IconButton label="Bearbeiten (gemeinsam im Browser)" size="icon-sm" onClick={() => void editInOffice(item)}>
+            <Pencil className="h-4 w-4" />
+          </IconButton>
+        )}
         <IconButton label="Herunterladen" size="icon-sm" onClick={() => triggerDownload(downloadUrl(nav.accountId!, item.id))}>
           <Download className="h-4 w-4" />
         </IconButton>
@@ -205,17 +228,11 @@ export default function FilesPage() {
     >
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-4">
         {accounts.length > 1 ? (
-          <Select className="w-56" value={nav.accountId} onChange={(e) => nav.setAccountId(e.target.value)}>
-            {accounts.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-              </option>
-            ))}
-          </Select>
+          <StorageAccountSelect accounts={accounts} value={nav.accountId} onChange={nav.setAccountId} />
         ) : (
           <div className="flex items-center gap-2 text-sm font-medium">
             <ColorDot color={nav.account?.color} />
-            {nav.account?.name}
+            {nav.account ? storageAccountLabel(nav.account) : null}
           </div>
         )}
         <div className="relative w-64">
@@ -262,7 +279,9 @@ export default function FilesPage() {
           view={view}
           selectedIds={selected ? new Set([selected]) : undefined}
           onItemClick={(item) => (item.isFolder ? nav.open(item) : setSelected(item.id))}
-          onItemDoubleClick={(item) => !item.isFolder && triggerDownload(downloadUrl(nav.accountId!, item.id))}
+          onItemDoubleClick={(item) =>
+            !item.isFolder && (officeEditable(item) ? void editInOffice(item) : triggerDownload(downloadUrl(nav.accountId!, item.id)))
+          }
           onItemContextMenu={(e, item) => {
             if (!item.isFolder) setSelected(item.id);
             ctx.open(e, () => itemMenu(item));

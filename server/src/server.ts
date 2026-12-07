@@ -98,6 +98,19 @@ function connectSources(): string {
 }
 
 /**
+ * Ursprung des Office-Editors (Collabora Online) – nur wenn eingerichtet. Die Editor-Seite lädt ihn per Formular-POST
+ * (form-action) in einen iframe (frame-src); sonst bleiben beide Richtlinien auf Tellr selbst beschränkt.
+ */
+function officeOrigin(): string | null {
+  try {
+    const o = config.office;
+    return o.enabled && o.url ? cspOrigin(o.url) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Content-Security-Policy der Web-Oberfläche (index.html und alle übrigen HTML-Antworten ohne eigene CSP):
  * - script-src 'self' + 'wasm-unsafe-eval': nur gebündelte Skripte (index.html hat kein Inline-Skript);
  *   WebAssembly für MediaPipe (Hintergrund-Effekte im Anruf) und Excalidraw. Kein 'unsafe-eval'.
@@ -114,8 +127,11 @@ function connectSources(): string {
  * - frame-src 'self' blob:: Mail-Anzeige (srcdoc-iframes erben die CSP und brauchen keine Quelle), Signatur-/
  *   Nachrichtenvorschau, blob:-Vorschauen. Kein https:/data: – Excalidraw-Einbettungen fremder Seiten sind abgeschaltet.
  * - object-src 'self' blob:: PDF-Vorschau per <object> (Anhänge, Paperless).
+ * - Office-Editor (falls eingerichtet): Ursprung von Collabora zusätzlich in frame-src und form-action.
  */
 function spaCsp(): string {
+  const office = officeOrigin();
+  const extra = office ? ` ${office}` : '';
   return [
     "default-src 'self'",
     "script-src 'self' 'wasm-unsafe-eval'",
@@ -125,11 +141,11 @@ function spaCsp(): string {
     "font-src 'self' data: https://esm.sh",
     `connect-src ${connectSources()}`,
     "worker-src 'self' blob: data:",
-    "frame-src 'self' blob:",
+    `frame-src 'self' blob:${extra}`,
     "object-src 'self' blob:",
     "manifest-src 'self'",
     "base-uri 'self'",
-    "form-action 'self'",
+    `form-action 'self'${extra}`,
     "frame-ancestors 'self'",
   ].join('; ');
 }
@@ -340,6 +356,7 @@ export async function buildServer(): Promise<{ app: FastifyInstance; ctx: Module
     // Routenmuster statt roher URL – sonst ließe sich die Prüfung mit /%61pi/… komplett umgehen
     const route = routePath(req);
     if (!route.startsWith('/api/') || isPublicPath(route)) return;
+    if (req.routeOptions.config?.ownAuth) return;
     const authz = req.headers.authorization;
     const bearer = authz?.startsWith('Bearer ') ? authz.slice(7).trim() : undefined;
 

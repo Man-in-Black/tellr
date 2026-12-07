@@ -33,6 +33,7 @@ import teaminbox from '@/features/teaminbox/module';
 import serverbackup from '@/features/serverbackup/module';
 import tenants from '@/features/tenants/module';
 import mailtools from '@/features/mailtools/module';
+import office from '@/features/office/module';
 
 export const allModules: WebModule[] = [
   home,
@@ -45,6 +46,7 @@ export const allModules: WebModule[] = [
   notes,
   timetrack,
   files,
+  office,
   archive,
   settings,
   search,

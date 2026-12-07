@@ -20,10 +20,67 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { AccountInfo, StorageItem } from '@tellr/shared';
-import { EmptyState, Spinner } from '@/components/ui';
+import { EmptyState, Select, Spinner } from '@/components/ui';
 import { errorMessage } from '@/lib/api';
 import { cn, formatSize } from '@/lib/utils';
 import { sortItems, useStorageItems } from './api';
+
+/* ───────────── Kontoauswahl: Dienst + Konto erkennbar ───────────── */
+
+const SERVICE_LABELS: Record<string, string> = { microsoft: 'OneDrive', google: 'Google Drive', nextcloud: 'Nextcloud', webdav: 'WebDAV' };
+/** Reihenfolge der Dienste in der Auswahl */
+const SERVICE_ORDER = ['microsoft', 'google', 'nextcloud', 'webdav'];
+
+/** Dienst hinter einem Speicher-Konto, z. B. „OneDrive“ */
+export const storageService = (a: Pick<AccountInfo, 'type'>) => SERVICE_LABELS[a.type] ?? a.type;
+
+/** Adresse des Kontos; bei Nextcloud/WebDAV zusätzlich der Server, wenn er nicht schon in der Adresse steckt */
+export function storageAccountDetail(a: AccountInfo): string {
+  let host: string | null = null;
+  try {
+    const url = a.config?.serverUrl;
+    host = typeof url === 'string' && url ? new URL(url).host : null;
+  } catch {
+    host = null;
+  }
+  const email = a.email && a.email !== a.name ? a.email : '';
+  if (host && !email.toLowerCase().endsWith(`@${host.toLowerCase()}`)) return email ? `${email} · ${host}` : host;
+  return email;
+}
+
+/** Vollständige Bezeichnung: „OneDrive · Name – adresse“ */
+export function storageAccountLabel(a: AccountInfo): string {
+  const detail = storageAccountDetail(a);
+  return `${storageService(a)} · ${a.name}${detail ? ` – ${detail}` : ''}`;
+}
+
+/** Auswahl des Speicher-Kontos (Dateien, Auswahldialog): Dienst, Name und Adresse je Eintrag */
+export function StorageAccountSelect({
+  accounts,
+  value,
+  onChange,
+  className,
+}: {
+  accounts: AccountInfo[];
+  value: string | null | undefined;
+  onChange: (id: string) => void;
+  className?: string;
+}) {
+  const sorted = useMemo(() => {
+    const rank = (t: string) => (SERVICE_ORDER.includes(t) ? SERVICE_ORDER.indexOf(t) : SERVICE_ORDER.length);
+    return accounts.map((a, i) => ({ a, i })).sort((x, y) => rank(x.a.type) - rank(y.a.type) || x.i - y.i).map((x) => x.a);
+  }, [accounts]);
+  const current = accounts.find((a) => a.id === value);
+  return (
+    <Select className={cn('w-80 max-w-full', className)} value={value ?? ''} title={current ? storageAccountLabel(current) : undefined} onChange={(e) => onChange(e.target.value)}>
+      {sorted.map((a) => (
+        <option key={a.id} value={a.id} title={storageAccountLabel(a)}>
+          {storageAccountLabel(a)}
+        </option>
+      ))}
+    </Select>
+  );
+}
 
 export interface Crumb {
   /** '' = Wurzelverzeichnis */

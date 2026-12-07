@@ -8,7 +8,7 @@ import { qk } from '@/lib/queries';
 import { formatSize } from '@/lib/utils';
 import { markTerms, searchTerms } from '@/lib/search-match';
 import type { SearchProvider } from '@/modules/types';
-import { fileIcon } from './browser';
+import { fileIcon, storageService } from './browser';
 
 export const filesSearch: SearchProvider = {
   id: 'files',
@@ -22,7 +22,7 @@ export const filesSearch: SearchProvider = {
     const lists = await Promise.all(
       accounts.map((a) =>
         api<StorageItem[]>(`/storage/accounts/${encodeURIComponent(a.id)}/items`, { query: { search: q }, signal })
-          .then((items) => items.map((i) => ({ ...i, accountId: a.id, accountName: a.name })))
+          .then((items) => items.map((i) => ({ ...i, accountId: a.id, accountName: `${storageService(a)} · ${a.name}` })))
           .catch(() => []),
       ),
     );

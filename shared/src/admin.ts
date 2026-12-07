@@ -108,6 +108,7 @@ export type WebhookEvent = Exclude<
   | 'teaminbox.notify'
   | 'mail.snooze'
   | 'mail.followup'
+  | 'office.shared'
 >;
 
 export const WEBHOOK_EVENTS: WebhookEvent[] = ['mail.new', 'mail.changed', 'mail.triage', 'calendar.reminder', 'calendar.changed', 'account.status', 'send.status', 'chat.message', 'teaminbox.changed'];
@@ -337,7 +338,7 @@ export interface AdminModulesView {
 
 /* ───────────────────────────── Dienste (OAuth-Apps, KI) ───────────────────────────── */
 
-export type ServiceKey = 'microsoft' | 'google' | 'ai' | 'search' | 'places' | 'sso' | 'transcription';
+export type ServiceKey = 'microsoft' | 'google' | 'ai' | 'search' | 'places' | 'sso' | 'transcription' | 'office';
 
 /** Herkunft eines Werts: im Admin-Bereich gesetzt, aus der .env oder Standardwert */
 export type SettingSource = 'admin' | 'env' | 'default';
@@ -367,6 +368,7 @@ export interface ServiceSettingsView {
     ServiceFieldState
   >;
   transcription: Record<'enabled' | 'provider' | 'url' | 'model' | 'apiKey' | 'language' | 'maxMb', ServiceFieldState>;
+  office: Record<'enabled' | 'url' | 'internalUrl' | 'wopiUrl', ServiceFieldState>;
   publicUrl: string;
   redirectUri: string;
   /** Redirect-URI für die Anmeldung per SSO (OIDC) */

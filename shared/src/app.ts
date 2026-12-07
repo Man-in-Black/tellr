@@ -258,7 +258,9 @@ export type ServerEvent =
   /** Wiedervorlagen geändert; woken = eben fällig gewordene (Benachrichtigung) */
   | { type: 'mail.snooze'; woken?: SnoozedItem[] }
   /** Nachfassen geändert; due = eben fällig gewordene (keine Antwort erhalten) */
-  | { type: 'mail.followup'; due?: FollowUp[] };
+  | { type: 'mail.followup'; due?: FollowUp[] }
+  /** Office-Editor: jemand hat ein Dokument zum gemeinsamen Bearbeiten freigegeben */
+  | { type: 'office.shared'; fileId: string; name: string; byName: string };
 
 /* ───────────────────────────── KI ───────────────────────────── */
 

@@ -46,6 +46,7 @@ const TYPE_SET: Record<ServerEvent['type'], true> = {
   'teaminbox.notify': true,
   'mail.snooze': true,
   'mail.followup': true,
+  'office.shared': true,
 };
 const TYPES = Object.keys(TYPE_SET) as ServerEvent['type'][];
 

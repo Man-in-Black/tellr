@@ -30,6 +30,7 @@ Läuft als ein Docker-Container.
 | **Frag Tellr** | Der KI-Chat durchsucht auf Wunsch neben Postfach und Wiki auch Notizen, Team-Chat, Aufgaben aller Quellen und den Kalender – Quellen im Chat wählbar, jede Aussage mit klickbarem Treffer (Hook `knowledgeSources`); **Antwortvorschläge mit Wissen** aus früheren eigenen Antworten und Wissensquellen; **Wochenrückblick** „Was war diese Woche?“ mit wählbarem Zeitraum, Quellen und Postfächern (Hook `reviewSources`) |
 | **KI-Triage** | Neue Mails automatisch nach **Priorität** (hoch/normal/niedrig) und **Kategorie** einordnen: Etikett in der Liste, Filter „Wichtig“, nach Priorität sortieren/filtern, Begründung in der Leseansicht, Korrektur per Klick, als erledigt markieren, eigene Kategorien und Regeln, Webhook `mail.triage` – *Einstellungen → KI-Triage* |
 | **Cloud-Anhänge** | Aus OneDrive / Google Drive / Nextcloud anhängen oder als Freigabelink einfügen; Mail-Anhänge in der Cloud speichern |
+| **Office-Editor** | Word-, Excel-, PowerPoint- und OpenDocument-Dateien aus OneDrive, Google Drive und Nextcloud direkt in Tellr bearbeiten – **gemeinsam in Echtzeit** mit Kolleginnen und Kollegen (Collabora Online, optional) – siehe [Office-Editor](#office-editor) |
 | **Benachrichtigungen** | Echtzeit (SSE), Desktop-Benachrichtigungen, Web Push (auch bei geschlossenem Tab), Terminerinnerungen |
 | **Mehrbenutzer & Admin** | Anmeldung per **SSO (OpenID Connect)**, z. B. Authentik oder Keycloak, Benutzerverwaltung (anlegen, sperren, Rollen, Passwort-Reset mit Änderungspflicht, 2FA zurücksetzen, überall abmelden), Richtlinien (2FA-Pflicht, Registrierung, Sitzungsdauer, erlaubte Kontotypen, max. Konten), Audit-Log, System-Übersicht |
 | **Profil & Sicherheit** | Profilbild und Stammdaten, **Arbeitszeiten** (für Terminsuche, Buchungsseiten und Kalenderansicht), Passwort, **2FA per TOTP** (Authenticator-App) mit Wiederherstellungscodes, aktive Sitzungen/Geräte verwalten, Datenexport |
@@ -591,6 +592,36 @@ USER node
 
 Ohne Docker genügt ffmpeg im `PATH` (oder `TRANSCRIBE_FFMPEG=/pfad/zu/ffmpeg`).
 
+## Office-Editor
+
+Office-Dateien (DOCX, XLSX, PPTX, ODT, ODS, ODP u. a.) aus den verbundenen Cloud-Speichern lassen sich mit
+**Collabora Online** direkt in Tellr bearbeiten: In der Dateiansicht „Bearbeiten“ (oder Doppelklick) öffnet den
+Editor, **„Gemeinsam bearbeiten“** gibt das Dokument Personen der eigenen Organisation frei. Sie bekommen eine
+Benachrichtigung und arbeiten in derselben Sitzung mit (Cursor, Änderungen in Echtzeit). Gespeichert wird automatisch
+zurück in den Speicher dessen, der das Dokument geöffnet hat – die anderen bekommen keinen Zugriff auf diesen Speicher.
+
+Technisch ist Tellr der **WOPI-Host**: Collabora holt die Datei über `/api/office/wopi/…` mit einem kurzlebigen,
+signierten Token (an Person und Dokument gebunden, Berechtigung wird bei jedem Aufruf neu geprüft) und schreibt sie dort
+zurück. Hat jemand die Datei in der Zwischenzeit außerhalb von Tellr geändert, fragt der Editor vor dem Überschreiben nach.
+
+**Einrichten mit Docker:** `COLLABORA_URL=https://office.example.com` und `COLLABORA_DOMAIN=office.example.com` in die
+`.env`, die Subdomain im Reverse Proxy (mit WebSockets) auf `127.0.0.1:9980` leiten und starten:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.office.yml up -d
+```
+
+Danach unter *Admin → Dienste & Anmeldung → Office-Editor* „Verbindung testen“. Ohne die Compose-Datei genügen
+`COLLABORA_URL` (Browser-Adresse), optional `COLLABORA_INTERNAL_URL` (wie Tellr Collabora erreicht) und
+`OFFICE_WOPI_URL` (wie Collabora Tellr erreicht, Vorgabe `PUBLIC_URL`) – diese Adresse muss in Collabora als
+`aliasgroup1` erlaubt sein. Weicht sie von `PUBLIC_URL` ab (interne Adresse), braucht Collabora zusätzlich
+`--o:net.frame_ancestors=<PUBLIC_URL>` – sonst verbietet es das Einbetten in Tellr und der Editor bleibt weiß.
+
+Grenzen: Native **Google-Dokumente** (Docs, Sheets, Slides) sind keine Dateien und bleiben bei Google („Im Browser
+öffnen“). Wer dieselbe Datei über ein *eigenes* Konto öffnet (z. B. eine geteilte Nextcloud-Datei), landet in einer
+eigenen Sitzung – gemeinsames Bearbeiten läuft über „Gemeinsam bearbeiten“. Die freie Version CODE blendet ab etwa
+20 gleichzeitig offenen Dokumenten einen Hinweis ein.
+
 ## Team-Posteingang
 
 Gemeinsame Postfächer – etwa ein freigegebenes Microsoft-Postfach oder dasselbe IMAP-Postfach bei mehreren
@@ -784,6 +815,7 @@ Alle Variablen mit Erklärung: [`.env.example`](.env.example). Die wichtigsten:
 | `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | Anrufe im Chat über LiveKit (Vorgabe, auch unter *Admin → Anrufe*); `LIVEKIT_PUBLIC_URL` optional; `LIVEKIT_TURN_ENABLED` / `LIVEKIT_TURN_DOMAIN` / `LIVEKIT_TURN_CERT_DIR` / `LIVEKIT_TURN_TLS_PORT` / `LIVEKIT_TURN_PUBLISH` = eingebauter TURN-Server (mit `docker-compose.turn.yml`); `LIVEKIT_PROXY_MAX_PER_IP` / `LIVEKIT_PROXY_MAX_PER_IP_VALID` = gleichzeitige Signalisierungs-Verbindungen je Client-Adresse ohne bzw. mit gültigem Token (Vorgabe 20 bzw. 500, `0` = unbegrenzt) |
 | `LIVEKIT_EGRESS_ENABLED` / `LIVEKIT_REDIS_ADDRESS` | Aufzeichnung von Anrufen (mit `docker-compose.egress.yml`); `MEET_RECORDINGS_DIR`, `MEET_RECORDING_RETENTION_DAYS` (Vorgabe 30), `MEET_RECORDING_MAX_HOURS` (Vorgabe 4) |
 | `TRANSCRIBE_URL` / `TRANSCRIBE_MODEL` / `TRANSCRIBE_API_KEY` | Spracherkennung über eine OpenAI-kompatible Schnittstelle (auch im Admin-Bereich); `TRANSCRIBE_PROVIDER` (`openai`/`ollama`), `TRANSCRIBE_LANGUAGE`, `TRANSCRIBE_MAX_MB`, `TRANSCRIBE_CONCURRENCY`, `TRANSCRIBE_FFMPEG` |
+| `COLLABORA_URL` / `COLLABORA_INTERNAL_URL` / `OFFICE_WOPI_URL` | Office-Editor mit Collabora Online (auch im Admin-Bereich; mit `docker-compose.office.yml`); `OFFICE_ENABLED` |
 | `BACKUP_DIR` | Ziel der lokalen Server-Sicherung (Vorgabe `DATA_DIR/backups`) |
 | `TEAMINBOX_RETENTION_DAYS` | Team-Posteingang: erledigte Einträge ohne Änderung nach so vielen Tagen entfernen (Vorgabe 365) |
 | `CHAT_BRIDGES` | `false` schaltet die Anbindung von Mattermost/Nextcloud Talk/Teams im Chat ab |

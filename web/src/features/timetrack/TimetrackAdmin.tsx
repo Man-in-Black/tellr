@@ -11,7 +11,7 @@ import type { TtAdminSettings } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { Button, Card, Field, Input, PageHeader, Select, Skeleton, Switch } from '@/components/ui';
 import { formatMoney, ttk } from './api';
-import { ROUND_START_OPTIONS } from './KimaiImport';
+import { ROUND_START_OPTIONS } from './TimetrackSettings';
 
 const adminKey = ['timetrack', 'admin'] as const;
 

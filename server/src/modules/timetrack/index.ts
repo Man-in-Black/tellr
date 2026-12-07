@@ -1,19 +1,18 @@
 /**
  * Zeiterfassung (angelehnt an Kimai): Timer starten/stoppen, Zeiten nachtragen und bearbeiten,
- * gemeinsame Kunden/Projekte/Tätigkeiten pflegen, Auswertung und CSV-Export, Import aus Kimai 2.
+ * gemeinsame Kunden/Projekte/Tätigkeiten pflegen, Auswertung und CSV-Export.
  *
  * Abschalten: TELLR_DISABLED_MODULES=timetrack
  */
 import { z } from 'zod';
 import type { FastifyRequest } from 'fastify';
-import { TT_GROUP_LINK, type TtAdminSettings, type TtEntryList, type TtKimaiTestResult, type TtReport, type TtReportRow, type TtSettings } from '@tellr/shared';
+import { TT_GROUP_LINK, type TtAdminSettings, type TtEntryList, type TtReport, type TtReportRow, type TtSettings } from '@tellr/shared';
 import { audit } from '../../core/audit.js';
 import { AppError, BadRequestError } from '../../core/errors.js';
 import { defineModule } from '../../core/module.js';
-import { kvSection, parseSection, tryDecrypt, type ConfigSection } from '../../core/config-transfer.js';
+import { kvSection, parseSection, type ConfigSection } from '../../core/config-transfer.js';
 import { kv } from '../../core/db.js';
 import { parse } from '../../routes/util.js';
-import { KimaiClient, importStatus, kimaiConn, normalizeKimaiUrl, startKimaiImport } from './kimai.js';
 import { cleanTagList, entries, masterData, migrations, ROUND_START_OPTIONS, ROUND_UP_OPTIONS, roundDownStart, toIso, ttAdmin, ttSettings, ttTenant } from './store.js';
 import { hasPermission, requirePermission } from '../../routes/admin.js';
 import { transferSections } from './transfer.js';
@@ -126,12 +125,6 @@ const rangeSchema = z.object({
   tz: z.string().max(64).optional(),
 });
 
-const kimaiSchema = z.object({
-  baseUrl: z.string().min(1).max(500),
-  token: z.string().max(2000).optional(),
-  username: z.string().max(200).nullable().optional(),
-});
-
 /** Datum (YYYY-MM-DD) eines Zeitpunkts in einer Zeitzone */
 function dayFormatter(tz: string | undefined) {
   let fmt: Intl.DateTimeFormat;
@@ -158,7 +151,7 @@ const csvCell = (v: unknown) => {
   return /[;"\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 };
 
-/** Export/Import: zentrale Vorgaben (System), persönliche Einstellungen und Kimai-Zugang (Benutzer); Daten s. transfer.ts */
+/** Export/Import: zentrale Vorgaben (System) und persönliche Einstellungen (Benutzer); Daten s. transfer.ts */
 const configSections: ConfigSection[] = [
   // ttAdmin.get() prüft jeden Wert beim Lesen – ungültige fallen auf die Vorgabe zurück
   kvSection({
@@ -191,26 +184,6 @@ const configSections: ConfigSection[] = [
       ttSettings.set(ctx.userId, { ...v, quickTags: v.quickTags ? cleanTagList(v.quickTags) : undefined });
     },
   },
-  {
-    id: 'timetrack.kimai',
-    label: 'Zeiterfassung: Kimai-Zugang',
-    scope: 'user',
-    order: 161,
-    hasSecrets: true,
-    export({ userId }) {
-      const s = kv.get<{ baseUrl: string; username: string | null; tokenEnc: string }>('timetrack.kimai', userId);
-      if (!s) return undefined;
-      const token = tryDecrypt(s.tokenEnc);
-      return { data: { baseUrl: s.baseUrl, username: s.username }, secrets: token ? { token } : undefined };
-    },
-    import(payload, ctx) {
-      const v = parseSection(z.object({ baseUrl: z.string().max(2000), username: z.string().max(200).nullable() }), payload.data, 'Kimai');
-      const token = (payload.secrets as { token?: unknown } | undefined)?.token;
-      // Ohne Token bleibt ein vorhandener Zugang unverändert (der gespeicherte Token geht nie an eine neue Adresse)
-      if (typeof token !== 'string' || !token) return ctx.warn('Kimai-Zugang übersprungen (ohne Zugangsdaten)');
-      kimaiConn.save(ctx.userId, { baseUrl: normalizeKimaiUrl(v.baseUrl), username: v.username, token });
-    },
-  },
 ];
 
 export default defineModule({
@@ -221,7 +194,7 @@ export default defineModule({
     { kind: 'config', label: 'Zentrale Vorgaben festlegen', description: 'Stundensatz, Währung, Rundung, Status-Schlagworte und Stammdaten-Freigabe für alle' },
     { kind: 'manage', label: 'Stammdaten pflegen', description: 'Kunden, Projekte und Tätigkeiten ändern, auch wenn das nur der Administration erlaubt ist' },
   ],
-  description: 'Zeiterfassung mit Timer, Kunden/Projekten/Tätigkeiten und Kimai-Import',
+  description: 'Zeiterfassung mit Timer, Kunden/Projekten/Tätigkeiten und Tagesabschluss',
   features: ['timetrack'],
   migrations,
 
@@ -590,36 +563,6 @@ export default defineModule({
         .header('Content-Disposition', `attachment; filename="zeiterfassung-${from.slice(0, 10)}-${to.slice(0, 10)}.csv"`)
         .header('Cache-Control', 'no-store')
         .send(body);
-    });
-
-    /* ═════════════════════════════ Kimai-Import ═════════════════════════════ */
-
-    app.get('/kimai', async (req) => ({ connection: kimaiConn.get(req.user.id), status: importStatus(req.user.id) }));
-
-    app.post('/kimai/test', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req): Promise<TtKimaiTestResult> => {
-      const auth = kimaiConn.resolve(req.user.id, parse(kimaiSchema, req.body));
-      return new KimaiClient(auth).test();
-    });
-
-    app.post('/kimai/import', { config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (req) => {
-      const auth = kimaiConn.resolve(req.user.id, parse(kimaiSchema, req.body));
-      await new KimaiClient(auth).test();
-      kimaiConn.save(req.user.id, auth);
-      // Ohne Stammdaten-Recht nur eigene Zeiteinträge zu bereits vorhandenen Kunden/Projekten/Tätigkeiten
-      const masterData = canEditMaster(req);
-      audit.log('timetrack.kimai_import', { req, details: { baseUrl: auth.baseUrl, masterData } });
-      const userId = req.user.id;
-      const status = startKimaiImport(userId, auth, {
-        masterData,
-        log: ctx.log,
-        notify: (scope) => (scope === 'masterdata' ? masterChanged(ttTenant(userId)) : ctx.bus.publish(userId, { type: 'timetrack.changed', scope })),
-      });
-      return { status };
-    });
-
-    app.delete('/kimai', async (req) => {
-      kimaiConn.remove(req.user.id);
-      return { ok: true };
     });
   },
 });

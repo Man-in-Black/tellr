@@ -35,6 +35,7 @@ const mod: WebModule = {
       order: 20,
       component: ContactsPanel,
       keywords: 'kontakte adressbuch personen telefonnummer',
+      description: 'Kontakte nachschlagen, ohne den aktuellen Bereich zu verlassen.',
     },
   ],
 };

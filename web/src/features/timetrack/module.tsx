@@ -1,6 +1,6 @@
 /**
  * Zeiterfassung: Bereich links („Zeiterfassung“), Panel in der Seitenleiste rechts,
- * Einstellungsseite mit Kimai-Import und Abgleich über Server-Ereignisse.
+ * Einstellungsseite und Abgleich über Server-Ereignisse.
  */
 import { lazy, Suspense } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -13,7 +13,7 @@ import { useDayCloseSettings } from './day-close-api';
 
 const PageLazy = lazy(() => import('./TimePage').then((m) => ({ default: m.TimePage })));
 const PanelLazy = lazy(() => import('./TimePanel').then((m) => ({ default: m.TimePanel })));
-const SettingsLazy = lazy(() => import('./KimaiImport').then((m) => ({ default: m.TimetrackSettingsSection })));
+const SettingsLazy = lazy(() => import('./TimetrackSettings').then((m) => ({ default: m.TimetrackSettingsSection })));
 const AdminLazy = lazy(() => import('./TimetrackAdmin').then((m) => ({ default: m.TimetrackAdminSection })));
 const HomeWidgetLazy = lazy(() => import('./HomeWidget').then((m) => ({ default: m.TimetrackHomeWidget })));
 const BookEventLazy = lazy(() => import('./BookEvent').then((m) => ({ default: m.BookEventTimeButton })));
@@ -73,9 +73,7 @@ function TimetrackSync() {
       // Stammdaten oder zentrale Vorgaben (Stundensatz, Rundung, Rechte) geändert
       void qc.invalidateQueries({ queryKey: ['timetrack', 'master'] });
       void qc.invalidateQueries({ queryKey: ['timetrack', 'settings'] });
-    }
-    else if (e.scope === 'import') void qc.invalidateQueries({ queryKey: ['timetrack', 'kimai'] });
-    else void qc.invalidateQueries({ queryKey: ['timetrack'], predicate: (q) => q.queryKey[1] !== 'master' && q.queryKey[1] !== 'kimai' });
+    } else void qc.invalidateQueries({ queryKey: ['timetrack'], predicate: (q) => q.queryKey[1] !== 'master' });
   });
   return null;
 }
@@ -94,7 +92,8 @@ const mod: WebModule = {
       order: 45,
       component: PanelLazy,
       Status: TimerPanelStatus,
-      keywords: 'zeiterfassung timer stoppuhr kimai stunden arbeitszeit projekt',
+      keywords: 'zeiterfassung timer stoppuhr stunden arbeitszeit projekt',
+      description: 'Timer starten und stoppen und die Zeiten des Tages im Blick behalten.',
     },
   ],
   settings: [
@@ -113,7 +112,6 @@ const mod: WebModule = {
           'Rundung: auf wie viele Minuten Zeiten gerundet werden (kann zentral vorgegeben sein).',
           'Tagesabschluss: deine Kernzeit und ob Tellr nach Terminen fragt „Zeit buchen?“.',
           'Status-Schlagworte (z. B. „gebucht“) markieren erledigte Einträge.',
-          'Kommst du von Kimai, übernimmst du hier deine bisherigen Zeiten.',
         ],
       },
     },

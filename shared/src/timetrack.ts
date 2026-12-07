@@ -210,56 +210,6 @@ export interface TtReport {
   tags: { tag: string; duration: number }[];
 }
 
-/* ───────────────────────────── Kimai-Import ───────────────────────────── */
-
-export interface TtKimaiConnection {
-  baseUrl: string;
-  /** Leer = API-Token (Kimai ≥ 2.0, Bearer); gesetzt = Benutzername + API-Passwort (Kimai 1.x) */
-  username: string | null;
-  tokenConfigured: boolean;
-  lastImport: TtImportStatus | null;
-}
-
-export interface TtKimaiInput {
-  baseUrl: string;
-  /** Leer lassen = gespeicherten Token verwenden */
-  token?: string;
-  username?: string | null;
-}
-
-export interface TtKimaiTestResult {
-  ok: boolean;
-  version: string | null;
-  user: string | null;
-  message: string;
-}
-
-export type TtImportPhase = 'customers' | 'projects' | 'activities' | 'timesheets' | 'done';
-
-export interface TtImportCounts {
-  customers: number;
-  projects: number;
-  activities: number;
-  /** neu angelegte Zeiteinträge */
-  created: number;
-  /** aktualisierte (bereits früher importierte) Zeiteinträge */
-  updated: number;
-  /** übersprungen (laufend oder ohne Projekt) */
-  skipped: number;
-}
-
-export interface TtImportStatus {
-  state: 'running' | 'done' | 'error';
-  phase: TtImportPhase;
-  /** Fortschritt der aktuellen Phase */
-  done: number;
-  total: number | null;
-  counts: TtImportCounts;
-  error: string | null;
-  startedAt: string;
-  finishedAt: string | null;
-}
-
 /* ───────────────────────────── Einstellungen ───────────────────────────── */
 
 export interface TtSettings {

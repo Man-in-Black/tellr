@@ -89,6 +89,7 @@ export const phoneModule: WebModule = {
       order: 50,
       component: PhonePanel,
       keywords: 'telefon anrufen 3cx wählen anrufliste kollegen',
+      description: 'Telefonieren per Klick, mit Anrufliste und Kollegen griffbereit.',
       useBadge: useMissedCalls,
       Status: PhonePanelStatus,
     },

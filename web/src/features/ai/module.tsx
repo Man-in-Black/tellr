@@ -25,6 +25,7 @@ const mod: WebModule = {
       order: 40,
       component: AiChatPanel,
       keywords: 'ki ai assistent fragen chat ollama llm',
+      description: 'Den KI-Assistenten fragen: Texte entwerfen, zusammenfassen oder etwas nachschlagen.',
     },
   ],
   settings: [

@@ -107,7 +107,7 @@ const RELEASABLE_SQL = `email_self_set = 1 AND is_admin = 0 AND sso_subject IS N
     AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = users.id)))`;
 
 /** kv-Bereiche, deren Schlüssel eine Benutzer-ID ist (beim Löschen des Benutzers mit entfernen – nur diese, nie System-Schlüssel) */
-const USER_KV_SCOPES = ['timetrack.settings', 'timetrack.kimai'];
+const USER_KV_SCOPES = ['timetrack.settings'];
 
 export const users = {
   count(): number {
@@ -396,7 +396,7 @@ export const users = {
   },
 
   delete(id: string) {
-    // Dateien offener Uploads und benutzerbezogene kv-Einträge (z. B. Kimai-Zugang, Zeiterfassungs-Einstellungen –
+    // Dateien offener Uploads und benutzerbezogene kv-Einträge (z. B. Zeiterfassungs-Einstellungen –
     // Schlüssel = Benutzer-ID, ohne Fremdschlüssel) mit entfernen
     uploads.purgeUser(id);
     getDb().transaction(() => {

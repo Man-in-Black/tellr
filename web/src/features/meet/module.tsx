@@ -47,6 +47,7 @@ export const meetAdhocModule: WebModule = {
       order: 40,
       keywords: 'meeting anruf video konferenz besprechung call jetzt gast link',
       run: () => void startAdhocMeeting({ video: true }),
+      description: 'Sofort ein Video-Meeting starten und den Link an Kollegen oder Gäste weitergeben.',
     },
   ],
   composerToolbar: [ComposerMeetingButton],

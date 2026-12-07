@@ -50,7 +50,7 @@ export function TimePanel() {
           </div>
         ) : !master?.projects.length ? (
           <EmptyState icon={<Timer />} title="Noch keine Projekte">
-            <p>Lege Kunden und Projekte an oder importiere sie aus Kimai.</p>
+            <p>Lege zuerst Kunden und Projekte an.</p>
             <Button size="sm" className="mt-3" onClick={() => open('/time?tab=masterdata')}>
               Einrichten
             </Button>

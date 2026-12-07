@@ -1003,7 +1003,7 @@ export function EntryEditor({
           />
         </div>
         {!entry && !!defaults?.links?.length && <p className="text-xs text-muted">Wird verknüpft mit: {defaults.links.map((l) => l.label).join(', ')}</p>}
-        {entry?.imported && <p className="text-xs text-muted">Aus Kimai übernommen – ein erneuter Import überschreibt Änderungen an diesem Eintrag.</p>}
+        {entry?.imported && <p className="text-xs text-muted">Aus Kimai übernommen.</p>}
         <button type="submit" hidden />
       </form>
     </Modal>

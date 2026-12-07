@@ -260,7 +260,7 @@ export type ServerEvent =
   /** 3CX: Anruf an der eigenen Nebenstelle klingelt, wurde angenommen, ist vorbei oder verpasst */
   | { type: 'threecx.call'; call: ThreeCxIncomingCall }
   /** Zeiterfassung: eigene Einträge, gemeinsame Kunden/Projekte/Tätigkeiten oder Import-Fortschritt geändert */
-  | { type: 'timetrack.changed'; scope: 'entries' | 'masterdata' | 'import' }
+  | { type: 'timetrack.changed'; scope: 'entries' | 'masterdata' }
   /** Notiz angelegt, geändert oder gelöscht (andere Fenster/Geräte); clientId = auslösender Browser-Tab */
   | { type: 'notes.changed'; id: string; removed?: boolean; clientId?: string }
   /** Terminbuchung: neue Buchung bzw. Storno (summary = kurzer Text für die Meldung) */

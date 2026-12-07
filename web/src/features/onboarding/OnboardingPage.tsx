@@ -10,7 +10,7 @@ import { Badge, Button, EmptyState, Progress, Select, useConfirm } from '@/compo
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { useAppInfo } from '@/lib/queries';
 import { cn } from '@/lib/utils';
-import { useNavItems, useShellActions } from '@/layout/shell-helpers';
+import { useNavItems, useShellActions, useSidePanels } from '@/layout/shell-helpers';
 import { useOnboarding, type StepStatus } from './state';
 import { GROUPS, useOnboardingProgress, type OnboardingProgress, type OnboardingStep } from './steps';
 import { rememberOnboardingStep, resumeTarget } from './resume';
@@ -336,30 +336,51 @@ function StepView({ step, progress }: { step: OnboardingStep; progress: Onboardi
 
 function Tour() {
   const { main } = useNavItems();
-  const actions = useShellActions();
-  const items = useMemo(
+  const panels = useSidePanels();
+  const actions = useShellActions().filter((a) => !a.sidePanel);
+  const groups = useMemo(
     () => [
-      ...main.map((n) => ({ key: n.path, icon: n.icon, label: n.label, description: n.description })),
-      ...actions.map((a) => ({ key: `a:${a.id}`, icon: a.icon, label: a.label, description: undefined as string | undefined })),
+      {
+        title: 'Deine Bereiche',
+        hint: 'Links in der Leiste – jeder Bereich ist eine eigene Seite.',
+        items: main.map((n) => ({ key: n.path, icon: n.icon, label: n.label, description: n.description })),
+      },
+      {
+        title: 'Seitenleiste rechts',
+        hint: 'Am rechten Rand: klappt neben dem aktuellen Bereich auf, z. B. um beim Schreiben einer Mail in den Kalender zu schauen. Angepinnt bleibt sie offen, und der Inhalt rückt zur Seite.',
+        items: panels.map((p) => ({ key: `p:${p.id}`, icon: p.icon, label: (p.actionLabel ?? p.label).replace(/-Leiste$/, ''), description: p.description })),
+      },
+      {
+        title: 'Schnellaktionen',
+        hint: 'Links in der Leiste unter den Bereichen und in der Befehlspalette (Strg + K).',
+        items: actions.map((a) => ({ key: `a:${a.id}`, icon: a.icon, label: a.label, description: a.description })),
+      },
     ],
-    [main, actions],
+    [main, panels, actions],
   );
   return (
-    <div>
-      <h2 className="mb-3 text-sm font-semibold">Deine Bereiche</h2>
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {items.map((i) => (
-          <div key={i.key} className="flex gap-3 rounded-2xl border border-border bg-surface p-4 shadow-card">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary-soft text-primary">
-              <i.icon className="h-[18px] w-[18px]" />
-            </span>
-            <div className="min-w-0">
-              <div className="text-sm font-medium">{i.label}</div>
-              {i.description && <p className="mt-0.5 text-xs leading-relaxed text-muted">{i.description}</p>}
+    <div className="space-y-8">
+      {groups
+        .filter((g) => g.items.length > 0)
+        .map((g) => (
+          <section key={g.title}>
+            <h2 className="text-sm font-semibold">{g.title}</h2>
+            <p className="mb-3 mt-0.5 text-xs text-muted">{g.hint}</p>
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              {g.items.map((i) => (
+                <div key={i.key} className="flex gap-3 rounded-2xl border border-border bg-surface p-4 shadow-card">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary-soft text-primary">
+                    <i.icon className="h-[18px] w-[18px]" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium">{i.label}</div>
+                    {i.description && <p className="mt-0.5 text-xs leading-relaxed text-muted">{i.description}</p>}
+                  </div>
+                </div>
+              ))}
             </div>
-          </div>
+          </section>
         ))}
-      </div>
     </div>
   );
 }

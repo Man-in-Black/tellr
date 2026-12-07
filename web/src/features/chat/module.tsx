@@ -43,6 +43,7 @@ const mod: WebModule = {
       order: 30,
       component: ChatPanel,
       keywords: 'chat team nachrichten unterhaltung',
+      description: 'Chats nebenher führen, während du in Mail, Kalender oder anderswo arbeitest.',
       useBadge: useUnreadTotal,
     },
   ],

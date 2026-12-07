@@ -55,6 +55,8 @@ export interface ShellAction {
   useActive?: () => boolean;
   /** Aus einem SidePanelDef erzeugt – am Desktop steckt sie in der Leiste rechts, nicht links */
   sidePanel?: boolean;
+  /** Ein Satz, was die Aktion tut – für den Rundgang im Einrichtungsassistenten */
+  description?: string;
 }
 
 /**
@@ -77,6 +79,8 @@ export interface SidePanelDef {
   useBadge?: () => number;
   /** Markierung am Symbol (z. B. Play-Zeichen bei laufendem Timer); small = Reiter unten im Panel */
   Status?: ComponentType<{ small?: boolean }>;
+  /** Ein Satz, wofür die Leiste gut ist – für den Rundgang im Einrichtungsassistenten */
+  description?: string;
 }
 
 /** Erweiterung an einem Zeiteintrag (z. B. Ticket verknüpfen) */

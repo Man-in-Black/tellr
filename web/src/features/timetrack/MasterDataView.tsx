@@ -294,7 +294,7 @@ function MasterEditor({ editing, onClose }: { editing: Editing; onClose: () => v
       open
       onClose={onClose}
       title={item ? `${label} bearbeiten` : `${label} anlegen`}
-      description={item?.imported ? 'Aus Kimai übernommen – ein erneuter Import überschreibt Name, Farbe und Sichtbarkeit.' : undefined}
+      description={item?.imported ? 'Aus Kimai übernommen.' : undefined}
       footer={
         <>
           <Button onClick={onClose}>Abbrechen</Button>

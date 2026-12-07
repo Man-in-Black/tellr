@@ -72,6 +72,7 @@ export function useShellActions(): ShellAction[] {
       run: () => toggleSidePanel(p.id),
       useActive: () => useSidePanelOpen(p.id),
       sidePanel: true,
+      description: p.description,
     }));
     return [...mods.flatMap((m) => m.actions ?? []), ...fromPanels].sort((a, b) => a.order - b.order);
   }, [mods, panels, mobile]);

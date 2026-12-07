@@ -6,8 +6,6 @@ import type {
   TtEntry,
   TtEntryInput,
   TtEntryList,
-  TtImportStatus,
-  TtKimaiConnection,
   TtMasterData,
   TtRecent,
   TtReport,
@@ -25,7 +23,6 @@ export const ttk = {
   recent: ['timetrack', 'recent'] as const,
   tags: ['timetrack', 'tags'] as const,
   report: (from: string, to: string) => ['timetrack', 'report', from, to] as const,
-  kimai: ['timetrack', 'kimai'] as const,
   settings: ['timetrack', 'settings'] as const,
 };
 
@@ -86,14 +83,6 @@ export function useReport(from: string, to: string) {
     queryKey: ttk.report(from, to),
     queryFn: () => api<TtReport>('/timetrack/report', { query: { from, to, tz: TZ } }),
     placeholderData: keepPreviousData,
-  });
-}
-
-export function useKimai(poll: boolean) {
-  return useQuery({
-    queryKey: ttk.kimai,
-    queryFn: () => api<{ connection: TtKimaiConnection | null; status: TtImportStatus | null }>('/timetrack/kimai'),
-    refetchInterval: poll ? 1500 : false,
   });
 }
 

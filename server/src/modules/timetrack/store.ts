@@ -158,6 +158,12 @@ export const migrations = [
       CREATE UNIQUE INDEX tt_activities_ext ON tt_activities(tenant_id, ext_source, ext_id) WHERE ext_source IS NOT NULL;
     `,
   },
+  {
+    // Kimai-Import entfernt: gespeicherte Zugänge (verschlüsselte Tokens) werden nicht mehr gebraucht.
+    // Übernommene Datensätze behalten ihre Herkunft (ext_source/ext_id) für Konfig-Übertragungen.
+    id: 'timetrack-005-kimai-removed',
+    sql: `DELETE FROM kv WHERE scope = 'timetrack.kimai';`,
+  },
 ];
 
 /* Obergrenzen (Datenbank nicht beliebig füllbar): Stammdaten instanzweit gezählt (über alle Mandanten), Einträge je Benutzer */

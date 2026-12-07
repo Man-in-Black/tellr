@@ -62,6 +62,7 @@ const mod: WebModule = {
       order: 35,
       component: NotesPanelLazy,
       keywords: 'notizen notiz notizbuch mitschreiben',
+      description: 'Schnell etwas mitschreiben, egal wo du gerade bist.',
     },
   ],
   search: [notesSearch],

@@ -39,6 +39,7 @@ const mod: WebModule = {
       order: 10,
       component: CalendarPanel,
       keywords: 'kalender termine agenda heute',
+      description: 'Deine Termine neben jeder Ansicht – praktisch beim Mailschreiben oder Planen.',
     },
   ],
   messageActions: [MailEventAction],

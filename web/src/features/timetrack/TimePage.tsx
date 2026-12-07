@@ -1,19 +1,18 @@
 /**
  * Bereich „Zeiterfassung“: Timer, Zeiten je Woche/Monat, Auswertung mit CSV-Export,
- * Kunden/Projekte/Tätigkeiten und Import aus Kimai.
+ * Kunden/Projekte/Tätigkeiten.
  * Zustand in der URL: ?tab=entries|report|masterdata&period=week|month&date=YYYY-MM-DD&q=…
  */
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { addMonths, addWeeks, addYears, endOfWeek, format, isSameMonth, startOfMonth, startOfWeek, startOfYear } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { ChevronLeft, ChevronRight, ClipboardCheck, Clock, Download, Plus, Search, Timer, Upload, Wallet } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ClipboardCheck, Clock, Download, Plus, Search, Timer, Wallet } from 'lucide-react';
 import { Button, Card, ColorDot, EmptyState, IconButton, Input, Modal, PageHeader, Skeleton, StatCard, Tabs } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { exportCsvUrl, formatDuration, formatHours, formatMoney, useEntries, useMasterData, useReport } from './api';
 import { EntryDays, EntryEditor, ProjectSelect, TimerCard } from './components';
 import { MasterDataView } from './MasterDataView';
-import { KimaiImportForm } from './KimaiImport';
 import { DayCloseForDay } from './DayClose';
 
 type Tab = 'entries' | 'report' | 'masterdata';
@@ -73,7 +72,6 @@ function shift(period: Period, date: Date, dir: 1 | -1): Date {
 export function TimePage() {
   const s = useUrlState();
   const [adding, setAdding] = useState(false);
-  const [importing, setImporting] = useState(false);
   const { data: master, isLoading } = useMasterData();
   const empty = !isLoading && master && !master.projects.length;
 
@@ -85,14 +83,9 @@ export function TimePage() {
           title="Zeiterfassung"
           description="Arbeitszeiten mit Timer erfassen, nachtragen und auswerten"
           actions={
-            <>
-              <Button icon={<Upload className="h-4 w-4" />} onClick={() => setImporting(true)}>
-                Aus Kimai importieren
-              </Button>
-              <Button variant="primary" icon={<Plus className="h-4 w-4" />} onClick={() => setAdding(true)} disabled={!!empty}>
-                Zeit nachtragen
-              </Button>
-            </>
+            <Button variant="primary" icon={<Plus className="h-4 w-4" />} onClick={() => setAdding(true)} disabled={!!empty}>
+              Zeit nachtragen
+            </Button>
           }
         />
 
@@ -113,11 +106,10 @@ export function TimePage() {
         ) : empty && s.tab !== 'masterdata' ? (
           <Card>
             <EmptyState icon={<Timer />} title="Noch keine Projekte">
-              <p>Lege zuerst einen Kunden und ein Projekt an – oder übernimm alles aus Kimai.</p>
+              <p>Lege zuerst einen Kunden und ein Projekt an.</p>
               <div className="mt-4 flex flex-wrap justify-center gap-2">
-                <Button onClick={() => s.set({ tab: 'masterdata' })}>Kunden & Projekte anlegen</Button>
-                <Button variant="primary" icon={<Upload className="h-4 w-4" />} onClick={() => setImporting(true)}>
-                  Aus Kimai importieren
+                <Button variant="primary" onClick={() => s.set({ tab: 'masterdata' })}>
+                  Kunden & Projekte anlegen
                 </Button>
               </div>
             </EmptyState>
@@ -131,9 +123,6 @@ export function TimePage() {
         )}
       </div>
       {adding && <EntryEditor entry={null} onClose={() => setAdding(false)} />}
-      <Modal open={importing} onClose={() => setImporting(false)} title="Aus Kimai importieren" size="lg">
-        <KimaiImportForm />
-      </Modal>
     </div>
   );
 }

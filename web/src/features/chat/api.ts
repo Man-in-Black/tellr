@@ -267,7 +267,9 @@ export const chatApi = {
   remove: (messageId: string) => api<ChatMessage>(`/chat/messages/${encodeURIComponent(messageId)}`, { method: 'DELETE' }),
   react: (messageId: string, emoji: string) => api<ChatMessage>(`/chat/messages/${encodeURIComponent(messageId)}/reactions`, { body: { emoji } }),
   flag: (messageId: string, input: ChatFlagInput) => api<{ ok: boolean; flagged: boolean }>(`/chat/messages/${encodeURIComponent(messageId)}/flag`, { method: 'PUT', body: input }),
-  read: (id: string, seq?: number) => api<{ ok: boolean; seq: number | null }>(`/chat/conversations/${encodeURIComponent(id)}/read`, { body: seq ? { seq } : {} }),
+  /** threads: auch alle gefolgten Threads der Unterhaltung als gelesen markieren */
+  read: (id: string, seq?: number, opts?: { threads?: boolean }) =>
+    api<{ ok: boolean; seq: number | null }>(`/chat/conversations/${encodeURIComponent(id)}/read`, { body: { ...(seq ? { seq } : {}), ...(opts?.threads ? { threads: true } : {}) } }),
   typing: (id: string) => api(`/chat/conversations/${encodeURIComponent(id)}/typing`, { method: 'POST', body: {} }),
   /* Gäste einladen */
   createInvite: (input: { conversationId?: string | null; direct?: boolean; groupIds?: string[]; note?: string | null; days?: number }) =>

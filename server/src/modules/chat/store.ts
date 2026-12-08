@@ -1091,6 +1091,17 @@ export const chatStore = {
     return r ? (r.thread_root ?? r.id) : null;
   },
 
+  /** Alle gefolgten Threads der Unterhaltung als gelesen markieren. Liefert true bei Änderung. */
+  markAllThreadsRead(conversationId: string, userId: string): boolean {
+    this.requireMember(conversationId, userId);
+    const max = '(SELECT COALESCE(MAX(x.seq), 0) FROM chat_messages x WHERE x.thread_root = chat_thread_members.root_id)';
+    return (
+      db()
+        .prepare(`UPDATE chat_thread_members SET last_read_seq = ${max} WHERE conversation_id = ? AND user_id = ? AND last_read_seq < ${max}`)
+        .run(conversationId, userId).changes > 0
+    );
+  },
+
   /** Folgende eines Threads (Benachrichtigungen) */
   threadFollowerIds(rootId: string): string[] {
     return (db().prepare('SELECT user_id FROM chat_thread_members WHERE root_id = ?').all(rootId) as { user_id: string }[]).map((r) => r.user_id);

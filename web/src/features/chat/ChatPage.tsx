@@ -146,6 +146,13 @@ export default function ChatPage() {
 
 /* ═════════════════════════════ Liste ═════════════════════════════ */
 
+/** Ungelesenes in der Unterhaltung (inkl. Antworten in gefolgten Threads) */
+const hasUnread = (c: ChatConversation) => unreadOf(c) > 0 || (c.threadUnread ?? 0) > 0;
+
+/** Gehört die Unterhaltung zum Dienst-Filter ('all', 'tellr', 'important' oder Verbindungs-ID)? */
+const inSource = (c: ChatConversation, id: string) =>
+  id === 'all' || (id === 'important' ? isImportant(c) : id === 'tellr' ? !c.source : c.source?.connectionId === id);
+
 export function ConversationList({
   list,
   loading,
@@ -226,11 +233,42 @@ export function ConversationList({
   };
   const setPrefs = (c: ChatConversation, prefs: ChatConversationPrefs) =>
     void guard(async () => replaceConversation(qc, await chatApi.prefs(c.id, prefs)));
+  /** Lokal als gelesen vermerken (inkl. Threads; Zähler an den Ausgangsnachrichten neu laden) */
+  const applyReadLocal = (ids: Set<string>) => {
+    for (const c of list ?? []) if (ids.has(c.id) && c.threadUnread) void qc.invalidateQueries({ queryKey: chatKeys.messages(c.id) });
+    patchConversations(qc, (l) => l.map((x) => (ids.has(x.id) ? { ...x, unread: 0, markedUnread: false, threadUnread: 0 } : x)));
+  };
   const markRead = (c: ChatConversation) =>
     void guard(async () => {
-      await chatApi.read(c.id);
-      patchConversations(qc, (l) => l.map((x) => (x.id === c.id ? { ...x, unread: 0, markedUnread: false } : x)));
+      await chatApi.read(c.id, undefined, { threads: true });
+      applyReadLocal(new Set([c.id]));
     });
+  /** Mehrere Unterhaltungen als gelesen markieren (Abschnitt, Dienst-Filter, ganze Liste) */
+  const markAllRead = async (items: ChatConversation[]) => {
+    const todo = items.filter(hasUnread);
+    if (!todo.length) return;
+    const done = new Set<string>();
+    let firstError: unknown;
+    const queue = [...todo];
+    // Höchstens 4 gleichzeitig (verbundene Dienste werden je Unterhaltung angesprochen)
+    await Promise.all(
+      Array.from({ length: Math.min(4, queue.length) }, async () => {
+        for (let c = queue.shift(); c; c = queue.shift()) {
+          try {
+            await chatApi.read(c.id, undefined, { threads: true });
+            done.add(c.id);
+          } catch (err) {
+            firstError ??= err;
+          }
+        }
+      }),
+    );
+    applyReadLocal(done);
+    if (firstError) toast.error(`${todo.length - done.size} Unterhaltung${todo.length - done.size === 1 ? '' : 'en'} nicht als gelesen markiert: ${errorMessage(firstError)}`);
+  };
+  const readAllMenu = (items: ChatConversation[]): MenuItem[] => [
+    { label: 'Alle als gelesen markieren', icon: <CheckCheck />, disabled: !items.some(hasUnread), onClick: () => void markAllRead(items) },
+  ];
   const markUnread = (c: ChatConversation) => {
     patchConversations(qc, (l) => l.map((x) => (x.id === c.id ? { ...x, markedUnread: true } : x)));
     void guard(async () => replaceConversation(qc, await chatApi.prefs(c.id, { markedUnread: true })));
@@ -271,7 +309,7 @@ export function ConversationList({
       { label: 'Öffnen', icon: <MessageSquare />, onClick: () => onOpen(c.id) },
       { label: 'In dieser Unterhaltung suchen', icon: <Search />, onClick: () => searchWithin({ conversationId: c.id }) },
       ...(other ? [{ label: `Alle Nachrichten mit ${other.name} suchen`, icon: <UserRound />, onClick: () => searchWithin({ userId: other.id }) }] : []),
-      unreadOf(c) > 0
+      hasUnread(c)
         ? { label: 'Als gelesen markieren', icon: <CheckCheck />, onClick: () => markRead(c) }
         : { label: 'Als ungelesen markieren', icon: <MailOpen />, onClick: () => markUnread(c) },
       { divider: true, label: '' },
@@ -298,7 +336,7 @@ export function ConversationList({
   const filtered = useMemo(() => {
     const term = q.trim().toLocaleLowerCase('de');
     return (list ?? [])
-      .filter((c) => source === 'all' || (source === 'important' ? isImportant(c) : source === 'tellr' ? !c.source : c.source?.connectionId === source))
+      .filter((c) => inSource(c, source))
       .filter((c) => {
         if (!term) return true;
         const names = c.members.map((m) => users.get(m.userId)?.name ?? '').join(' ');
@@ -417,7 +455,7 @@ export function ConversationList({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-4">
+      <div className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-4" onContextMenu={(e) => ctx.open(e, () => readAllMenu(list ?? []))}>
         <h1 className="text-[15px] font-semibold tracking-tight">Chat</h1>
         <MyStatusButton />
         <span className="flex-1" />
@@ -527,6 +565,7 @@ export function ConversationList({
                   key={f.id}
                   type="button"
                   onClick={() => setSource(f.id)}
+                  onContextMenu={(e) => ctx.open(e, () => readAllMenu((list ?? []).filter((c) => inSource(c, f.id))))}
                   title={unread ? `${f.label} · ${unread} ungelesen` : f.label}
                   className={cn(
                     'flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors',
@@ -548,7 +587,7 @@ export function ConversationList({
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3" onContextMenu={(e) => !scoped && ctx.open(e, () => readAllMenu(filtered))}>
         {scoped ? (
           debounced.length < 2 && (
             <div className="px-3 py-4 text-center text-sm text-muted">
@@ -613,6 +652,7 @@ export function ConversationList({
                     <button
                       type="button"
                       onClick={() => setCollapsed(sec.key, !isCollapsed)}
+                      onContextMenu={(e) => ctx.open(e, () => readAllMenu(sec.items))}
                       className="group flex w-full items-center gap-1 rounded-md px-2 py-1 text-left text-[11px] font-semibold uppercase tracking-wide text-muted hover:text-fg"
                     >
                       <ChevronDown className={cn('h-3.5 w-3.5 shrink-0 transition-transform', isCollapsed && '-rotate-90')} />

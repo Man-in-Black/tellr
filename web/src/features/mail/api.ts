@@ -312,6 +312,31 @@ export function adjustUnread(qc: QueryClient, accountId: string, folderId: strin
 
 /* ───────────────────────────── Aktionen ───────────────────────────── */
 
+/**
+ * Ganze Ordner eines Kontos als gelesen markieren (Ordner, Postfach, Konto). Zähler sofort auf 0,
+ * danach Listen und Zähler neu laden. Liefert die Zahl markierter Nachrichten.
+ */
+export async function markFoldersRead(qc: QueryClient, accountId: string, folderIds: string[]): Promise<{ marked: number; failed: string[] }> {
+  const ids = [...new Set(folderIds)];
+  if (!ids.length) return { marked: 0, failed: [] };
+  const set = new Set(ids);
+  qc.setQueryData<FolderListResult>(mailKeys.folders(accountId), (d) =>
+    d ? { ...d, folders: d.folders.map((f) => (set.has(f.id) && f.unread ? { ...f, unread: 0 } : f)) } : d,
+  );
+  const res: { marked: number; failed: string[] } = { marked: 0, failed: [] };
+  try {
+    // Server nimmt höchstens 500 Ordner je Aufruf
+    for (let i = 0; i < ids.length; i += 500) {
+      const r = await api<{ marked: number; failed: string[] }>(`/mail/accounts/${pathId(accountId)}/folders/read`, { body: { folderIds: ids.slice(i, i + 500) } });
+      res.marked += r.marked;
+      res.failed.push(...r.failed);
+    }
+    return res;
+  } finally {
+    void qc.invalidateQueries({ queryKey: ['mail'] });
+  }
+}
+
 export async function setFlags(qc: QueryClient, refs: MessageRef[], flags: { seen?: boolean; flagged?: boolean }, prev?: MessageSummary[]) {
   if (!refs.length) return;
   patchMessages(qc, refs, flags);

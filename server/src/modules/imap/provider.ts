@@ -585,6 +585,17 @@ export class ImapMailProvider implements MailProvider {
     });
   }
 
+  /** Ganzen Ordner als gelesen markieren: ungelesene UIDs per SEARCH, dann ein STORE */
+  async markFolderRead(folderId: string): Promise<string[]> {
+    return this.conn.withMailbox(folderId, async (c) => {
+      if (c.mailbox && c.mailbox.exists === 0) return [];
+      const uids = ((await c.search({ seen: false }, { uid: true })) || []) as number[];
+      if (!uids.length) return [];
+      await c.messageFlagsAdd(uids.join(','), ['\\Seen'], { uid: true });
+      return uids.map(String);
+    });
+  }
+
   async move(folderId: string, messageIds: string[], targetFolderId: string): Promise<void> {
     if (!messageIds.length || folderId === targetFolderId) return;
     const range = this.range(messageIds);

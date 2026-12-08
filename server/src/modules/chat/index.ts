@@ -733,8 +733,9 @@ export default defineModule({
       return chatStore.messageFor(root, req.user.id);
     });
 
+    /** Gelesen bis seq bzw. ganz; threads = auch alle gefolgten Threads (Rechtsklick „Als gelesen markieren“) */
     app.post<IdParams>('/conversations/:id/read', async (req) => {
-      const body = parse(z.object({ seq: z.number().int().positive().optional() }), req.body ?? {});
+      const body = parse(z.object({ seq: z.number().int().positive().optional(), threads: z.boolean().optional() }), req.body ?? {});
       if (isExternalId(req.params.id)) {
         const { bridge, remote } = extConv(req.user.id, req.params.id);
         if (chatMarks.clearUnread(req.user.id, req.params.id)) publishTo([req.user.id], { type: 'chat.conversation', conversationId: req.params.id });
@@ -752,7 +753,8 @@ export default defineModule({
         return { ok: true, seq: body.seq ?? null };
       }
       const seq = chatStore.markRead(req.params.id, req.user.id, body.seq);
-      if (chatMarks.clearUnread(req.user.id, req.params.id)) publishTo([req.user.id], { type: 'chat.conversation', conversationId: req.params.id });
+      const threads = !!body.threads && chatStore.markAllThreadsRead(req.params.id, req.user.id);
+      if (chatMarks.clearUnread(req.user.id, req.params.id) || threads) publishTo([req.user.id], { type: 'chat.conversation', conversationId: req.params.id });
       if (seq !== null) publishToMembers(req.params.id, { type: 'chat.read', conversationId: req.params.id, userId: req.user.id, seq });
       return { ok: true, seq };
     });

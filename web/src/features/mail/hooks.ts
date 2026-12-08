@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { useQueries, useQuery } from '@tanstack/react-query';
-import type { AccountInfo, FolderListResult, MailIdentity } from '@tellr/shared';
+import type { AccountInfo, FolderListResult, MailFolder, MailIdentity } from '@tellr/shared';
 import { useAccountsWith } from '@/lib/queries';
 import { fetchFolders, fetchIdentities, mailKeys } from './api';
 
@@ -25,21 +25,23 @@ export function useAllFolders(accounts: AccountInfo[]) {
   });
 }
 
-/** Ungelesen-Zähler über alle ausgewählten Posteingänge (Hauptpostfach + gewählte freigegebene Postfächer) */
-export function unifiedUnreadOf(accounts: AccountInfo[], folders: { data?: FolderListResult }[]): number {
-  return accounts.reduce((sum, a, i) => {
+/** Posteingänge des gemeinsamen Posteingangs je Konto (Hauptpostfach + gewählte freigegebene Postfächer) */
+export function unifiedInboxFolders(accounts: AccountInfo[], folders: { data?: FolderListResult }[]): { accountId: string; folders: MailFolder[] }[] {
+  return accounts.flatMap((a, i) => {
     const data = folders[i]?.data;
-    if (!data) return sum;
+    if (!data) return [];
     const primary = data.mailboxes[0]?.id;
     const shared = new Set((a.settings.unifiedSharedMailboxes ?? []).map((m) => m.trim().toLowerCase()));
-    return (
-      sum +
-      data.folders
-        .filter((f) => f.role === 'inbox')
-        .filter((f) => (!f.mailboxId || f.mailboxId === primary ? a.settings.includeInUnifiedInbox !== false : shared.has(f.mailboxId.toLowerCase())))
-        .reduce((n, f) => n + (f.unread ?? 0), 0)
-    );
-  }, 0);
+    const inboxes = data.folders
+      .filter((f) => f.role === 'inbox')
+      .filter((f) => (!f.mailboxId || f.mailboxId === primary ? a.settings.includeInUnifiedInbox !== false : shared.has(f.mailboxId.toLowerCase())));
+    return inboxes.length ? [{ accountId: a.id, folders: inboxes }] : [];
+  });
+}
+
+/** Ungelesen-Zähler über alle ausgewählten Posteingänge (Hauptpostfach + gewählte freigegebene Postfächer) */
+export function unifiedUnreadOf(accounts: AccountInfo[], folders: { data?: FolderListResult }[]): number {
+  return unifiedInboxFolders(accounts, folders).reduce((sum, g) => sum + g.folders.reduce((n, f) => n + (f.unread ?? 0), 0), 0);
 }
 
 /** Badge an „Mail“ in der Navigation: ungelesene Mails im Sammel-Posteingang */

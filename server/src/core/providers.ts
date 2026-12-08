@@ -92,6 +92,11 @@ export interface MailProvider {
   saveDraft?(message: ResolvedOutgoingMessage, existing?: { folderId: string; messageId: string }): Promise<{ folderId: string; messageId: string }>;
 
   updateFlags(folderId: string, messageIds: string[], flags: FlagUpdate): Promise<void>;
+  /**
+   * Optional: alle ungelesenen Nachrichten eines Ordners als gelesen markieren; liefert deren IDs.
+   * Fehlt die Methode, sammelt der Kern die IDs über listMessages({ unreadOnly }) und ruft updateFlags().
+   */
+  markFolderRead?(folderId: string): Promise<string[]>;
   move(folderId: string, messageIds: string[], targetFolderId: string): Promise<void>;
   /** Standard: in Papierkorb verschieben; permanent = endgültig löschen */
   delete(folderId: string, messageIds: string[], permanent?: boolean): Promise<void>;

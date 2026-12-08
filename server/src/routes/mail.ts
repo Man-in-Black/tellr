@@ -59,6 +59,9 @@ const outgoingSchema = z.object({
     .optional(),
 });
 
+/** Höchstzahl Nachrichten je Ordner bei „Als gelesen markieren“ ohne anbietereigene Umsetzung */
+const READ_ALL_MAX = 10_000;
+
 const idsSchema = z.object({ folderId: z.string(), ids: z.array(z.string()).min(1) });
 
 /** Query von GET …/attachment (IDs der Anbieter: IMAP-Pfade/UIDs, Graph-/Gmail-IDs, „smime:…“) */
@@ -345,6 +348,47 @@ export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
     await mail(req.user.id, req.params.accountId).updateFlags(body.folderId, body.ids, { seen: body.seen, flagged: body.flagged });
     mutated({ userId: req.user.id, accountId: req.params.accountId, folderId: body.folderId, ids: body.ids, action: 'flags', flags: { seen: body.seen, flagged: body.flagged } });
     return { ok: true };
+  });
+
+  /**
+   * Ganze Ordner als gelesen markieren (Rechtsklick auf Ordner bzw. Postfach). Anbieter ohne eigenes
+   * markFolderRead: ungelesene IDs über listMessages sammeln (höchstens READ_ALL_MAX je Ordner), dann updateFlags.
+   */
+  app.post<AccParams>('/api/mail/accounts/:accountId/folders/read', async (req) => {
+    const body = parse(z.object({ folderIds: z.array(z.string().min(1).max(2048)).min(1).max(500) }), req.body);
+    const accountId = req.params.accountId;
+    const m = mail(req.user.id, accountId);
+    const folderIds = [...new Set(body.folderIds)];
+    let marked = 0;
+    const failed: string[] = [];
+    let firstError: unknown;
+    for (const folderId of folderIds) {
+      try {
+        let ids: string[];
+        if (m.markFolderRead) ids = await m.markFolderRead(folderId);
+        else {
+          ids = [];
+          let cursor: string | undefined;
+          do {
+            const page = await m.listMessages({ folderId, cursor, limit: 200, unreadOnly: true });
+            ids.push(...page.items.filter((x) => !x.seen).map((x) => x.id));
+            cursor = page.nextCursor ?? undefined;
+          } while (cursor && ids.length < READ_ALL_MAX);
+          for (let i = 0; i < ids.length; i += 200) await m.updateFlags(folderId, ids.slice(i, i + 200), { seen: true });
+        }
+        marked += ids.length;
+        // Suchindex in handlichen Stücken nachziehen
+        for (let i = 0; i < ids.length; i += 500) mutated({ userId: req.user.id, accountId, folderId, ids: ids.slice(i, i + 500), action: 'flags', flags: { seen: true } });
+      } catch (err) {
+        req.log.info({ err, accountId, folderId }, 'Ordner als gelesen markieren fehlgeschlagen');
+        failed.push(folderId);
+        firstError ??= err;
+      }
+    }
+    // Zähler und Listen in allen Tabs neu laden
+    if (marked) ctx.bus.publish(req.user.id, { type: 'mail.changed', accountId });
+    if (failed.length === folderIds.length) throw firstError;
+    return { marked, failed };
   });
 
   app.post<AccParams>('/api/mail/accounts/:accountId/move', async (req) => {

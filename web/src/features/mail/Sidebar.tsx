@@ -7,14 +7,14 @@ import { useMemo, useState, type DragEvent, type MouseEvent as ReactMouseEvent, 
 import { Link, useNavigate } from 'react-router-dom';
 import { useQueryClient, type QueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { AlarmClock, AlertTriangle, ArrowDown, CircleAlert, ArrowUp, CalendarClock, ChevronDown, ChevronRight, FolderPlus, Inbox, MailMinus, Pencil, Pin, PinOff, Settings, SlidersHorizontal, Star, Trash2, Users } from 'lucide-react';
+import { AlarmClock, AlertTriangle, ArrowDown, CircleAlert, ArrowUp, CalendarClock, CheckCheck, ChevronDown, ChevronRight, FolderPlus, Inbox, MailMinus, Pencil, Pin, PinOff, Settings, SlidersHorizontal, Star, Trash2, Users } from 'lucide-react';
 import { DEFAULT_USER_SETTINGS, type AccountInfo, type FavoriteFolder, type FolderListResult, type MailFolder, type UserSettings } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { qk, useFeature, useSettings, useUpdateSettings } from '@/lib/queries';
 import { cn } from '@/lib/utils';
 import { Button, ColorDot, Spinner, useConfirm, type MenuItem } from '@/components/ui';
-import { buildFolderTree, folderLabel, folderPath, mailKeys, moveMessages, pathId, type FolderNode, type ListView, type MessageRef } from './api';
-import { unifiedUnreadOf, useAllFolders, useMailAccounts } from './hooks';
+import { buildFolderTree, folderLabel, folderPath, mailKeys, markFoldersRead, moveMessages, pathId, type FolderNode, type ListView, type MessageRef } from './api';
+import { unifiedInboxFolders, unifiedUnreadOf, useAllFolders, useMailAccounts } from './hooks';
 import { ContextMenu, PromptDialog } from './components/menus';
 import { FolderIcon } from './components/FolderIcon';
 import { UnifiedInboxDialog } from './components/UnifiedInboxDialog';
@@ -192,12 +192,37 @@ async function dropMessages(qc: QueryClient, e: DragEvent, accountId: string, fo
   }
 }
 
+/** Ordner mit ungelesenen Nachrichten (für „Alle als gelesen markieren“ an Postfach und Konto) */
+const withUnread = (folders: MailFolder[]) => folders.filter((f) => f.selectable !== false && (f.unread ?? 0) > 0);
+
+/** Ordner (je Konto) als gelesen markieren, mit Rückmeldung */
+async function readFolders(qc: QueryClient, groups: { accountId: string; folders: MailFolder[] }[]) {
+  const todo = groups.filter((g) => g.folders.length);
+  if (!todo.length) return;
+  let marked = 0;
+  let failed = 0;
+  let firstError: unknown;
+  for (const g of todo) {
+    try {
+      const r = await markFoldersRead(qc, g.accountId, g.folders.map((f) => f.id));
+      marked += r.marked;
+      failed += r.failed.length;
+    } catch (err) {
+      failed += g.folders.length;
+      firstError ??= err;
+    }
+  }
+  if (failed) toast.error(firstError ? errorMessage(firstError) : `${failed} Ordner konnten nicht als gelesen markiert werden`);
+  else if (marked) toast.success(`${marked} Nachricht${marked === 1 ? '' : 'en'} als gelesen markiert`);
+}
+
 /** Ungelesen-Zähler wie im Ordnerbaum (Gesendet/Papierkorb zählen nicht) */
 const unreadOf = (f: MailFolder) => (f.role === 'sent' || f.role === 'trash' ? 0 : f.unread ?? 0);
 
 export function MailSidebar({ current }: { current: Current }) {
   const accounts = useMailAccounts();
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
   const toggle = (key: string) => {
     setCollapsed((prev) => {
@@ -299,7 +324,16 @@ export function MailSidebar({ current }: { current: Current }) {
         <ContextMenu
           x={unifiedMenu.x}
           y={unifiedMenu.y}
-          items={[{ label: 'Posteingänge auswählen …', icon: <SlidersHorizontal />, onClick: () => setUnifiedDialog(true) }]}
+          items={[
+            {
+              label: 'Alle als gelesen markieren',
+              icon: <CheckCheck />,
+              disabled: !unifiedUnread,
+              onClick: () => void readFolders(qc, unifiedInboxFolders(accounts, folderQueries).map((g) => ({ ...g, folders: withUnread(g.folders) }))),
+            },
+            { divider: true, label: '' },
+            { label: 'Posteingänge auswählen …', icon: <SlidersHorizontal />, onClick: () => setUnifiedDialog(true) },
+          ]}
           onClose={() => setUnifiedMenu(null)}
         />
       )}
@@ -430,6 +464,13 @@ function FavoritesSection({
                       x: e.clientX,
                       y: e.clientY,
                       items: [
+                        {
+                          label: 'Als gelesen markieren',
+                          icon: <CheckCheck />,
+                          disabled: folder.selectable === false || folder.unread === 0,
+                          onClick: () => void readFolders(qc, [{ accountId: account.id, folders: [folder] }]),
+                        },
+                        { divider: true, label: '' },
                         { label: 'Nach oben', icon: <ArrowUp />, disabled: !prev, onClick: () => prev && fav.swap(f, prev) },
                         { label: 'Nach unten', icon: <ArrowDown />, disabled: !next, onClick: () => next && fav.swap(f, next) },
                         { divider: true, label: '' },
@@ -519,11 +560,11 @@ function AccountSection({
   const groups = useMemo(() => {
     if (!data) return [];
     const mbs = data.mailboxes;
-    if (mbs.length <= 1) return [{ mailbox: undefined, tree: buildFolderTree(data.folders) }];
-    return mbs.map((mb, idx) => ({
-      mailbox: mb,
-      tree: buildFolderTree(data.folders.filter((f) => f.mailboxId === mb.id || (!f.mailboxId && idx === 0))),
-    }));
+    if (mbs.length <= 1) return [{ mailbox: undefined, folders: data.folders, tree: buildFolderTree(data.folders) }];
+    return mbs.map((mb, idx) => {
+      const folders = data.folders.filter((f) => f.mailboxId === mb.id || (!f.mailboxId && idx === 0));
+      return { mailbox: mb, folders, tree: buildFolderTree(folders) };
+    });
   }, [data]);
 
   const createFolder = (parentId: string | null) =>
@@ -544,6 +585,13 @@ function AccountSection({
     e.preventDefault();
     const pinned = fav.isFavorite(account.id, f.id);
     const items: MenuItem[] = [
+      {
+        label: 'Als gelesen markieren',
+        icon: <CheckCheck />,
+        disabled: f.selectable === false || f.unread === 0,
+        onClick: () => void readFolders(qc, [{ accountId: account.id, folders: [f] }]),
+      },
+      { divider: true, label: '' },
       pinned
         ? { label: 'Aus Favoriten entfernen', icon: <PinOff />, onClick: () => fav.remove(account.id, f.id) }
         : { label: 'Zu Favoriten hinzufügen', icon: <Pin />, disabled: f.selectable === false, onClick: () => fav.add(account.id, f.id) },
@@ -590,12 +638,39 @@ function AccountSection({
     setMenu({ x: e.clientX, y: e.clientY, items });
   };
 
+  const accountUnread = withUnread(data?.folders ?? []);
+
+  /** Rechtsklick auf ein (freigegebenes) Postfach innerhalb des Kontos */
+  const mailboxMenu = (e: ReactMouseEvent, folders: MailFolder[]) => {
+    e.preventDefault();
+    const unread = withUnread(folders);
+    setMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        {
+          label: 'Alle als gelesen markieren',
+          icon: <CheckCheck />,
+          disabled: !unread.length,
+          onClick: () => void readFolders(qc, [{ accountId: account.id, folders: unread }]),
+        },
+      ],
+    });
+  };
+
   const accountMenu = (e: ReactMouseEvent) => {
     e.preventDefault();
     setMenu({
       x: e.clientX,
       y: e.clientY,
       items: [
+        {
+          label: 'Alle als gelesen markieren',
+          icon: <CheckCheck />,
+          disabled: !accountUnread.length,
+          onClick: () => void readFolders(qc, [{ accountId: account.id, folders: accountUnread }]),
+        },
+        { divider: true, label: '' },
         { label: 'Neuer Ordner …', icon: <FolderPlus />, onClick: () => createFolder(null) },
         { label: 'Ordner aktualisieren', onClick: () => void qc.invalidateQueries({ queryKey: mailKeys.folders(account.id) }) },
         { label: 'Kontoeinstellungen', icon: <Settings />, onClick: () => navigate('/settings/accounts') },
@@ -689,6 +764,7 @@ function AccountSection({
                 <button
                   type="button"
                   onClick={() => onToggle(`${account.id}|mb|${g.mailbox!.id}`)}
+                  onContextMenu={(e) => mailboxMenu(e, g.folders)}
                   className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs text-muted hover:bg-hover"
                   title={g.mailbox.address}
                 >

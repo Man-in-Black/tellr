@@ -7,8 +7,8 @@
  * Grundsatz: Inhalte eines Kontos gehen nur an den KI-Server dieses Kontos. Ist der gewählte Server nicht (mehr)
  * nutzbar, schlägt der Aufruf fehl – es wird nie still auf einen anderen Server ausgewichen.
  */
-import { AI_DEFAULT_SERVER, type AiServerAdmin, type AiServerInfo } from '@tellr/shared';
-import { config } from '../../config.js';
+import { AI_DEFAULT_SERVER, type AiReasoningMode, type AiServerAdmin, type AiServerInfo } from '@tellr/shared';
+import { aiReasoning, config } from '../../config.js';
 import { decrypt, encrypt, uuid } from '../../core/crypto.js';
 import { getDb } from '../../core/db.js';
 import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
@@ -46,6 +46,10 @@ export const serverMigrations = [
       CREATE INDEX idx_ai_server_groups_group ON ai_server_groups(group_id);
     `,
   },
+  {
+    id: 'ai-009-server-reasoning',
+    sql: `ALTER TABLE ai_servers ADD COLUMN reasoning TEXT NOT NULL DEFAULT 'auto';`,
+  },
 ];
 
 export const MAX_AI_SERVERS = 50;
@@ -57,6 +61,7 @@ export interface AiServerRow {
   base_url: string;
   api_key_enc: string | null;
   model: string;
+  reasoning: string;
   enabled: number;
   all_users: number;
   created_at: string;
@@ -68,6 +73,7 @@ export interface AiServerInputData {
   baseUrl: string;
   apiKey?: string;
   model: string;
+  reasoning?: AiReasoningMode;
   enabled: boolean;
   allUsers: boolean;
   userIds: string[];
@@ -117,6 +123,7 @@ export const aiServers = {
       baseUrl: r.base_url,
       apiKeyConfigured: !!r.api_key_enc,
       model: r.model,
+      reasoning: aiReasoning(r.reasoning),
       enabled: !!r.enabled,
       allUsers: !!r.all_users,
       ...serverAccess.get(r.id),
@@ -131,8 +138,18 @@ export const aiServers = {
     const key = input.apiKey?.trim();
     db().transaction(() => {
       db()
-        .prepare('INSERT INTO ai_servers (id, name, backend, base_url, api_key_enc, model, enabled, all_users) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(id, input.name.trim() || hostOf(baseUrl), input.backend, baseUrl, key ? encrypt(key) : null, input.model.trim(), input.enabled ? 1 : 0, input.allUsers ? 1 : 0);
+        .prepare('INSERT INTO ai_servers (id, name, backend, base_url, api_key_enc, model, reasoning, enabled, all_users) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(
+          id,
+          input.name.trim() || hostOf(baseUrl),
+          input.backend,
+          baseUrl,
+          key ? encrypt(key) : null,
+          input.model.trim(),
+          aiReasoning(input.reasoning),
+          input.enabled ? 1 : 0,
+          input.allUsers ? 1 : 0,
+        );
       serverAccess.set(id, input.userIds, input.groupIds, scope);
     })();
     invalidate();
@@ -153,8 +170,19 @@ export const aiServers = {
     }
     db().transaction(() => {
       db()
-        .prepare('UPDATE ai_servers SET name = ?, backend = ?, base_url = ?, api_key_enc = ?, model = ?, enabled = ?, all_users = ? WHERE id = ?')
-        .run(input.name.trim() || prev.name, input.backend, baseUrl, key ? encrypt(key) : prev.api_key_enc, input.model.trim(), input.enabled ? 1 : 0, input.allUsers ? 1 : 0, id);
+        .prepare('UPDATE ai_servers SET name = ?, backend = ?, base_url = ?, api_key_enc = ?, model = ?, reasoning = ?, enabled = ?, all_users = ? WHERE id = ?')
+        .run(
+          input.name.trim() || prev.name,
+          input.backend,
+          baseUrl,
+          key ? encrypt(key) : prev.api_key_enc,
+          input.model.trim(),
+          // Fehlt das Feld (ältere Clients, Import ohne Denkmodus), bleibt die bisherige Einstellung
+          input.reasoning ? aiReasoning(input.reasoning) : prev.reasoning,
+          input.enabled ? 1 : 0,
+          input.allUsers ? 1 : 0,
+          id,
+        );
       serverAccess.set(id, input.userIds, input.groupIds, scope);
     })();
     invalidate();
@@ -206,8 +234,8 @@ export function onServersChanged(fn: () => void) {
   onInvalidate.push(fn);
 }
 
-function llmFor(id: string, cfg: { backend: 'ollama' | 'openai'; baseUrl: string; apiKey: string }): { key: string; llm: LlmBackend } {
-  const key = `${id}|${cfg.backend}|${cfg.baseUrl}|${cfg.apiKey}`;
+function llmFor(id: string, cfg: { backend: 'ollama' | 'openai'; baseUrl: string; apiKey: string; reasoning: AiReasoningMode }): { key: string; llm: LlmBackend } {
+  const key = `${id}|${cfg.backend}|${cfg.baseUrl}|${cfg.apiKey}|${cfg.reasoning}`;
   const hit = backendCache.get(id);
   if (hit?.key === key) return hit;
   const entry = { key, llm: createBackend(cfg) };
@@ -217,13 +245,13 @@ function llmFor(id: string, cfg: { backend: 'ollama' | 'openai'; baseUrl: string
 
 function standardServer(): ResolvedServer {
   const ai = config.ai;
-  const { key, llm } = llmFor(AI_DEFAULT_SERVER, ai);
+  const { key, llm } = llmFor(AI_DEFAULT_SERVER, { ...ai, reasoning: aiReasoning(ai.reasoning) });
   return { id: AI_DEFAULT_SERVER, name: 'Standard', backend: ai.backend, model: ai.model, llm, key };
 }
 
 function fromRow(r: AiServerRow): ResolvedServer {
   const backend = r.backend === 'openai' ? 'openai' : 'ollama';
-  const { key, llm } = llmFor(r.id, { backend, baseUrl: r.base_url, apiKey: r.api_key_enc ? decrypt(r.api_key_enc) : '' });
+  const { key, llm } = llmFor(r.id, { backend, baseUrl: r.base_url, apiKey: r.api_key_enc ? decrypt(r.api_key_enc) : '', reasoning: aiReasoning(r.reasoning) });
   return { id: r.id, name: r.name, backend, model: r.model, llm, key };
 }
 

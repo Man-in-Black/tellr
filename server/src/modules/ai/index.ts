@@ -23,6 +23,7 @@ import { chatStore, migrations as chatMigrations } from './store.js';
 import { accessMigrations, defaultModelFor, modelAccess, resolveTarget } from './access.js';
 import { modelAccessRoutes, modelAccessConfigSections } from './access-routes.js';
 import { aiServerRoutes, aiServerConfigSections } from './server-routes.js';
+import { usageMigrations } from './usage.js';
 import { accountServerId, accountsOnServer, aiServers, canUseServer, serverById, serversFor, serverMigrations, userServerId } from './servers.js';
 import { briefingDetail, briefingInfo, briefingMigrations, briefingStore, chatContextOf, generateBriefing, registerBriefingWatcher } from './briefing.js';
 
@@ -201,7 +202,7 @@ export default defineModule({
   get features() {
     return config.ai.enabled ? ['ai'] : [];
   },
-  migrations: [...chatMigrations, ...accessMigrations, ...briefingMigrations, ...serverMigrations],
+  migrations: [...chatMigrations, ...accessMigrations, ...briefingMigrations, ...serverMigrations, ...usageMigrations],
   configSections: [...modelAccessConfigSections, ...aiServerConfigSections],
 
   init(ctx) {
@@ -304,7 +305,7 @@ export default defineModule({
       });
 
       // Erstes Stück vorab holen, damit Fehler noch als JSON-Fehler zurückgehen können
-      const iterator = chatStream(target, messages, { temperature: config.ai.temperature, signal: controller.signal })[Symbol.asyncIterator]();
+      const iterator = chatStream(target, messages, { task: 'action', temperature: config.ai.temperature, signal: controller.signal })[Symbol.asyncIterator]();
       const first = await iterator.next();
 
       reply.hijack();
@@ -541,7 +542,7 @@ export default defineModule({
           ...history,
         ];
         send({ t: 'status', text: 'Die KI denkt nach …' });
-        for await (const chunk of chatStream(target, messages, { temperature: config.ai.temperature, signal: controller.signal })) {
+        for await (const chunk of chatStream(target, messages, { task: 'chat', temperature: config.ai.temperature, signal: controller.signal })) {
           send({ t: 'delta', v: chunk });
         }
         send({ t: 'done' });

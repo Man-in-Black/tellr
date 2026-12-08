@@ -11,6 +11,7 @@ import { api, errorMessage } from '@/lib/api';
 import { qk, useFeature } from '@/lib/queries';
 import { cn, formatSize } from '@/lib/utils';
 import { groupModels, modelLabel } from '@/features/ai/models';
+import { REASONING_HINT, REASONING_OPTIONS } from '@/features/ai/reasoning';
 import { Badge, Button, Card, CodeBox, Input, PageHeader, Select, Skeleton, Switch, Tooltip, useConfirm } from '@/components/ui';
 import { HelpBox, SettingRow } from '@/features/settings/ui';
 import { MsAutoSetup } from './MsProvision';
@@ -269,6 +270,7 @@ function AiCard({
   const enabled = field('enabled');
   const backend = field('backend');
   const temperature = field('temperature');
+  const reasoning = field('reasoning');
   const isOpenAi = draft.backend === 'openai';
 
   return (
@@ -303,6 +305,15 @@ function AiCard({
           />
           <span className="w-8 text-right text-sm tabular-nums">{Number(draft.temperature ?? 0.4).toFixed(1)}</span>
         </div>
+      </SettingRow>
+      <SettingRow label={<Label text="Denkmodus" {...reasoning} />} hint={REASONING_HINT}>
+        <Select className="w-full sm:w-56" value={String(draft.reasoning ?? 'auto')} onChange={(e) => reasoning.onChange(e.target.value)}>
+          {REASONING_OPTIONS.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </Select>
       </SettingRow>
     </Card>
   );

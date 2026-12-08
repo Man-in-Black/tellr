@@ -570,7 +570,7 @@ export function generateBriefing(ctx: ModuleContext, userId: string, ev: Meeting
         const allowed = accountsOnServer(userId, ctx.accounts.list(userId), target.server.id);
         const material = await gather(ctx, userId, ev, timeZone, controller.signal, () => undefined, allowed);
         const messages = buildPrompt(users.get(userId)?.name || 'den Benutzer', settings.ai.defaultLanguage || 'Deutsch', ev, material, timeZone);
-        const raw = await chatComplete(target, messages, { temperature: Math.min(config.ai.temperature, 0.4), signal: controller.signal });
+        const raw = await chatComplete(target, messages, { task: 'briefing', temperature: Math.min(config.ai.temperature, 0.4), signal: controller.signal });
         const content = removeThinkBlocks(raw).trim();
         if (!content) throw new Error('Die KI hat keinen Text geliefert');
         const header = `Termin:\n${eventBlock(ev, material.people, timeZone)}`;

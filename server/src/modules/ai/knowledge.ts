@@ -166,7 +166,7 @@ export async function planKnowledgeSearch(target: AiTarget, history: ChatMessage
       { role: 'system', content: system },
       { role: 'user', content: `Gespräch:\n${convo}\n\nErzeuge die Suchanfrage für die letzte Nachricht des Benutzers.` },
     ],
-    { temperature: 0, signal, json: true },
+    { task: 'knowledge-search', temperature: 0, signal, json: true },
   );
   const parsed = parseJsonObject(raw);
   if (!parsed || parsed.search === false) return null;

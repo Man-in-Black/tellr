@@ -4,8 +4,8 @@
  */
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import type { AiServerAdmin, AiServersAdminView, AiServerTestResult, ServicePrincipals } from '@tellr/shared';
-import { config } from '../../config.js';
+import { AI_DEFAULT_SERVER, type AiServerAdmin, type AiServersAdminView, type AiServerTestResult, type AiUsageView, type ServicePrincipals } from '@tellr/shared';
+import { aiReasoning, config } from '../../config.js';
 import { audit } from '../../core/audit.js';
 import { parseSection, sameOriginUrl, tryDecrypt, type ConfigSection } from '../../core/config-transfer.js';
 import { decrypt } from '../../core/crypto.js';
@@ -15,8 +15,11 @@ import { requireAdmin } from '../../routes/admin.js';
 import { parse } from '../../routes/util.js';
 import { createBackend } from './backends.js';
 import { aiServers, assertAiUrl, MAX_AI_SERVERS, normalizeAiUrl, sameAiOrigin, serverAccess, type AiServerInputData } from './servers.js';
+import { usageSince } from './usage.js';
 
 const backendSchema = z.enum(['ollama', 'openai']);
+// Werte wie AiReasoningMode (die Zuweisung an AiServerInputData prüft das)
+const reasoningSchema = z.enum(['auto', 'low', 'off', 'server']);
 
 const inputSchema = z.object({
   name: z.string().trim().max(100).default(''),
@@ -26,13 +29,21 @@ const inputSchema = z.object({
   /** true = gespeicherten Schlüssel entfernen */
   clearApiKey: z.boolean().optional(),
   model: z.string().trim().max(200).default(''),
+  reasoning: reasoningSchema.optional(),
   enabled: z.boolean().default(true),
   ...assignmentFields,
 });
 
 function view(): AiServersAdminView {
   return {
-    standard: { name: 'Standard', backend: config.ai.backend, baseUrl: config.ai.baseUrl, model: config.ai.model, enabled: config.ai.enabled },
+    standard: {
+      name: 'Standard',
+      backend: config.ai.backend,
+      baseUrl: config.ai.baseUrl,
+      model: config.ai.model,
+      reasoning: aiReasoning(config.ai.reasoning),
+      enabled: config.ai.enabled,
+    },
     servers: aiServers.rows().map((r) => aiServers.admin(r)),
   };
 }
@@ -41,6 +52,15 @@ export function aiServerRoutes(app: FastifyInstance) {
   app.get('/admin/servers', async (req): Promise<AiServersAdminView> => {
     requireAdmin(req);
     return view();
+  });
+
+  /** Token-Verbrauch der letzten Tage je Funktion, Server und Modell */
+  app.get<{ Querystring: { days?: string } }>('/admin/usage', async (req): Promise<AiUsageView> => {
+    requireAdmin(req);
+    const n = Number(req.query.days);
+    const days = Number.isInteger(n) && n >= 1 && n <= 366 ? n : 30;
+    const name = (id: string) => (id === AI_DEFAULT_SERVER ? 'Standard' : (aiServers.row(id)?.name ?? 'Gelöschter Server'));
+    return { days, rows: usageSince(days, name) };
   });
 
   app.get('/admin/servers/principals', async (req): Promise<ServicePrincipals> => {
@@ -70,6 +90,7 @@ export function aiServerRoutes(app: FastifyInstance) {
         backend: r.backend,
         baseUrl: r.base_url,
         model: r.model,
+        reasoning: r.reasoning,
         enabled: !!r.enabled,
         allUsers: !!r.all_users,
         keyChanged: !!b.apiKey?.trim() || !!b.clearApiKey,
@@ -124,6 +145,7 @@ const exportSchema = z.object({
   backend: backendSchema,
   baseUrl: z.string().max(500),
   model: z.string().max(200).default(''),
+  reasoning: reasoningSchema.optional(),
   enabled: z.boolean().default(true),
   ...assignmentExportFields,
 });
@@ -151,6 +173,7 @@ export const aiServerConfigSections: ConfigSection[] = [
             backend: r.backend === 'openai' ? 'openai' : 'ollama',
             baseUrl: r.base_url,
             model: r.model,
+            reasoning: aiReasoning(r.reasoning),
             enabled: !!r.enabled,
             allUsers: !!r.all_users,
             ...serverAccess.exportNames(r.id),
@@ -174,6 +197,7 @@ export const aiServerConfigSections: ConfigSection[] = [
           baseUrl: s.baseUrl,
           apiKey,
           model: s.model,
+          reasoning: s.reasoning,
           enabled: s.enabled,
           allUsers: s.allUsers,
           userIds: a.userIds,

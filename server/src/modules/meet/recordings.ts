@@ -459,7 +459,7 @@ async function summarize(text: string, userId: string): Promise<{ summary: strin
         { role: 'system', content: SUMMARY_SYSTEM },
         { role: 'user', content: `Transkript:\n"""\n${input}\n"""` },
       ],
-      { temperature: 0.2, json: true, numCtx: 16_384, signal: AbortSignal.timeout(15 * 60_000) },
+      { task: 'summary', temperature: 0.2, json: true, numCtx: 16_384, signal: AbortSignal.timeout(15 * 60_000) },
     );
     const json = out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1);
     const parsed = JSON.parse(json) as { summary?: unknown; tasks?: unknown };

@@ -153,7 +153,7 @@ export async function planSearch(target: AiTarget, history: ChatMessage[], hasCo
       { role: 'system', content: system },
       { role: 'user', content: `Gespräch:\n${convo}\n\nErzeuge die Suchanfrage für die letzte Nachricht des Benutzers.` },
     ],
-    { temperature: 0, signal, json: true },
+    { task: 'search', temperature: 0, signal, json: true },
   );
   // Linear statt /<think>[\s\S]*?<\/think>/ und /\{[\s\S]*\}/ (beide quadratisch bei vielen „<think>“ bzw. „{“
   // ohne Gegenstück): vom ersten „{“ bis zur letzten „}“ – genau das, was der gierige Regex fand

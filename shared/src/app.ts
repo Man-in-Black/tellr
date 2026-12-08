@@ -601,6 +601,38 @@ export interface AiStatus {
 /** ID des Standard-KI-Servers (Einstellungen unter „Dienste & Anmeldung“ bzw. .env) */
 export const AI_DEFAULT_SERVER = 'default';
 
+/**
+ * Denkmodus eines KI-Servers – wie viel „Nachdenken“ (Reasoning) Tellr bei Denkmodellen anfordert. Denk-Tokens werden
+ * wie Ausgabe abgerechnet, sind aber unsichtbar.
+ * - auto: Einordnungen und Suchanfragen ohne Denken, Texte (Chat, Briefing, Schreibhilfe) mit wenig Denken
+ * - low: überall wenig Denken
+ * - off: überall ohne Denken
+ * - server: nichts mitschicken (Verhalten des Servers bzw. Modells)
+ */
+export type AiReasoningMode = 'auto' | 'low' | 'off' | 'server';
+export const AI_REASONING_MODES: readonly AiReasoningMode[] = ['auto', 'low', 'off', 'server'];
+
+/** Wofür ein KI-Aufruf war (Verbrauchsstatistik) */
+export type AiTask = 'triage' | 'search' | 'knowledge-search' | 'reply-search' | 'summary' | 'action' | 'chat' | 'briefing';
+
+/** GET /api/ai/admin/usage: Verbrauch je Funktion, Server und Modell */
+export interface AiUsageRow {
+  task: AiTask;
+  serverId: string;
+  serverName: string;
+  model: string;
+  calls: number;
+  promptTokens: number;
+  cachedTokens: number;
+  completionTokens: number;
+  reasoningTokens: number;
+}
+
+export interface AiUsageView {
+  days: number;
+  rows: AiUsageRow[];
+}
+
 /** Ein KI-Server, den der Benutzer wählen darf */
 export interface AiServerInfo {
   id: string;
@@ -628,6 +660,7 @@ export interface AiServerAdmin {
   apiKeyConfigured: boolean;
   /** Standardmodell (leer = erstes verfügbares) */
   model: string;
+  reasoning: AiReasoningMode;
   enabled: boolean;
   allUsers: boolean;
   userIds: string[];
@@ -642,6 +675,7 @@ export interface AiServerInput {
   /** Leer = unverändert (nur bei gleicher Adresse) */
   apiKey?: string;
   model: string;
+  reasoning?: AiReasoningMode;
   enabled: boolean;
   allUsers: boolean;
   userIds: string[];
@@ -650,7 +684,7 @@ export interface AiServerInput {
 
 export interface AiServersAdminView {
   /** Standard-Server aus „Dienste & Anmeldung“ */
-  standard: { name: string; backend: 'ollama' | 'openai'; baseUrl: string; model: string; enabled: boolean };
+  standard: { name: string; backend: 'ollama' | 'openai'; baseUrl: string; model: string; reasoning: AiReasoningMode; enabled: boolean };
   servers: AiServerAdmin[];
 }
 

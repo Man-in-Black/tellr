@@ -2,15 +2,68 @@
  * LLM-Backends. Neue Anbieter implementieren `LlmBackend` und werden in
  * `createBackend` eingetragen.
  */
-import type { AiModelInfo } from '@tellr/shared';
+import type { AiModelInfo, AiReasoningMode, AiTask } from '@tellr/shared';
 import { HttpError } from '../../core/errors.js';
+import { recordUsage, type TokenUsage } from './usage.js';
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
 }
 
+/**
+ * Was ein Aufruf braucht: `light` = kurze Einordnung bzw. Suchanfrage (JSON), für die das Modell nicht
+ * nachdenken muss; `maxTokens` = Obergrenze der Ausgabe (inkl. Denken) – nur Schutz vor endlosen Antworten.
+ */
+const TASK_PROFILE: Record<AiTask, { light: boolean; maxTokens: number }> = {
+  triage: { light: true, maxTokens: 4096 },
+  search: { light: true, maxTokens: 2048 },
+  'knowledge-search': { light: true, maxTokens: 2048 },
+  'reply-search': { light: true, maxTokens: 2048 },
+  summary: { light: false, maxTokens: 16_384 },
+  action: { light: false, maxTokens: 16_384 },
+  chat: { light: false, maxTokens: 16_384 },
+  briefing: { light: false, maxTokens: 16_384 },
+};
+
+/** Gewünschtes Denken für einen Aufruf; null = nichts mitschicken (Verhalten des Servers) */
+export function reasoningFor(mode: AiReasoningMode, task: AiTask): 'off' | 'low' | null {
+  if (mode === 'server') return null;
+  if (mode === 'off') return 'off';
+  if (mode === 'low') return 'low';
+  return TASK_PROFILE[task].light ? 'off' : 'low';
+}
+
+/** Zusatzfelder (Denken, Obergrenze), die nicht jeder Server kennt – mit Rückfall ohne sie */
+interface RequestExtras {
+  reasoning: 'off' | 'low' | null;
+  maxTokens: number;
+}
+
+/**
+ * Lehnt ein Server die Zusatzfelder ab (HTTP 400/422), wiederholt Tellr den Aufruf einmal ohne sie und merkt sich
+ * das je Modell eine Stunde lang – danach wird es erneut versucht (Server-Update, anderes Modell …).
+ */
+const PLAIN_TTL_MS = 3600_000;
+class PlainMemo {
+  private until = new Map<string, number>();
+  has(model: string) {
+    const t = this.until.get(model);
+    if (t === undefined) return false;
+    if (Date.now() < t) return true;
+    this.until.delete(model);
+    return false;
+  }
+  set(model: string) {
+    this.until.set(model, Date.now() + PLAIN_TTL_MS);
+  }
+}
+
+const rejectsExtras = (status: number) => status === 400 || status === 422;
+
 export interface ChatOptions {
+  /** Wofür der Aufruf ist – bestimmt Denken und Obergrenze und erscheint in der Verbrauchsstatistik */
+  task: AiTask;
   temperature: number;
   signal: AbortSignal;
   /** Antwort als JSON-Objekt erzwingen (sofern das Backend es unterstützt, z. B. Ollama) */
@@ -19,6 +72,8 @@ export interface ChatOptions {
   keepAlive?: number | string;
   /** Ollama: Kontextgröße in Tokens (Standard des Servers, wenn nicht gesetzt) */
   numCtx?: number;
+  /** Token-Verbrauch des Aufrufs (sofern der Server ihn meldet) */
+  onUsage?: (usage: TokenUsage) => void;
 }
 
 export interface LlmBackend {
@@ -64,7 +119,11 @@ async function ensureOk(res: Response, what: string) {
 /** Ollama (https://ollama.com) – /api/tags und /api/chat (NDJSON-Stream) */
 export class OllamaBackend implements LlmBackend {
   readonly name = 'ollama';
-  constructor(private baseUrl: string) {}
+  private plain = new PlainMemo();
+  constructor(
+    private baseUrl: string,
+    private reasoning: AiReasoningMode = 'auto',
+  ) {}
 
   async listModels(): Promise<AiModelInfo[]> {
     const res = await fetch(`${this.baseUrl}/api/tags`, { signal: AbortSignal.timeout(4000) });
@@ -84,27 +143,53 @@ export class OllamaBackend implements LlmBackend {
   }
 
   async *chatStream(model: string, messages: ChatMessage[], opts: ChatOptions): AsyncIterable<string> {
-    const res = await fetch(`${this.baseUrl}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        messages,
-        stream: true,
-        options: { temperature: opts.temperature, ...(opts.numCtx ? { num_ctx: opts.numCtx } : {}) },
-        ...(opts.json ? { format: 'json' } : {}),
-        ...(opts.keepAlive !== undefined ? { keep_alive: opts.keepAlive } : {}),
-      }),
-      signal: opts.signal,
-    });
+    const extras = this.plain.has(model) ? null : this.extras(opts);
+    const request = (x: RequestExtras | null) =>
+      fetch(`${this.baseUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          messages,
+          stream: true,
+          options: {
+            temperature: opts.temperature,
+            ...(opts.numCtx ? { num_ctx: opts.numCtx } : {}),
+            ...(x ? { num_predict: x.maxTokens } : {}),
+          },
+          ...(opts.json ? { format: 'json' } : {}),
+          ...(opts.keepAlive !== undefined ? { keep_alive: opts.keepAlive } : {}),
+          // Ollama kennt nur an/aus (Stufen nur bei einzelnen Modellen) – „wenig“ bleibt beim Standard des Modells
+          ...(x?.reasoning === 'off' ? { think: false } : {}),
+        }),
+        signal: opts.signal,
+      });
+    let res = await request(extras);
+    if (extras && rejectsExtras(res.status)) {
+      // z. B. „does not support thinking“ bei älterem Ollama bzw. Modell
+      await res.body?.cancel().catch(() => undefined);
+      res = await request(null);
+      if (res.ok) this.plain.set(model);
+    }
     await ensureOk(res, 'Ollama-Fehler');
     if (!res.body) return;
     for await (const line of readLines(res.body)) {
-      const chunk = JSON.parse(line) as { message?: { content?: string }; error?: string; done?: boolean };
+      const chunk = JSON.parse(line) as { message?: { content?: string }; error?: string; done?: boolean; prompt_eval_count?: number; eval_count?: number };
       if (chunk.error) throw new HttpError(502, `Ollama: ${chunk.error}`);
       if (chunk.message?.content) yield chunk.message.content;
-      if (chunk.done) break;
+      if (chunk.done) {
+        if (chunk.prompt_eval_count !== undefined || chunk.eval_count !== undefined) {
+          opts.onUsage?.({ promptTokens: chunk.prompt_eval_count ?? 0, cachedTokens: 0, completionTokens: chunk.eval_count ?? 0, reasoningTokens: 0 });
+        }
+        break;
+      }
     }
+  }
+
+  private extras(opts: ChatOptions): RequestExtras | null {
+    const reasoning = reasoningFor(this.reasoning, opts.task);
+    // Bei „server“ bleibt die Anfrage wie früher: keine Obergrenze, die ein mitdenkendes Modell abschneiden könnte
+    return reasoning ? { reasoning, maxTokens: TASK_PROFILE[opts.task].maxTokens } : null;
   }
 
   /** Dokumentierter Weg: leere Anfrage mit keep_alive 0 */
@@ -122,9 +207,11 @@ export class OllamaBackend implements LlmBackend {
 /** OpenAI-kompatible APIs (LM Studio, vLLM, LocalAI, OpenAI …) – /v1/models und /v1/chat/completions (SSE) */
 export class OpenAiCompatibleBackend implements LlmBackend {
   readonly name = 'openai';
+  private plain = new PlainMemo();
   constructor(
     private baseUrl: string,
     private apiKey: string,
+    private reasoning: AiReasoningMode = 'auto',
   ) {}
 
   private headers(): Record<string, string> {
@@ -144,29 +231,72 @@ export class OpenAiCompatibleBackend implements LlmBackend {
     return (json.data ?? []).map((m) => ({ name: m.id })).sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  /** opts.json/keepAlive werden bewusst ignoriert: nicht alle kompatiblen Server unterstützen sie */
+  /**
+   * opts.json/keepAlive werden bewusst ignoriert: nicht alle kompatiblen Server unterstützen sie.
+   * Denken: „aus“ über chat_template_kwargs.enable_thinking (vLLM-Chat-Templates, z. B. Hetzner Inference),
+   * „wenig“ über reasoning_effort. Denk-Text (message.reasoning bzw. reasoning_content) wird nicht ausgegeben.
+   */
   async *chatStream(model: string, messages: ChatMessage[], opts: ChatOptions): AsyncIterable<string> {
-    const res = await fetch(this.url('/chat/completions'), {
-      method: 'POST',
-      headers: this.headers(),
-      body: JSON.stringify({ model, messages, stream: true, temperature: opts.temperature }),
-      signal: opts.signal,
-    });
+    const reasoning = reasoningFor(this.reasoning, opts.task);
+    const extras = this.plain.has(model) ? null : reasoning;
+    const request = (x: 'off' | 'low' | null) =>
+      fetch(this.url('/chat/completions'), {
+        method: 'POST',
+        headers: this.headers(),
+        body: JSON.stringify({
+          model,
+          messages,
+          stream: true,
+          temperature: opts.temperature,
+          ...(x
+            ? {
+                // Verbrauch im letzten Stück mitschicken lassen
+                stream_options: { include_usage: true },
+                max_tokens: TASK_PROFILE[opts.task].maxTokens,
+                ...(x === 'off' ? { chat_template_kwargs: { enable_thinking: false } } : { reasoning_effort: 'low' }),
+              }
+            : {}),
+        }),
+        signal: opts.signal,
+      });
+    let res = await request(extras);
+    if (extras && rejectsExtras(res.status)) {
+      // Server kennt eines der Zusatzfelder nicht (z. B. OpenAI ohne chat_template_kwargs) – wie früher ohne sie
+      await res.body?.cancel().catch(() => undefined);
+      res = await request(null);
+      if (res.ok) this.plain.set(model);
+    }
     await ensureOk(res, 'KI-Fehler');
     if (!res.body) return;
     for await (const line of readLines(res.body)) {
       if (!line.startsWith('data:')) continue;
       const data = line.slice(5).trim();
       if (data === '[DONE]') break;
-      const chunk = JSON.parse(data) as { choices?: { delta?: { content?: string } }[] };
+      const chunk = JSON.parse(data) as {
+        choices?: { delta?: { content?: string } }[];
+        usage?: {
+          prompt_tokens?: number;
+          completion_tokens?: number;
+          prompt_tokens_details?: { cached_tokens?: number | null } | null;
+          completion_tokens_details?: { reasoning_tokens?: number | null } | null;
+        } | null;
+      };
       const text = chunk.choices?.[0]?.delta?.content;
       if (text) yield text;
+      if (chunk.usage) {
+        opts.onUsage?.({
+          promptTokens: chunk.usage.prompt_tokens ?? 0,
+          cachedTokens: chunk.usage.prompt_tokens_details?.cached_tokens ?? 0,
+          completionTokens: chunk.usage.completion_tokens ?? 0,
+          reasoningTokens: chunk.usage.completion_tokens_details?.reasoning_tokens ?? 0,
+        });
+      }
     }
   }
 }
 
-export function createBackend(cfg: { backend: 'ollama' | 'openai'; baseUrl: string; apiKey: string }): LlmBackend {
-  return cfg.backend === 'openai' ? new OpenAiCompatibleBackend(cfg.baseUrl, cfg.apiKey) : new OllamaBackend(cfg.baseUrl);
+export function createBackend(cfg: { backend: 'ollama' | 'openai'; baseUrl: string; apiKey: string; reasoning?: AiReasoningMode }): LlmBackend {
+  return cfg.backend === 'openai' ? new OpenAiCompatibleBackend(cfg.baseUrl, cfg.apiKey, cfg.reasoning) : new OllamaBackend(cfg.baseUrl, cfg.reasoning);
 }
 
 /** Ziel eines KI-Aufrufs: Server samt Backend und das Modell darauf */
@@ -205,14 +335,25 @@ export function isModelAvailable(known: Set<string> | null, model: string): bool
   return !known || known.has(model) || (!model.includes(':') && known.has(`${model}:latest`));
 }
 
+/** Verbrauch des Aufrufs in die Statistik (Server, Modell, Funktion) */
+function withUsage(target: AiTarget, opts: ChatOptions): ChatOptions {
+  return {
+    ...opts,
+    onUsage: (u) => {
+      opts.onUsage?.(u);
+      recordUsage({ serverId: target.server.id, model: target.model, task: opts.task }, u);
+    },
+  };
+}
+
 /** Komplette (nicht gestreamte) Antwort */
 export async function chatComplete(target: AiTarget, messages: ChatMessage[], opts: ChatOptions): Promise<string> {
   let out = '';
-  for await (const chunk of target.server.llm.chatStream(target.model, messages, opts)) out += chunk;
+  for await (const chunk of target.server.llm.chatStream(target.model, messages, withUsage(target, opts))) out += chunk;
   return out;
 }
 
 /** Antwort Stück für Stück */
 export function chatStream(target: AiTarget, messages: ChatMessage[], opts: ChatOptions): AsyncIterable<string> {
-  return target.server.llm.chatStream(target.model, messages, opts);
+  return target.server.llm.chatStream(target.model, messages, withUsage(target, opts));
 }

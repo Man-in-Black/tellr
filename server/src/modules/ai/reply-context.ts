@@ -134,7 +134,7 @@ async function replySearchQuery(target: AiTarget, req: AiReplyContextRequest, na
         },
         { role: 'user', content: `E-Mail:\n"""\n${req.text.slice(0, 6000)}\n"""` },
       ],
-      { temperature: 0, signal, json: true },
+      { task: 'reply-search', temperature: 0, signal, json: true },
     );
     const parsed = parseJsonObject(raw);
     const q = typeof parsed?.query === 'string' ? parsed.query.trim().slice(0, 200) : '';

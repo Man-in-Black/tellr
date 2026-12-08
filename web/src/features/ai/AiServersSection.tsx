@@ -6,11 +6,12 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Bot, MoreHorizontal, Pencil, PlugZap, Plus, Server, Trash2, Users } from 'lucide-react';
-import type { AiModelInfo, AiServerAdmin, AiServerInput, AiServersAdminView, AiServerTestResult, ServicePrincipals } from '@tellr/shared';
+import type { AiModelInfo, AiReasoningMode, AiServerAdmin, AiServerInput, AiServersAdminView, AiServerTestResult, ServicePrincipals } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { Badge, Button, Card, Dropdown, EmptyState, Field, Input, Modal, PageHeader, Select, Skeleton, Switch, useConfirm } from '@/components/ui';
 import { AssignmentEditor, assignmentLabel, TestResult, type Assignment } from '@/features/service-instances/assignment';
 import { groupModels, modelLabel } from './models';
+import { AiUsageCard, REASONING_HINT, REASONING_OPTIONS, reasoningLabel } from './reasoning';
 
 const keys = {
   view: ['admin', 'ai-servers'] as const,
@@ -28,6 +29,7 @@ function ServerDialog({ server, onClose }: { server: AiServerAdmin | null; onClo
   const [apiKey, setApiKey] = useState('');
   const [clearKey, setClearKey] = useState(false);
   const [model, setModel] = useState(server?.model ?? '');
+  const [reasoning, setReasoning] = useState<AiReasoningMode>(server?.reasoning ?? 'auto');
   const [enabled, setEnabled] = useState(server?.enabled ?? true);
   // Neue Server zunächst niemandem zuweisen – die Administration entscheidet bewusst, wessen Daten dorthin gehen
   const [assignment, setAssignment] = useState<Assignment>({ allUsers: server?.allUsers ?? false, userIds: server?.userIds ?? [], groupIds: server?.groupIds ?? [] });
@@ -43,6 +45,7 @@ function ServerDialog({ server, onClose }: { server: AiServerAdmin | null; onClo
         backend,
         baseUrl: baseUrl.trim(),
         model: model.trim(),
+        reasoning,
         enabled,
         ...assignment,
         ...(apiKey ? { apiKey } : {}),
@@ -155,6 +158,15 @@ function ServerDialog({ server, onClose }: { server: AiServerAdmin | null; onClo
               <Input value={model} onChange={(e) => setModel(e.target.value)} placeholder="z. B. llama3.1:8b – oder „Verbindung testen“" />
             )}
           </Field>
+          <Field label="Denkmodus" hint={REASONING_HINT} className="sm:col-span-2">
+            <Select value={reasoning} onChange={(e) => setReasoning(e.target.value as AiReasoningMode)}>
+              {REASONING_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
         </div>
         {test && <TestResult result={test} />}
         <div className="flex flex-wrap items-center gap-4">
@@ -208,6 +220,7 @@ export function AiServersSection() {
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted">
               <span>{backendLabel(data.standard.backend)}</span>
               <span>Modell: {data.standard.model || '–'}</span>
+              <span>Denken: {reasoningLabel(data.standard.reasoning)}</span>
               <span className="inline-flex items-center gap-1.5">
                 <Users className="h-4 w-4" /> Alle Benutzer (Modelle: Admin → KI-Modelle)
               </span>
@@ -255,6 +268,7 @@ export function AiServersSection() {
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted">
                   <span>{backendLabel(s.backend)}</span>
                   <span>Modell: {s.model || '(erstes verfügbares)'}</span>
+                  <span>Denken: {reasoningLabel(s.reasoning)}</span>
                   <span className="inline-flex items-center gap-1.5">
                     <Users className="h-4 w-4" /> {assignmentLabel(s)}
                   </span>
@@ -265,6 +279,7 @@ export function AiServersSection() {
               </Card>
             ))
           )}
+          <AiUsageCard />
         </div>
       )}
       {editing && <ServerDialog server={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}

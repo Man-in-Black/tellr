@@ -2,10 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { AI_REASONING_MODES, type AiReasoningMode } from '@tellr/shared';
 
 function env(name: string, fallback = ''): string {
   const v = process.env[name];
   return v === undefined || v === '' ? fallback : v;
+}
+
+/** Ungültige Werte (Tippfehler in der .env) fallen auf „auto“ zurück */
+export function aiReasoning(v: unknown): AiReasoningMode {
+  return AI_REASONING_MODES.includes(v as AiReasoningMode) ? (v as AiReasoningMode) : 'auto';
 }
 
 function list(name: string): string[] {
@@ -52,7 +58,7 @@ export interface ServiceConfig {
     /** API-Schlüssel für die Ortssuche (Places API New) im Termin-Dialog */
     placesApiKey: string;
   };
-  ai: { enabled: boolean; backend: 'ollama' | 'openai'; baseUrl: string; apiKey: string; model: string; temperature: number };
+  ai: { enabled: boolean; backend: 'ollama' | 'openai'; baseUrl: string; apiKey: string; model: string; temperature: number; reasoning: AiReasoningMode };
   search: {
     enabled: boolean;
     /** Meilisearch-URL, z. B. http://meilisearch:7700 (leer = kein Index, Live-Suche beim Anbieter) */
@@ -140,6 +146,7 @@ const envDefaults: ServiceConfig = {
     apiKey: env('AI_API_KEY'),
     model: env('AI_MODEL', env('OLLAMA_MODEL', 'llama3.1:8b')),
     temperature: Number(env('AI_TEMPERATURE', '0.4')),
+    reasoning: aiReasoning(env('AI_REASONING', 'auto')),
   },
   search: {
     enabled: env('SEARCH_ENABLED', 'true') !== 'false',

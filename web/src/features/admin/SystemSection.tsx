@@ -8,7 +8,7 @@ const ENV_HINTS: { name: string; desc: string }[] = [
   { name: 'APP_SECRET', desc: 'Schlüssel für Sitzungen und verschlüsselte Zugangsdaten – sichern!' },
   { name: 'MS_CLIENT_ID / MS_CLIENT_SECRET / MS_TENANT', desc: 'Microsoft 365 – Vorgabe, auch unter „Dienste & Anmeldung“ einstellbar' },
   { name: 'GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET', desc: 'Google – Vorgabe, auch unter „Dienste & Anmeldung“ einstellbar' },
-  { name: 'AI_BACKEND / AI_BASE_URL / AI_MODEL', desc: 'KI-Assistent – Vorgabe, auch unter „Dienste & Anmeldung“ einstellbar' },
+  { name: 'AI_BACKEND / AI_BASE_URL / AI_MODEL / AI_REASONING', desc: 'KI-Assistent – Vorgabe, auch unter „Dienste & Anmeldung“ einstellbar' },
   { name: 'VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY', desc: 'Web Push (leer = automatisch erzeugt)' },
   { name: 'TELLR_MODULES / TELLR_DISABLED_MODULES', desc: 'Module fest ein-/ausschalten (Vorrang vor „Module“ im Admin-Bereich)' },
   { name: 'TELLR_RESTARTABLE', desc: 'Neustart aus der Oberfläche erlauben (true/false, Standard: nur im Container)' },

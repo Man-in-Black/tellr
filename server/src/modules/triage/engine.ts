@@ -405,6 +405,7 @@ export class TriageQueue {
 
     run.target = target;
     const answer = await chatComplete(target, buildTriagePrompt(msg, settings, acc.email), {
+      task: 'triage',
       temperature: 0,
       json: true,
       keepAlive: KEEP_ALIVE,

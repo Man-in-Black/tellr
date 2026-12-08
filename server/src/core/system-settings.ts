@@ -49,6 +49,7 @@ export const SERVICE_FIELDS: { [K in ServiceKey]: Record<keyof ServiceConfig[K],
       env: ['AI_TEMPERATURE'],
       validate: (v) => (typeof v === 'number' && (v < 0 || v > 2) ? 'Temperatur muss zwischen 0 und 2 liegen' : null),
     },
+    reasoning: { type: 'enum', env: ['AI_REASONING'], options: ['auto', 'low', 'off', 'server'] },
   },
   search: {
     enabled: { type: 'boolean', env: ['SEARCH_ENABLED'] },

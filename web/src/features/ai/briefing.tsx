@@ -3,22 +3,22 @@
  * die Erinnerung kurz vor Beginn. Der Server erstellt Briefings für Termine mit externen Teilnehmenden etwa
  * eine Stunde vorher selbst (Einstellungen → KI-Assistent) und meldet Fortschritt per „ai.briefing“.
  */
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { formatDistanceToNow } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { AlertTriangle, BotMessageSquare, ExternalLink, RefreshCw, Sparkles } from 'lucide-react';
+import { AlertTriangle, BotMessageSquare, ExternalLink, FileText, Layers, MessageSquareText, RefreshCw, Sparkles, UserRound, X } from 'lucide-react';
 import type { CalendarEvent, MeetingBriefing, MeetingBriefingEvent, MeetingBriefingInfo, MeetingBriefingRef } from '@tellr/shared';
-import { Button, Modal, Spinner } from '@/components/ui';
+import { Badge, Button, Card, IconButton, Modal, Skeleton, Spinner } from '@/components/ui';
 import { api, errorMessage } from '@/lib/api';
 import { useServerEvent } from '@/lib/events';
 import { browserTz, useFeature, useSettings } from '@/lib/queries';
 import { cn } from '@/lib/utils';
-import { eventDescription } from '@/features/calendar/utils';
+import { eventDescription, formatEventRange } from '@/features/calendar/utils';
 import { pushActiveHere, showSystemNotification } from '@/features/notifications/push';
-import { useExternalAttendees } from '@/features/timeline/MeetingPrep';
+import { PrepPerson, useExternalAttendees } from '@/features/timeline/MeetingPrep';
 import { AiMarkdown } from './AiMarkdown';
 import { openAiChat } from './chat-store';
 import { SourceIcon, SourceLink, linkTarget } from './sources';
@@ -113,70 +113,48 @@ function BriefingDialog() {
   const ev = useBriefingDialog();
   if (!ev) return null;
   return (
-    <Modal
-      open
-      size="lg"
-      onClose={closeBriefing}
-      title={
-        <span className="inline-flex min-w-0 items-center gap-2">
-          <Sparkles className="h-4 w-4 shrink-0 text-primary" />
-          <span className="truncate">Briefing: {ev.title}</span>
-        </span>
-      }
-      className="sm:max-h-[85vh]"
-    >
+    <Modal open size="full" onClose={closeBriefing} className="sm:max-w-6xl">
       <BriefingView key={briefingKey(ev).join('|')} event={ev} />
     </Modal>
   );
 }
 
+/** Abschnitte mit Gesprächsvorschlägen – stehen als eigene Karte unter der Zusammenfassung */
+const TALK_HEADING = /^(vorschl|für das gespräch|fürs gespräch|gesprächspunkte|ansprechen)/i;
+
+/**
+ * Briefing in Zusammenfassung und Gesprächspunkte teilen. Überschriften schreibt die KI als eigene fette Zeile
+ * („**Offene Punkte**“), manchmal mit Text dahinter („**Worum es geht** – …“).
+ */
+export function splitBriefing(md: string): { summary: string; talk: string | null } {
+  const lines = md.replace(/\r\n?/g, '\n').split('\n');
+  const heading = (l: string) => /^\s*\*\*([^*]{2,80})\*\*\s*(?:[:–—-]\s*)?(.*)$/.exec(l);
+  let from = -1;
+  let to = lines.length;
+  lines.forEach((l, i) => {
+    const h = heading(l);
+    if (!h) return;
+    if (from < 0 && TALK_HEADING.test(h[1]!.trim())) from = i;
+    else if (from >= 0 && i > from && to === lines.length) to = i;
+  });
+  if (from < 0) return { summary: md.trim(), talk: null };
+  const first = heading(lines[from]!)![2]!.trim();
+  const talk = [first, ...lines.slice(from + 1, to)].join('\n').trim();
+  const summary = [...lines.slice(0, from), ...lines.slice(to)].join('\n').trim();
+  return { summary, talk: talk || null };
+}
+
 function BriefingView({ event }: { event: MeetingBriefingEvent }) {
   const qc = useQueryClient();
   const { data: b, isLoading } = useBriefing(event);
-  const [showSources, setShowSources] = useState(false);
   const running = b?.status === 'running';
-
-  if (isLoading) {
-    return (
-      <div className="flex items-center gap-2 py-10 text-sm text-muted">
-        <Spinner className="h-4 w-4" /> Lade Briefing …
-      </div>
-    );
-  }
-  if (!b || (!b.content && b.status === 'failed')) {
-    return (
-      <div className="space-y-3 py-4 text-sm">
-        {b?.error && (
-          <div className="flex items-start gap-2 rounded-lg border border-danger/30 bg-danger/5 p-3 text-danger">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> {b.error}
-          </div>
-        )}
-        <p className="text-muted">
-          Tellr sammelt Mails, Chats, Notizen, Aufgaben, Anrufe, Dokumente und frühere Termine zu den Teilnehmenden und lässt die KI
-          daraus ein kurzes Briefing schreiben.
-        </p>
-        <Button variant="primary" icon={<Sparkles className="h-4 w-4" />} onClick={() => void startBriefing(qc, event)}>
-          {b ? 'Erneut versuchen' : 'Briefing erstellen'}
-        </Button>
-      </div>
-    );
-  }
-  if (!b.content) {
-    return (
-      <div className="flex flex-col items-center gap-3 py-12 text-center text-sm text-muted">
-        <Spinner className="h-6 w-6" />
-        <div>
-          Sammle Mails, Chats, Notizen und Aufgaben
-          <br />
-          und schreibe das Briefing … das dauert meist unter einer Minute.
-        </div>
-        <div className="text-xs">Du kannst den Dialog schließen – das Briefing liegt danach beim Termin bereit.</div>
-      </div>
-    );
-  }
+  const timeline = useFeature('timeline');
+  const externals = useExternalAttendees(event);
+  const people = b?.people.length ? b.people : externals;
+  const parts = b?.content ? splitBriefing(b.content) : null;
 
   const cite = (n: number) => {
-    const s = b.sources.find((x) => x.n === n);
+    const s = b?.sources.find((x) => x.n === n);
     if (!s) return <span className="text-xs text-muted">[{n}]</span>;
     return (
       <SourceLink
@@ -190,71 +168,152 @@ function BriefingView({ event }: { event: MeetingBriefingEvent }) {
     );
   };
 
-  return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
-        {b.generatedAt && (
-          <span>
-            Stand {formatDistanceToNow(new Date(b.generatedAt), { addSuffix: true, locale: de })}
-            {b.auto ? ' · automatisch erstellt' : ''}
-          </span>
+  /* ── linke Spalte: Zusammenfassung bzw. Zustand ── */
+  let left: ReactNode;
+  if (isLoading) {
+    left = <Skeleton className="h-72 w-full rounded-2xl" />;
+  } else if (!b || (!b.content && b.status === 'failed')) {
+    left = (
+      <Card title="Zusammenfassung" icon={<FileText />}>
+        <div className="space-y-3 text-sm">
+          {b?.error && (
+            <div className="flex items-start gap-2 rounded-lg border border-danger/30 bg-danger/5 p-3 text-danger">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> {b.error}
+            </div>
+          )}
+          <p className="text-muted">
+            Tellr sammelt Mails, Chats, Notizen, Aufgaben, Anrufe, Dokumente und frühere Termine zu den Teilnehmenden und lässt die KI
+            daraus ein kurzes Briefing schreiben. Rechts siehst du schon jetzt, was es zu den Personen gibt.
+          </p>
+          <Button variant="primary" icon={<Sparkles className="h-4 w-4" />} onClick={() => void startBriefing(qc, event)}>
+            {b ? 'Erneut versuchen' : 'Briefing erstellen'}
+          </Button>
+        </div>
+      </Card>
+    );
+  } else if (!parts) {
+    left = (
+      <Card title="Zusammenfassung" icon={<FileText />}>
+        <div className="flex flex-col items-center gap-3 py-10 text-center text-sm text-muted">
+          <Spinner className="h-6 w-6" />
+          <div>
+            Sammle Mails, Chats, Notizen und Aufgaben
+            <br />
+            und schreibe das Briefing … das dauert meist unter einer Minute.
+          </div>
+          <div className="text-xs">Du kannst das Fenster schließen – das Briefing liegt danach beim Termin bereit.</div>
+        </div>
+      </Card>
+    );
+  } else {
+    left = (
+      <>
+        {running && (
+          <div className="flex items-center gap-2 rounded-lg border border-primary/30 bg-primary-soft/50 px-3 py-2 text-xs text-primary">
+            <Spinner className="h-3.5 w-3.5" /> Wird aktualisiert …
+          </div>
         )}
-        {b.people.length > 0 && <span className="truncate">Zu: {b.people.map((p) => p.name || p.address).join(', ')}</span>}
-      </div>
-      {running && (
-        <div className="flex items-center gap-2 rounded-lg border border-primary/30 bg-primary-soft/50 px-3 py-2 text-xs text-primary">
-          <Spinner className="h-3.5 w-3.5" /> Wird aktualisiert …
+        {b.status === 'failed' && b.error && (
+          <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-xs text-warning">
+            <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" /> Aktualisieren fehlgeschlagen: {b.error}
+          </div>
+        )}
+        <Card title="Zusammenfassung" icon={<FileText />}>
+          <div className="text-sm leading-relaxed">
+            <AiMarkdown text={parts.summary} cite={cite} />
+          </div>
+        </Card>
+        {parts.talk && (
+          <Card title="Für das Gespräch" icon={<MessageSquareText />}>
+            <div className="text-sm leading-relaxed">
+              <AiMarkdown text={parts.talk} cite={cite} />
+            </div>
+          </Card>
+        )}
+      </>
+    );
+  }
+
+  const meta = [formatEventRange({ start: event.start, end: event.end, allDay: false }), event.location].filter(Boolean).join(' · ');
+
+  return (
+    <div>
+      {/* Kopf: Titel, Zeit, Aktionen */}
+      <div className="mb-4 flex flex-wrap items-start gap-3">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-fg">
+          <Sparkles className="h-5 w-5" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h2 className="text-lg font-semibold leading-snug">Briefing: {event.title}</h2>
+          <div className="text-sm text-muted">{meta}</div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
+            {b?.generatedAt && <Badge>Stand {formatDistanceToNow(new Date(b.generatedAt), { addSuffix: true, locale: de })}</Badge>}
+            {b?.auto && <Badge>automatisch erstellt</Badge>}
+            {!!b?.failed.length && <Badge color="#d97706">nicht erreichbar: {b.failed.join(', ')}</Badge>}
+          </div>
         </div>
-      )}
-      {b.status === 'failed' && b.error && (
-        <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-xs text-warning">
-          <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" /> Aktualisieren fehlgeschlagen: {b.error}
-        </div>
-      )}
-      <div className="text-sm leading-relaxed">
-        <AiMarkdown text={b.content} cite={cite} />
+        {b?.content && (
+          <div className="order-last flex w-full flex-wrap items-center gap-2 sm:order-none sm:w-auto">
+            <Button size="sm" variant="secondary" icon={<RefreshCw className={cn('h-4 w-4', running && 'animate-spin')} />} disabled={running} onClick={() => void startBriefing(qc, event)}>
+              Aktualisieren
+            </Button>
+            <Button size="sm" variant="primary" icon={<BotMessageSquare className="h-4 w-4" />} onClick={() => void askAboutBriefing(b)}>
+              Mit KI besprechen
+            </Button>
+          </div>
+        )}
+        <IconButton label="Schließen" size="icon-sm" onClick={closeBriefing} className="shrink-0">
+          <X className="h-4 w-4" />
+        </IconButton>
       </div>
 
-      {(b.sources.length > 0 || b.failed.length > 0) && (
-        <div className="rounded-lg border border-border bg-surface-2/60 text-xs">
-          <button type="button" onClick={() => setShowSources((o) => !o)} className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-muted hover:text-fg">
-            <span className="min-w-0 flex-1 truncate">
-              {b.sources.length} Quellen{b.failed.length ? ` · nicht erreichbar: ${b.failed.join(', ')}` : ''}
-            </span>
-            <span className="shrink-0">{showSources ? 'ausblenden' : 'anzeigen'}</span>
-          </button>
-          {showSources && (
-            <ol className="max-h-64 space-y-0.5 overflow-auto border-t border-border px-1.5 py-1.5">
-              {b.sources.map((s) => {
-                const target = linkTarget(s.url);
-                return (
-                  <li key={s.n}>
-                    <SourceLink url={s.url} onNavigate={closeBriefing} className="flex items-baseline gap-2 rounded-md px-1.5 py-1 hover:bg-hover">
-                      <span className="w-5 shrink-0 text-right font-semibold text-success">{s.n}</span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-fg">{s.title}</span>
-                        <span className="flex items-center gap-1 truncate text-muted">
-                          <SourceIcon icon={s.icon} className="h-3 w-3 shrink-0" />
-                          <span className="truncate">{[s.source, s.location].filter(Boolean).join(' · ')}</span>
-                        </span>
-                      </span>
-                      {target && 'external' in target && <ExternalLink className="h-3 w-3 shrink-0 self-center text-subtle" />}
-                    </SourceLink>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <div className="min-w-0 space-y-4 lg:col-span-2">{left}</div>
+        <div className="min-w-0 space-y-4">
+          <Card title="Teilnehmende" icon={<UserRound />} bodyClassName="px-3 pb-3">
+            {people.length === 0 ? (
+              <p className="px-2 text-sm text-muted">Keine externen Teilnehmenden.</p>
+            ) : timeline ? (
+              <div className="space-y-1">
+                {people.map((p, i) => (
+                  <PrepPerson key={p.address} person={p} eventId={event.eventId} defaultOpen={i < 2} />
+                ))}
+              </div>
+            ) : (
+              <ul className="space-y-1 px-2 text-sm">
+                {people.map((p) => (
+                  <li key={p.address} className="truncate">
+                    {p.name ? `${p.name} <${p.address}>` : p.address}
                   </li>
-                );
-              })}
-            </ol>
+                ))}
+              </ul>
+            )}
+          </Card>
+          {!!b?.sources.length && (
+            <Card title="Quellen" icon={<Layers />} bodyClassName="px-3 pb-3">
+              <ol className="max-h-80 space-y-0.5 overflow-auto">
+                {b.sources.map((s) => {
+                  const target = linkTarget(s.url);
+                  return (
+                    <li key={s.n}>
+                      <SourceLink url={s.url} onNavigate={closeBriefing} className="flex items-baseline gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-hover">
+                        <span className="w-5 shrink-0 text-right font-semibold text-success">{s.n}</span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-fg">{s.title}</span>
+                          <span className="flex items-center gap-1 truncate text-muted">
+                            <SourceIcon icon={s.icon} className="h-3 w-3 shrink-0" />
+                            <span className="truncate">{[s.source, s.location].filter(Boolean).join(' · ')}</span>
+                          </span>
+                        </span>
+                        {target && 'external' in target && <ExternalLink className="h-3 w-3 shrink-0 self-center text-subtle" />}
+                      </SourceLink>
+                    </li>
+                  );
+                })}
+              </ol>
+            </Card>
           )}
         </div>
-      )}
-
-      <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-3">
-        <Button size="sm" variant="secondary" icon={<RefreshCw className={cn('h-4 w-4', running && 'animate-spin')} />} disabled={running} onClick={() => void startBriefing(qc, event)}>
-          Aktualisieren
-        </Button>
-        <Button size="sm" variant="primary" icon={<BotMessageSquare className="h-4 w-4" />} onClick={() => void askAboutBriefing(b)}>
-          Fragen stellen
-        </Button>
       </div>
     </div>
   );

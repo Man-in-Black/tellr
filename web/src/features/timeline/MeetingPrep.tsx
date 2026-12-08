@@ -14,7 +14,9 @@ import { TimelineRow, itemDate, useOpenItem } from './items';
 const MAX_PEOPLE = 8;
 
 /** Externe Teilnehmer eines Termins (ohne eigene Adressen/Domains, Räume und Ressourcen) */
-export function useExternalAttendees(event: CalendarEvent): { address: string; name?: string }[] {
+export function useExternalAttendees(
+  event: Pick<CalendarEvent, 'owner'> & { organizer?: { name?: string; address: string } | null; attendees?: { name?: string; address: string; type?: string }[] },
+): { address: string; name?: string }[] {
   const { data: accounts } = useAccounts();
   const me = useAppInfo().data?.user?.email;
   return useMemo(() => {
@@ -84,7 +86,8 @@ export function MeetingPrep({ event, defaultOpen }: { event: CalendarEvent; defa
   );
 }
 
-function PrepPerson({ person, eventId, defaultOpen }: { person: { address: string; name?: string }; eventId: string; defaultOpen?: boolean }) {
+/** Verlauf einer Person (letzte Mails, offene Aufgaben, Notizen, Weiteres) – auch rechts im Briefing */
+export function PrepPerson({ person, eventId, defaultOpen }: { person: { address: string; name?: string }; eventId: string; defaultOpen?: boolean }) {
   const [open, setOpen] = useState(!!defaultOpen);
   const seed = { emails: [person.address], name: person.name };
   const { data, isLoading } = useTimeline(seed, 'person', { enabled: open, limit: 25 });

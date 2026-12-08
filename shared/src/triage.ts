@@ -3,7 +3,7 @@
  * Die Einordnung liegt serverseitig (Tabelle "triage") und wird beim Abruf
  * der Listen an `MessageSummary.triage` gehängt.
  */
-import type { UserSettings } from './app';
+import type { AiServerInfo, UserSettings } from './app';
 
 export type TriagePriority = 'high' | 'normal' | 'low';
 
@@ -39,6 +39,8 @@ export interface TriageSettings {
   instructions: string;
   /** Konten, deren neue Mails nicht automatisch eingeordnet werden */
   excludedAccounts: string[];
+  /** Eigenes Triage-Modell je Konto (Konto-ID → Modell auf dessen KI-Server); fehlt = `model` bzw. KI-Assistent */
+  accountModels: Record<string, string>;
 }
 
 /** Fallback-Kategorie, wenn das Modell keine der vorgegebenen wählt */
@@ -63,6 +65,7 @@ export const DEFAULT_TRIAGE_SETTINGS: TriageSettings = {
   categories: DEFAULT_TRIAGE_CATEGORIES,
   instructions: '',
   excludedAccounts: [],
+  accountModels: {},
 };
 
 /** Triage-Einstellungen eines Benutzers inkl. Standardwerten */
@@ -75,6 +78,10 @@ export function getTriageSettings(settings: Pick<UserSettings, 'modules'> | unde
     categories: categories.length ? categories : DEFAULT_TRIAGE_CATEGORIES,
     instructions: typeof raw.instructions === 'string' ? raw.instructions : '',
     excludedAccounts: Array.isArray(raw.excludedAccounts) ? raw.excludedAccounts.map(String) : [],
+    accountModels:
+      raw.accountModels && typeof raw.accountModels === 'object' && !Array.isArray(raw.accountModels)
+        ? Object.fromEntries(Object.entries(raw.accountModels).filter((e): e is [string, string] => typeof e[1] === 'string' && !!e[1]))
+        : {},
   };
 }
 
@@ -93,6 +100,27 @@ export interface TriageStatus {
   maxAttempts?: number;
   /** Endgültig fehlgeschlagene Einordnungen (Wiederholen in den Einstellungen) */
   failed?: number;
+}
+
+/** GET /api/triage/accounts: welcher KI-Server und welches Modell je Postfach die Einordnung übernimmt */
+export interface TriageAccountInfo {
+  id: string;
+  name: string;
+  email: string;
+  /** In den Triage-Einstellungen abgewählt */
+  excluded: boolean;
+  /** KI-Server des Postfachs (Einstellung unter KI-Assistent); null = nicht verfügbar */
+  server: AiServerInfo | null;
+  /** Modell, mit dem eingeordnet wird */
+  model: string | null;
+  /** Woher das Modell kommt: eigene Wahl hier, Triage-Modell oben, Vorgabe des KI-Assistenten */
+  source: 'account' | 'triage' | 'assistant' | null;
+  /** Modell ohne eigene Wahl für dieses Postfach (für „Automatisch (…)“) */
+  defaultModel: string | null;
+  /** Auf dem Server wählbare Modelle (Standard-Server: nur freigegebene) */
+  models: string[];
+  /** Grund, warum nicht eingeordnet werden kann (Server nicht verfügbar, kein Modell …) */
+  error?: string;
 }
 
 /** Eine Mail, deren Einordnung endgültig fehlschlug (kann wiederholt werden) */

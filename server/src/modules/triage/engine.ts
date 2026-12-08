@@ -381,7 +381,8 @@ export class TriageQueue {
     // KI-Servers dessen Warteschlange anhalten. Die Mail geht nie an einen anderen Server.
     let target: AiTarget;
     try {
-      target = await resolveTarget(job.userId, { account: acc, wanted: [settings.model] });
+      // Eigenes Triage-Modell des Postfachs, dann das allgemeine Triage-Modell – jeweils nur, wenn es auf dem Server liegt
+      target = await resolveTarget(job.userId, { account: acc, wanted: [settings.accountModels[acc.id], settings.model] });
     } catch (err) {
       this.log.debug({ userId: job.userId, accountId: job.accountId, err: (err as Error).message }, 'KI-Triage: kein KI-Server bzw. Modell für das Postfach');
       return;

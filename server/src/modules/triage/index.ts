@@ -12,7 +12,9 @@ import { z } from 'zod';
 import {
   getTriageSettings,
   TRIAGE_FALLBACK_CATEGORY,
+  AI_DEFAULT_SERVER,
   type MessageSummary,
+  type TriageAccountInfo,
   type TriageFailure,
   type TriageInfo,
   type TriageRunResult,
@@ -26,7 +28,9 @@ import { users } from '../../core/users.js';
 import { parse } from '../../routes/util.js';
 import { MAX_ATTEMPTS, TriageQueue } from './engine.js';
 import { failedStore, migrations, refKey, triageStore } from './store.js';
-import { accountServerId, serverById } from '../ai/servers.js';
+import { modelAccess, resolveTarget } from '../ai/access.js';
+import { availableModels } from '../ai/backends.js';
+import { accountServerId, canUseServer, serverById, serversFor } from '../ai/servers.js';
 
 let queue: TriageQueue | null = null;
 let pruneTimer: NodeJS.Timeout | null = null;
@@ -141,6 +145,50 @@ export default defineModule({
       failed: failedStore.count(req.user.id),
       stats: triageStore.stats(req.user.id),
     }));
+
+    /**
+     * Je Postfach: KI-Server (Einstellung unter KI-Assistent), wirksames Modell samt Herkunft und die dort wählbaren
+     * Modelle – für die Kontenliste der Triage-Einstellungen.
+     */
+    app.get('/accounts', async (req): Promise<TriageAccountInfo[]> => {
+      const userId = req.user.id;
+      const settings = getTriageSettings(users.getSettings(userId));
+      const servers = new Map(serversFor(userId).map((s) => [s.id, s]));
+      const modelsOf = new Map<string, Promise<string[]>>();
+      const listFor = (serverId: string) => {
+        if (!modelsOf.has(serverId)) {
+          const server = serverById(serverId)!;
+          const allowed = serverId === AI_DEFAULT_SERVER ? modelAccess.allowedFor(userId) : null;
+          modelsOf.set(
+            serverId,
+            availableModels(server).then((known) => [...(known ?? [])].filter((m) => !allowed || allowed.includes(m)).sort((a, b) => a.localeCompare(b))),
+          );
+        }
+        return modelsOf.get(serverId)!;
+      };
+      return Promise.all(
+        ctx.accounts.withCapability(userId, 'mail').map(async (a): Promise<TriageAccountInfo> => {
+          const base = { id: a.id, name: a.name, email: a.email, excluded: settings.excludedAccounts.includes(a.id) };
+          const serverId = accountServerId(userId, a);
+          const server = servers.get(serverId);
+          if (!server || !canUseServer(userId, serverId)) {
+            return { ...base, server: null, model: null, source: null, defaultModel: null, models: [], error: 'Der KI-Server dieses Postfachs ist nicht verfügbar – es wird nicht eingeordnet.' };
+          }
+          try {
+            const own = settings.accountModels[a.id];
+            const [target, fallback, models] = await Promise.all([
+              resolveTarget(userId, { account: a, wanted: [own, settings.model] }),
+              resolveTarget(userId, { account: a, wanted: [settings.model] }),
+              listFor(serverId),
+            ]);
+            const source = own && target.model === own ? 'account' : settings.model && target.model === settings.model ? 'triage' : 'assistant';
+            return { ...base, server, model: target.model, source, defaultModel: fallback.model, models };
+          } catch (err) {
+            return { ...base, server, model: null, source: null, defaultModel: null, models: [], error: (err as Error).message };
+          }
+        }),
+      );
+    });
 
     /** Endgültig fehlgeschlagene Einordnungen (neueste zuerst) */
     app.get('/failed', async (req): Promise<TriageFailure[]> => failedStore.list(req.user.id, 200));

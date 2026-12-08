@@ -9,7 +9,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { ArrowLeft, ArrowUp, CalendarRange, ChevronDown, Copy, ExternalLink, History, Layers, Mail, MessagesSquare, Mic, PenSquare, Pencil, RefreshCw, Reply, Search, Sparkles, Square, SquarePen, Trash2, X } from 'lucide-react';
 import { isToday, isYesterday, subDays } from 'date-fns';
-import type { AiChatContext, AiChatSource, AiChatSummary, AiKnowledgeSource, AiStatus } from '@tellr/shared';
+import { AI_DEFAULT_SERVER, type AiChatContext, type AiChatSource, type AiChatSummary, type AiKnowledgeSource, type AiStatus } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { useSettings } from '@/lib/queries';
 import { cn, displayAddress, formatListDate } from '@/lib/utils';
@@ -23,7 +23,6 @@ import { useMailAccounts } from '@/features/mail/hooks';
 import { messageUrl } from '@/features/mail/links';
 import { openCompose } from '@/features/mail/compose-api';
 import { AiMarkdown, normalizeAiMarkdown } from './AiMarkdown';
-import { useAiDefaults } from './AiResultModal';
 import {
   closeAiChat,
   deleteAiChat,
@@ -70,7 +69,6 @@ const CONTEXT_LABEL = { message: 'E-Mail', conversation: 'Unterhaltung', meeting
 export default function AiChatPanel() {
   const { session, model, loading } = useAiChat();
   const [view, setView] = useState<'chat' | 'history'>('chat');
-  const defaults = useAiDefaults();
   const mobile = useIsMobile();
   const hasMail = useMailAccounts().length > 0;
   const [input, setInput] = useState('');
@@ -86,12 +84,18 @@ export default function AiChatPanel() {
   const available = knowledgeSources.data ?? [];
   const activeSources = available.filter((k) => session.knowledgeSources.includes(k.id));
 
-  const status = useQuery({ queryKey: ['ai', 'status'], queryFn: () => api<AiStatus>('/ai/status'), staleTime: 60_000 });
+  // KI-Server und Modelle passend zum Kontext (Postfach der Mail bzw. des Termins, sonst der eigene Server)
+  const contextKey = session.target?.key;
+  const status = useQuery({
+    queryKey: ['ai', 'status', contextKey ?? ''],
+    queryFn: () => api<AiStatus>(contextKey ? `/ai/status?${new URLSearchParams({ contextKey }).toString()}` : '/ai/status'),
+    staleTime: 60_000,
+  });
   const models = status.data?.models ?? [];
-  // Eigene Wahl nur, solange die Administration sie freigibt (der Server weicht sonst ohnehin aus)
-  const ownModel = defaults.model && (!status.data?.restricted || models.includes(defaults.model)) ? defaults.model : undefined;
-  const defaultModel = ownModel || status.data?.model;
-  const sendOpts = { model: defaults.model, search: searching, knowledgeSources: activeSources.map((k) => k.id) };
+  // Vom Server ermittelt: Modell des Postfachs bzw. eigene Wahl (sofern freigegeben), sonst Standard des Servers
+  const defaultModel = status.data?.model;
+  const serverName = status.data?.server && status.data.server.id !== AI_DEFAULT_SERVER ? status.data.server.name : null;
+  const sendOpts = { search: searching, knowledgeSources: activeSources.map((k) => k.id) };
 
   useEffect(() => {
     setView('chat');
@@ -143,7 +147,9 @@ export default function AiChatPanel() {
               className="-ml-0.5 max-w-full cursor-pointer truncate bg-transparent text-xs text-muted outline-none hover:text-fg"
               title="Sprachmodell für diesen Chat"
             >
-              <option value="">Standard{defaultModel ? ` (${defaultModel})` : ''}</option>
+              <option value="">
+                {serverName ? `${serverName}: ` : ''}Standard{defaultModel ? ` (${defaultModel})` : ''}
+              </option>
               {models.map((m) => (
                 <option key={m} value={m}>
                   {m}
@@ -151,7 +157,10 @@ export default function AiChatPanel() {
               ))}
             </select>
           ) : (
-            <div className="truncate text-xs text-muted">{defaultModel ?? 'Lokales Sprachmodell'}</div>
+            <div className="truncate text-xs text-muted">
+              {serverName ? `${serverName}: ` : ''}
+              {defaultModel ?? 'Lokales Sprachmodell'}
+            </div>
           )}
         </div>
         <HeaderButton
@@ -351,7 +360,7 @@ export default function AiChatPanel() {
         onClose={() => setReviewOpen(false)}
         onStart={(opts) => {
           stick.current = true;
-          startWeeklyReview({ model: defaults.model, ...opts });
+          startWeeklyReview(opts);
         }}
       />
     </>

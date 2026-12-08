@@ -1,5 +1,5 @@
 import { lazy } from 'react';
-import { Bot, BotMessageSquare, Sparkles } from 'lucide-react';
+import { Bot, BotMessageSquare, Server, Sparkles } from 'lucide-react';
 import type { WebModule } from '@/modules/types';
 import { AiComposerButton } from './AiComposerButton';
 import { AiConversationActions } from './AiConversationActions';
@@ -8,6 +8,7 @@ import { AiSettings } from './AiSettings';
 import { BriefingService } from './briefing';
 import { AI_PANEL_ID } from './chat-store';
 import { ModelAccessSection } from './ModelAccessSection';
+import { AiServersSection } from './AiServersSection';
 
 const AiChatPanel = lazy(() => import('./AiChatPanel'));
 
@@ -53,8 +54,12 @@ const mod: WebModule = {
       },
     },
   ],
-  // Nur Super-Admins (ohne permission): welche Modelle Benutzer wählen dürfen
-  admin: [{ id: 'ai-models', label: 'KI-Modelle', icon: Bot, order: 16, component: ModelAccessSection }],
+  // Nur Super-Admins (ohne permission): welche Modelle Benutzer wählen dürfen, weitere KI-Server
+  admin: [
+    { id: 'ai-models', label: 'KI-Modelle', icon: Bot, order: 16, component: ModelAccessSection },
+    // Weitere KI-Server (Ollama/OpenAI-kompatibel) mit Zuweisung an Benutzer und Gruppen
+    { id: 'ai-servers', label: 'KI-Server', icon: Server, order: 17, component: AiServersSection },
+  ],
 };
 
 export default mod;

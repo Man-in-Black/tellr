@@ -3,12 +3,14 @@
  * nur freigegebene Modelle zu – ein nicht (mehr) freigegebenes Modell aus Anfrage oder Einstellungen wird durch das
  * nächste erlaubte ersetzt (Benutzerwahl → Standardmodell → erstes freigegebenes).
  */
-import type { AiUserModelRule } from '@tellr/shared';
+import { AI_DEFAULT_SERVER, type AiUserModelRule } from '@tellr/shared';
 import { config } from '../../config.js';
 import { getDb, kv } from '../../core/db.js';
 import { AppError } from '../../core/errors.js';
+import type { AccountRecord } from '../../core/module.js';
 import { users } from '../../core/users.js';
-import { availableModels, isModelAvailable } from './backends.js';
+import { availableModels, isModelAvailable, type AiTarget } from './backends.js';
+import { accountModel, accountServerId, userServerId, usableServer, type ResolvedServer } from './servers.js';
 
 const KV_SCOPE = 'ai';
 const KV_GLOBAL = 'allowed-models';
@@ -103,17 +105,37 @@ export function defaultModelFor(userId: string, allowed = modelAccess.allowedFor
 }
 
 /**
- * Modell für einen KI-Aufruf: das erste freigegebene aus den Wünschen (Anfrage, Modul-Einstellung …), dann die
- * Wahl des Benutzers, dann sein Standardmodell. Übersprungen wird auch, was auf dem KI-Server nicht (mehr) liegt –
- * etwa ein Ollama-Modell aus den Einstellungen nach dem Wechsel zu einem anderen Anbieter. Wirft 403, wenn für
- * den Benutzer gar kein Modell freigegeben ist.
+ * Ziel eines KI-Aufrufs: KI-Server und Modell.
+ *
+ * Server: der des Kontos (`account`, z. B. das Postfach der Mail), sonst der des Benutzers, sonst der Standard-Server.
+ * Ist dieser Server für den Benutzer nicht nutzbar, kommt ein Fehler – Inhalte gehen nie an einen anderen Server.
+ *
+ * Modell: das erste passende aus den Wünschen (Anfrage, Modul-Einstellung …), dann das des Kontos, dann die Wahl des
+ * Benutzers (nur auf seinem eigenen Server), dann das Standardmodell des Servers. Übersprungen wird, was auf dem
+ * Server nicht liegt bzw. (Standard-Server) nicht freigegeben ist. Wirft 403, wenn kein Modell freigegeben ist.
  */
-export async function resolveModel(userId: string, ...wanted: (string | null | undefined)[]): Promise<string> {
-  const allowed = modelAccess.allowedFor(userId);
-  if (allowed?.length === 0) noModels();
-  const known = await availableModels();
-  for (const m of [...wanted, users.getSettings(userId).ai.model]) {
-    if (m && isAllowed(allowed, m) && isModelAvailable(known, m)) return m;
+export async function resolveTarget(
+  userId: string,
+  opts: { account?: Pick<AccountRecord, 'name' | 'settings'> | null; serverId?: string; wanted?: (string | null | undefined)[] } = {},
+): Promise<AiTarget & { server: ResolvedServer }> {
+  const serverId = opts.serverId ?? accountServerId(userId, opts.account);
+  const server = usableServer(userId, serverId, opts.account ? `das Postfach „${opts.account.name}“` : 'dich');
+  const own = serverId === userServerId(userId);
+  const wanted = [...(opts.wanted ?? []), accountModel(opts.account), own ? users.getSettings(userId).ai.model : null];
+  const known = await availableModels(server);
+
+  if (serverId === AI_DEFAULT_SERVER) {
+    // Standard-Server: Freigabe der Administration (Admin → KI-Modelle)
+    const allowed = modelAccess.allowedFor(userId);
+    if (allowed?.length === 0) noModels();
+    for (const m of wanted) if (m && isAllowed(allowed, m) && isModelAvailable(known, m)) return { server, model: m };
+    return { server, model: defaultModelFor(userId, allowed, known) };
   }
-  return defaultModelFor(userId, allowed, known);
+
+  // Zusätzlicher Server: Wer ihn nutzen darf, regelt die Zuweisung – alle Modelle darauf sind wählbar
+  for (const m of [...wanted, server.model]) if (m && isModelAvailable(known, m)) return { server, model: m };
+  const first = known ? [...known].sort((a, b) => a.localeCompare(b))[0] : undefined;
+  const model = first ?? server.model;
+  if (!model) throw new AppError(503, 'ai_no_model', `Auf dem KI-Server „${server.name}“ ist kein Modell verfügbar`);
+  return { server, model };
 }

@@ -17,8 +17,9 @@ import { runInBackground } from '../../core/background.js';
 import { htmlToText } from '../../core/mime.js';
 import type { ModuleContext } from '../../core/module.js';
 import { users } from '../../core/users.js';
-import { resolveModel } from '../ai/access.js';
-import { chatComplete, getBackend, type ChatMessage } from '../ai/backends.js';
+import { resolveTarget } from '../ai/access.js';
+import { chatComplete, type AiTarget, type ChatMessage } from '../ai/backends.js';
+import { accountServerId } from '../ai/servers.js';
 import { failedStore, refKey, triageStore } from './store.js';
 
 export interface TriageJob {
@@ -146,8 +147,10 @@ export function parseTriageAnswer(answer: string, categories: string[]): { prior
 interface RunningJob {
   job: TriageJob;
   controller: AbortController;
+  /** KI-Server des Postfachs (Pause bei Ausfall gilt je Server) */
+  serverId: string;
   /** Gesetzt, sobald das Modell angefragt wird (zum Entladen beim Stoppen) */
-  model?: string;
+  target?: AiTarget;
   /** Betreff/Absender – für die Liste fehlgeschlagener Einordnungen */
   subject?: string;
   from?: string;
@@ -157,8 +160,9 @@ export class TriageQueue {
   private queue: TriageJob[] = [];
   private keys = new Set<string>();
   private active = new Map<string, RunningJob>();
-  private pausedUntil = 0;
-  private lastError: string | null = null;
+  /** Pause je KI-Server nach einem Ausfall – andere Server arbeiten weiter */
+  private pausedUntil = new Map<string, number>();
+  private lastError = new Map<string, string>();
   private resumeTimer: NodeJS.Timeout | null = null;
   private stopped = false;
   private readonly concurrency = Math.max(1, Math.min(8, Number(process.env.AI_TRIAGE_CONCURRENCY) || 1));
@@ -167,6 +171,15 @@ export class TriageQueue {
     private ctx: ModuleContext,
     private log: FastifyBaseLogger,
   ) {}
+
+  /** KI-Server, an den die Mail des Auftrags geht (Einstellung des Postfachs bzw. des Benutzers) */
+  private serverOf(j: TriageJob): string {
+    return accountServerId(j.userId, this.ctx.accounts.findById(j.accountId));
+  }
+
+  private paused(serverId: string, now = Date.now()): boolean {
+    return (this.pausedUntil.get(serverId) ?? 0) > now;
+  }
 
   private key(j: TriageJob) {
     return `${j.userId}\u0000${refKey(j.accountId, j.folderId, j.messageId)}`;
@@ -205,11 +218,24 @@ export class TriageQueue {
 
   /** Wartezeit wegen eines Fehlers des KI-Servers (für die Statusanzeige) */
   retryInfo(userId: string): { retryAt: string | null; lastError: string | null; attempt: number | null } {
-    const waiting = this.pausedUntil > Date.now();
-    const next = this.queue.find((j) => j.userId === userId && (j.attempt ?? 1) > 1);
+    // Server, an die die wartenden Aufträge des Benutzers gehen
+    const now = Date.now();
+    const mine = this.queue.filter((j) => j.userId === userId);
+    const servers = new Set(mine.map((j) => this.serverOf(j)));
+    let until = 0;
+    let error: string | null = null;
+    for (const id of servers) {
+      const t = this.pausedUntil.get(id) ?? 0;
+      if (t > now && t > until) {
+        until = t;
+        error = this.lastError.get(id) ?? null;
+      }
+    }
+    const next = mine.find((j) => (j.attempt ?? 1) > 1);
+    if (!error && next) error = this.lastError.get(this.serverOf(next)) ?? null;
     return {
-      retryAt: waiting ? new Date(this.pausedUntil).toISOString() : null,
-      lastError: waiting || next ? this.lastError : null,
+      retryAt: until ? new Date(until).toISOString() : null,
+      lastError: until || next ? error : null,
       attempt: next?.attempt ?? null,
     };
   }
@@ -226,14 +252,14 @@ export class TriageQueue {
       n++;
       return false;
     });
-    const models = new Set<string>();
+    const targets = new Map<string, AiTarget>();
     for (const r of this.active.values()) {
       if (r.job.userId !== userId || r.controller.signal.aborted) continue;
       r.controller.abort();
-      if (r.model) models.add(r.model);
+      if (r.target) targets.set(`${r.target.server.id}|${r.target.model}`, r.target);
       n++;
     }
-    for (const m of models) this.unload(m);
+    for (const t of targets.values()) this.unload(t);
     return n;
   }
 
@@ -253,34 +279,51 @@ export class TriageQueue {
     this.keys.clear();
   }
 
-  private unload(model: string) {
-    const backend = getBackend();
+  private unload(target: AiTarget) {
+    const backend = target.server.llm;
     if (!backend.unload) return;
-    void backend.unload(model).catch((err) => this.log.debug({ err: (err as Error).message, model }, 'KI-Triage: Modell nicht entladen'));
+    void backend.unload(target.model).catch((err) => this.log.debug({ err: (err as Error).message, model: target.model }, 'KI-Triage: Modell nicht entladen'));
+  }
+
+  /** Nächster Auftrag, dessen KI-Server nicht pausiert ist (Reihenfolge bleibt sonst erhalten) */
+  private takeNext(now: number): { job: TriageJob; serverId: string } | null {
+    for (let i = 0; i < this.queue.length; i++) {
+      const job = this.queue[i]!;
+      const serverId = this.serverOf(job);
+      if (this.paused(serverId, now)) continue;
+      this.queue.splice(i, 1);
+      return { job, serverId };
+    }
+    return null;
+  }
+
+  /** Nach Ablauf der frühesten Pause erneut versuchen */
+  private scheduleResume(now: number) {
+    if (this.resumeTimer) return;
+    const next = Math.min(...[...this.pausedUntil.values()].filter((t) => t > now));
+    if (!Number.isFinite(next)) return;
+    this.resumeTimer = setTimeout(() => {
+      this.resumeTimer = null;
+      this.pump();
+    }, next - now);
+    this.resumeTimer.unref();
   }
 
   private pump() {
     if (this.stopped) return;
-    const wait = this.pausedUntil - Date.now();
-    if (wait > 0) {
-      if (!this.resumeTimer) {
-        this.resumeTimer = setTimeout(() => {
-          this.resumeTimer = null;
-          this.pump();
-        }, wait);
-        this.resumeTimer.unref();
-      }
-      return;
-    }
+    const now = Date.now();
+    for (const [id, t] of this.pausedUntil) if (t <= now) this.pausedUntil.delete(id);
     while (this.active.size < this.concurrency && this.queue.length) {
-      const job = this.queue.shift()!;
+      const next = this.takeNext(now);
+      if (!next) break;
+      const { job, serverId } = next;
       const key = this.key(job);
-      const run: RunningJob = { job, controller: new AbortController() };
+      const run: RunningJob = { job, serverId, controller: new AbortController() };
       this.active.set(key, run);
       let retry: TriageJob | null = null;
       void runInBackground(() => this.process(run))
         .then(() => {
-          if (!run.controller.signal.aborted) this.lastError = null;
+          if (!run.controller.signal.aborted) this.lastError.delete(serverId);
         })
         .catch((err) => {
           if (run.controller.signal.aborted) return; // gestoppt – kein Fehler
@@ -288,13 +331,13 @@ export class TriageQueue {
           const delay = RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length) - 1]!;
           const message = (err as Error).message;
           const status = (err as { status?: unknown }).status;
-          // Nur Ausfälle des KI-Servers (keine Antwort, 5xx, 429) betreffen alle: dann ganze Warteschlange pausieren.
-          // 4xx (z. B. vom Benutzer eingestelltes, unbekanntes Modell) lässt nur diesen Auftrag scheitern – sonst
-          // könnte ein Benutzer mit absichtlich falschem Modell die Einordnung für alle anhalten.
-          // 401/403 = Zugangsdaten des KI-Servers falsch (globale Einstellung) → ebenfalls pausieren
+          // Nur Ausfälle des KI-Servers (keine Antwort, 5xx, 429) betreffen alle seine Aufträge: dann diesen Server
+          // pausieren (andere KI-Server arbeiten weiter). 4xx (z. B. vom Benutzer eingestelltes, unbekanntes Modell)
+          // lässt nur diesen Auftrag scheitern – sonst könnte ein Benutzer mit absichtlich falschem Modell die
+          // Einordnung für alle anhalten. 401/403 = Zugangsdaten des KI-Servers falsch (Admin-Einstellung) → pausieren
           if (typeof status !== 'number' || status >= 500 || [401, 403, 408, 429].includes(status)) {
-            this.pausedUntil = Math.max(this.pausedUntil, Date.now() + delay);
-            this.lastError = message;
+            this.pausedUntil.set(serverId, Math.max(this.pausedUntil.get(serverId) ?? 0, Date.now() + delay));
+            this.lastError.set(serverId, message);
           }
           if (attempt < MAX_ATTEMPTS) {
             retry = { ...job, attempt: attempt + 1 };
@@ -317,6 +360,8 @@ export class TriageQueue {
           this.pump();
         });
     }
+    // Übrig sind nur Aufträge pausierter Server → nach Ablauf der Pause weitermachen
+    if (this.queue.length && this.active.size < this.concurrency) this.scheduleResume(now);
   }
 
   private async process(run: RunningJob): Promise<void> {
@@ -325,21 +370,22 @@ export class TriageQueue {
     const userSettings = users.getSettings(job.userId);
     const settings = getTriageSettings(userSettings);
     if (!job.manual && (!settings.enabled || settings.excludedAccounts.includes(job.accountId))) return;
-    // Nur von der Administration freigegebene Modelle (Admin → KI-Modelle). Ist für den Benutzer keines
-    // freigegeben, still überspringen – ein Fehler würde wie ein Ausfall des KI-Servers die Warteschlange anhalten.
-    let model: string;
-    try {
-      model = await resolveModel(job.userId, settings.model);
-    } catch {
-      this.log.debug({ userId: job.userId }, 'KI-Triage: für den Benutzer ist kein Modell freigegeben');
-      return;
-    }
     if (!job.overwrite && triageStore.get(job)) {
       failedStore.remove(job);
       return;
     }
     const acc = this.ctx.accounts.findById(job.accountId);
     if (!acc || acc.userId !== job.userId || !acc.enabled) return;
+    // KI-Server des Postfachs und ein dort verfügbares (auf dem Standard-Server: freigegebenes) Modell. Ist der
+    // Server nicht nutzbar oder kein Modell freigegeben, still überspringen – ein Fehler würde wie ein Ausfall des
+    // KI-Servers dessen Warteschlange anhalten. Die Mail geht nie an einen anderen Server.
+    let target: AiTarget;
+    try {
+      target = await resolveTarget(job.userId, { account: acc, wanted: [settings.model] });
+    } catch (err) {
+      this.log.debug({ userId: job.userId, accountId: job.accountId, err: (err as Error).message }, 'KI-Triage: kein KI-Server bzw. Modell für das Postfach');
+      return;
+    }
     const mail = this.ctx.accounts.providersFor(acc).mail;
     if (!mail) return;
 
@@ -356,8 +402,8 @@ export class TriageQueue {
     run.subject = msg.subject || '(ohne Betreff)';
     run.from = msg.from?.name || msg.from?.address;
 
-    run.model = model;
-    const answer = await chatComplete(model, buildTriagePrompt(msg, settings, acc.email), {
+    run.target = target;
+    const answer = await chatComplete(target, buildTriagePrompt(msg, settings, acc.email), {
       temperature: 0,
       json: true,
       keepAlive: KEEP_ALIVE,
@@ -371,7 +417,7 @@ export class TriageQueue {
       return;
     }
 
-    const triage: TriageInfo = triageStore.set({ ...job, messageIdHeader: msg.messageIdHeader }, { ...parsed, source: 'ai', model });
+    const triage: TriageInfo = triageStore.set({ ...job, messageIdHeader: msg.messageIdHeader }, { ...parsed, source: 'ai', model: target.model });
     failedStore.remove(job);
     this.ctx.bus.publish(job.userId, {
       type: 'mail.triage',

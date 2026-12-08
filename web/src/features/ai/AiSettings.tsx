@@ -8,6 +8,7 @@ import { Button, Checkbox, Field, Input, Select, Spinner } from '@/components/ui
 import { AI_LANGUAGES } from './InstructionDialog';
 import { groupModels, modelLabel } from './models';
 import { SourceIcon, useKnowledgeSources } from './sources';
+import { AiServerSettings } from './AiServerSettings';
 
 /** Einstellungsseite "KI-Assistent" */
 export function AiSettings() {
@@ -50,6 +51,7 @@ export function AiSettings() {
               {status.reachable ? <CheckCircle2 className="h-4 w-4 text-success" /> : <XCircle className="h-4 w-4 text-danger" />}
               {!status.enabled ? 'KI ist serverseitig deaktiviert' : status.reachable ? 'Erreichbar' : 'Nicht erreichbar'}
             </div>
+            {status.server && status.server.id !== 'default' && <div className="text-muted">Mein KI-Server: {status.server.name}</div>}
             {status.baseUrl && <div className="text-muted">Server: {status.baseUrl}</div>}
             {status.model && <div className="text-muted">Standardmodell: {status.model}</div>}
             {status.error && <div className="text-danger">{status.error}</div>}
@@ -57,12 +59,17 @@ export function AiSettings() {
         ) : null}
       </div>
 
+      <AiServerSettings />
+
       <Field
         label="Modell"
-        hint={status?.restricted ? 'Zur Auswahl stehen die von der Administration freigegebenen Modelle.' : 'Server-Standard = vom Administrator festgelegtes Modell'}
+        hint={
+          (status?.server && status.server.id !== 'default' ? `Auf deinem KI-Server „${status.server.name}“. ` : '') +
+          (status?.restricted ? 'Zur Auswahl stehen die von der Administration freigegebenen Modelle.' : 'Server-Standard = vom Administrator festgelegtes Modell')
+        }
       >
         <Select value={settings.ai.model ?? ''} onChange={(e) => save({ model: e.target.value || null })}>
-          <option value="">Server-Standard{status?.model ? ` (${status.model})` : ''}</option>
+          <option value="">Server-Standard{status?.serverModel ? ` (${status.serverModel})` : ''}</option>
           {groupModels(status?.modelDetails ?? (status?.models ?? []).map((name) => ({ name }))).map((g) =>
             g.family ? (
               <optgroup key={g.family} label={g.family}>

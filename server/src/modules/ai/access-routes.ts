@@ -10,7 +10,8 @@ import { type ConfigSection, parseSection, userTableSection } from '../../core/c
 import { users } from '../../core/users.js';
 import { requireAdmin } from '../../routes/admin.js';
 import { parse } from '../../routes/util.js';
-import { getBackend } from './backends.js';
+import { AI_DEFAULT_SERVER } from '@tellr/shared';
+import { serverById } from './servers.js';
 import { modelAccess, parseRule } from './access.js';
 
 const modelList = z.array(z.string().trim().min(1).max(200)).max(500);
@@ -23,7 +24,7 @@ export function modelAccessRoutes(app: FastifyInstance) {
     let error: string | undefined;
     if (config.ai.enabled) {
       try {
-        available = await getBackend().listModels();
+        available = (await serverById(AI_DEFAULT_SERVER)?.llm.listModels()) ?? [];
       } catch (err) {
         error = (err as Error).message;
       }

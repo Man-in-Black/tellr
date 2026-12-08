@@ -8,7 +8,7 @@ import type { KnowledgeHit, KnowledgeRange, KnowledgeSource, ReviewSection, Revi
 import { clip, formatDateTime, formatDay, formatTime, inRange, matchScore, messagePath, searchTerms, snippet, withTimeout } from '../../core/knowledge.js';
 import type { AccountRecord, ModuleContext } from '../../core/module.js';
 import { settleByAccount } from '../../routes/util.js';
-import { chatComplete, type ChatMessage } from './backends.js';
+import { chatComplete, type AiTarget, type ChatMessage } from './backends.js';
 
 /** Treffer je Quelle (Stichwortsuche) */
 export const KNOWLEDGE_HITS = 6;
@@ -140,7 +140,7 @@ function rangeLabel(r: KnowledgeRange, timeZone: string): string {
  * Lässt das Modell Stichwörter (und ggf. einen Zeitraum) für die eingeschalteten Quellen formulieren.
  * null, wenn die Frage kein Wissen aus diesen Quellen braucht.
  */
-export async function planKnowledgeSearch(model: string, history: ChatMessage[], sources: KnowledgeSource[], timeZone: string, signal: AbortSignal): Promise<KnowledgePlan | null> {
+export async function planKnowledgeSearch(target: AiTarget, history: ChatMessage[], sources: KnowledgeSource[], timeZone: string, signal: AbortSignal): Promise<KnowledgePlan | null> {
   const convo = history
     .slice(-6)
     .map((m) => `${m.role === 'user' ? 'Benutzer' : 'Assistent'}: ${m.content.slice(0, 1500)}`)
@@ -161,7 +161,7 @@ export async function planKnowledgeSearch(model: string, history: ChatMessage[],
     .filter(Boolean)
     .join('\n');
   const raw = await chatComplete(
-    model,
+    target,
     [
       { role: 'system', content: system },
       { role: 'user', content: `Gespräch:\n${convo}\n\nErzeuge die Suchanfrage für die letzte Nachricht des Benutzers.` },
@@ -186,6 +186,8 @@ export async function searchSources(
   plan: { query: string; range?: KnowledgeRange },
   timeZone: string,
   signal: AbortSignal,
+  /** Nur Konten dieses KI-Servers (siehe KnowledgeSearchOptions.allowedAccounts) */
+  allowedAccounts?: ReadonlySet<string>,
 ): Promise<{ hits: SourcedHit[]; failed: string[] }> {
   const failed: string[] = [];
   const results = await Promise.all(
@@ -193,7 +195,7 @@ export async function searchSources(
       // Stichwortquellen brauchen Stichwörter
       if (!plan.query.trim() && !s.timeBased) return [] as SourcedHit[];
       try {
-        const hits = await withTimeout(s.search(userId, plan.query, { limit: KNOWLEDGE_HITS, signal, range: plan.range, timeZone }), SOURCE_TIMEOUT, null);
+        const hits = await withTimeout(s.search(userId, plan.query, { limit: KNOWLEDGE_HITS, signal, range: plan.range, timeZone, ...(allowedAccounts ? { allowedAccounts } : {}) }), SOURCE_TIMEOUT, null);
         if (!hits) {
           failed.push(s.name);
           return [];
@@ -265,8 +267,8 @@ function taskPath(t: Pick<Task, 'id' | 'accountId' | 'listId'>): string {
 }
 
 /** Termine aller eigenen Kalender im Zeitraum (ohne abgesagte) */
-async function eventsIn(ctx: ModuleContext, userId: string, range: KnowledgeRange, only?: string[]): Promise<CalendarEvent[]> {
-  const accs = ctx.accounts.withCapability(userId, 'calendar').filter((a) => !only?.length || only.includes(a.id));
+async function eventsIn(ctx: ModuleContext, userId: string, range: KnowledgeRange, only?: string[], allowed?: ReadonlySet<string>): Promise<CalendarEvent[]> {
+  const accs = ctx.accounts.withCapability(userId, 'calendar').filter((a) => (!only?.length || only.includes(a.id)) && (!allowed || allowed.has(a.id)));
   const { results } = await settleByAccount(accs, async (a) => {
     const cal = ctx.accounts.providersFor(a as AccountRecord).calendar!;
     const calendars = await cal.listCalendars();
@@ -307,8 +309,9 @@ function eventHit(e: CalendarEvent, terms: string[], timeZone: string): Knowledg
 }
 
 /** Alle Aufgaben (Konten + Aufgabenquellen wie Tellr-eigene Aufgaben) */
-async function allTasks(ctx: ModuleContext, userId: string, showCompleted: boolean): Promise<(Task & { listName: string })[]> {
-  const accs = ctx.accounts.withCapability(userId, 'tasks').map((a) => ({ id: a.id, name: a.name, provider: () => ctx.accounts.providersFor(a as AccountRecord).tasks! }));
+async function allTasks(ctx: ModuleContext, userId: string, showCompleted: boolean, allowed?: ReadonlySet<string>): Promise<(Task & { listName: string })[]> {
+  // Aufgabenquellen der Module (Tellr-Aufgaben …) gehören zu keinem Konto; Konten nur, wenn sie zum KI-Server passen
+  const accs = ctx.accounts.withCapability(userId, 'tasks').filter((a) => !allowed || allowed.has(a.id)).map((a) => ({ id: a.id, name: a.name, provider: () => ctx.accounts.providersFor(a as AccountRecord).tasks! }));
   const sources = ctx.hooks.taskSources.filter((s) => s.available(userId)).map((s) => ({ id: s.id, name: s.name, provider: () => s.provider(userId) }));
   const { results } = await settleByAccount([...sources, ...accs], async (a) => {
     const p = a.provider();
@@ -352,7 +355,7 @@ export function registerCoreSources(ctx: ModuleContext) {
     async search(userId, query, opts) {
       const terms = searchTerms(query);
       const range = opts.range ?? defaultRange(terms);
-      let events = await eventsIn(ctx, userId, range);
+      let events = await eventsIn(ctx, userId, range, undefined, opts.allowedAccounts);
       if (terms.length) {
         events = events
           .map((e) => ({ e, score: matchScore([e.title, e.location, e.description, e.organizer?.name, ...(e.attendees ?? []).map((a) => `${a.name ?? ''} ${a.address}`)].filter(Boolean).join('\n'), terms) }))
@@ -379,7 +382,7 @@ export function registerCoreSources(ctx: ModuleContext) {
     available: (userId) => ctx.accounts.withCapability(userId, 'tasks').length > 0 || ctx.hooks.taskSources.some((s) => s.available(userId)),
     async search(userId, query, opts) {
       const terms = searchTerms(query);
-      const tasks = await allTasks(ctx, userId, true);
+      const tasks = await allTasks(ctx, userId, true, opts.allowedAccounts);
       let picked: (Task & { listName: string })[];
       if (terms.length) {
         picked = tasks
@@ -414,7 +417,7 @@ export function registerCoreSources(ctx: ModuleContext) {
     order: 10,
     accountCapability: 'mail',
     available: (userId) => ctx.accounts.withCapability(userId, 'mail').length > 0,
-    collect: (userId, range, opts) => importantMails(ctx, userId, range, opts.limit, opts.accounts),
+    collect: (userId, range, opts) => importantMails(ctx, userId, range, opts.limit, opts.accounts, opts.allowedAccounts),
   });
 
   ctx.hooks.reviewSources.push({
@@ -424,7 +427,7 @@ export function registerCoreSources(ctx: ModuleContext) {
     order: 20,
     available: (userId) => ctx.accounts.withCapability(userId, 'tasks').length > 0 || ctx.hooks.taskSources.some((s) => s.available(userId)),
     async collect(userId, range, opts) {
-      const tasks = await allTasks(ctx, userId, true);
+      const tasks = await allTasks(ctx, userId, true, opts.allowedAccounts);
       const done = tasks.filter((t) => t.completed && inRange(t.completedAt, range)).sort((a, b) => (a.completedAt ?? '').localeCompare(b.completedAt ?? ''));
       const overdue = tasks.filter((t) => !t.completed && t.due && Date.parse(t.due.length === 10 ? `${t.due}T23:59:59Z` : t.due) < Date.now()).length;
       const openCount = tasks.filter((t) => !t.completed).length;
@@ -444,7 +447,7 @@ export function registerCoreSources(ctx: ModuleContext) {
     accountCapability: 'calendar',
     available: (userId) => ctx.accounts.withCapability(userId, 'calendar').length > 0,
     async collect(userId, range, opts) {
-      const events = await eventsIn(ctx, userId, range, opts.accounts);
+      const events = await eventsIn(ctx, userId, range, opts.accounts, opts.allowedAccounts);
       const minutes = events.filter((e) => !e.allDay).reduce((n, e) => n + Math.max(0, (Date.parse(e.end) - Date.parse(e.start)) / 60_000), 0);
       return {
         hits: events.slice(0, opts.limit).map((e) => eventHit(e, [], opts.timeZone)),
@@ -459,8 +462,8 @@ export function registerCoreSources(ctx: ModuleContext) {
  * Wichtige Mails der Woche: die neuesten Mails jedes Posteingangs, mit der KI-Triage (Hook messageList)
  * eingeordnet – „hoch“ und nicht erledigt, dazu markierte Mails. Ohne Triage bleiben die markierten.
  */
-async function importantMails(ctx: ModuleContext, userId: string, range: KnowledgeRange, limit: number, only?: string[]): Promise<ReviewSection> {
-  const accs = ctx.accounts.withCapability(userId, 'mail').filter((a) => !only?.length || only.includes(a.id));
+async function importantMails(ctx: ModuleContext, userId: string, range: KnowledgeRange, limit: number, only?: string[], allowed?: ReadonlySet<string>): Promise<ReviewSection> {
+  const accs = ctx.accounts.withCapability(userId, 'mail').filter((a) => (!only?.length || only.includes(a.id)) && (!allowed || allowed.has(a.id)));
   const { results } = await settleByAccount(accs, async (a) => {
     const mail = ctx.accounts.providersFor(a as AccountRecord).mail!;
     const inbox = await mail.getSpecialFolderId('inbox');
@@ -524,8 +527,9 @@ export async function collectReview(
   range: KnowledgeRange,
   timeZone: string,
   signal: AbortSignal,
-  pick: { sources?: string[]; sourceAccounts?: Record<string, string[]> } = {},
+  pick: { sources?: string[]; sourceAccounts?: Record<string, string[]>; allowedAccounts?: ReadonlySet<string> } = {},
 ): Promise<{ sections: { source: ReviewSource; section: ReviewSection }[]; failed: string[] }> {
+  const allowed = pick.allowedAccounts;
   const wanted = pick.sources?.length ? new Set(pick.sources) : null;
   const sources = availableReviewSources(ctx, userId).filter((s) => !wanted || wanted.has(s.id));
   const failed: string[] = [];
@@ -533,10 +537,20 @@ export async function collectReview(
     sources.map(async (source) => {
       try {
         // Kontenauswahl nur mit eigenen Konten der passenden Fähigkeit (fremde IDs fallen still heraus)
-        const own = source.accountCapability ? new Set(ctx.accounts.withCapability(userId, source.accountCapability).map((a) => a.id)) : null;
-        const accounts = own ? (pick.sourceAccounts?.[source.id] ?? []).filter((id) => own.has(id)) : undefined;
+        // Konten anderer KI-Server fallen ebenfalls heraus (allowed)
+        const own = source.accountCapability
+          ? new Set(ctx.accounts.withCapability(userId, source.accountCapability).map((a) => a.id).filter((id) => !allowed || allowed.has(id)))
+          : null;
+        if (own && !own.size) return null;
+        let accounts = own ? (pick.sourceAccounts?.[source.id] ?? []).filter((id) => own.has(id)) : undefined;
         if (own && pick.sourceAccounts?.[source.id]?.length && !accounts?.length) return null;
-        const section = await withTimeout(source.collect(userId, range, { signal, timeZone, limit: REVIEW_LIMIT, ...(accounts?.length ? { accounts } : {}) }), SOURCE_TIMEOUT, null);
+        // Keine Auswahl = alle eigenen Konten – mit Einschränkung auf den KI-Server ausdrücklich als Liste
+        if (own && !accounts?.length && allowed) accounts = [...own];
+        const section = await withTimeout(
+          source.collect(userId, range, { signal, timeZone, limit: REVIEW_LIMIT, ...(accounts?.length ? { accounts } : {}), ...(allowed ? { allowedAccounts: allowed } : {}) }),
+          SOURCE_TIMEOUT,
+          null,
+        );
         if (!section) {
           failed.push(source.name);
           return null;

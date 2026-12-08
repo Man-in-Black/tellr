@@ -167,6 +167,9 @@ export interface UserSettings {
   };
   ai: {
     defaultLanguage: string;
+    /** Eigener KI-Server (ID aus GET /api/ai/servers); fehlt/null = Standard-Server. Postfächer können abweichen. */
+    server?: string | null;
+    /** Modell auf dem eigenen KI-Server (null = dessen Standardmodell) */
     model?: string | null;
     /** Gespeicherte KI-Chats nach so vielen Tagen ohne Aktivität löschen (0 = nie) */
     chatRetentionDays?: number;
@@ -320,6 +323,8 @@ export interface AiRequest {
   html?: boolean;
   /** Hintergrundwissen (frühere eigene Antworten, Wiki …) aus POST /api/ai/reply-context – nur bei reply */
   background?: string;
+  /** Konto, aus dem der Text stammt (Mail bzw. Entwurf) – bestimmt den KI-Server */
+  accountId?: string;
 }
 
 /* ── KI-Chat ── */
@@ -372,6 +377,11 @@ export interface AiChatRequest {
   /** Zeitzone des Browsers (IANA), für Datumsangaben und relative Zeiträume */
   timeZone?: string;
   model?: string;
+  /**
+   * Schlüssel des Kontexts (z. B. "message|konto|ordner|id", "briefing|id") – daraus ergibt sich das Konto und
+   * damit der KI-Server. Fehlt = KI-Server des Benutzers.
+   */
+  contextKey?: string;
 }
 
 /** Eine Wissensquelle, die der Benutzer im KI-Chat (und für Antwortvorschläge) einschalten kann */
@@ -414,6 +424,8 @@ export interface AiReplyContextRequest {
   sources: string[];
   timeZone?: string;
   model?: string;
+  /** Konto der Mail – bestimmt den KI-Server; frühere Antworten kommen nur aus Konten desselben Servers */
+  accountId?: string;
 }
 
 export interface AiReplyContextResult {
@@ -578,6 +590,74 @@ export interface AiStatus {
   /** Die Administration hat die wählbaren Modelle eingeschränkt (models enthält nur die freigegebenen) */
   restricted?: boolean;
   error?: string;
+  /** KI-Server, für den der Status gilt (je nach Konto bzw. Benutzer-Einstellung) */
+  server?: AiServerInfo;
+  /** Standardmodell des Servers (ohne Wahl des Benutzers bzw. des Postfachs) – `model` ist das wirksame */
+  serverModel?: string;
+  /** Gewählter KI-Server ist nicht (mehr) verfügbar – KI-Aufrufe schlagen fehl, bis ein anderer gewählt ist */
+  serverUnavailable?: boolean;
+}
+
+/** ID des Standard-KI-Servers (Einstellungen unter „Dienste & Anmeldung“ bzw. .env) */
+export const AI_DEFAULT_SERVER = 'default';
+
+/** Ein KI-Server, den der Benutzer wählen darf */
+export interface AiServerInfo {
+  id: string;
+  name: string;
+  backend: 'ollama' | 'openai';
+  /** Standardmodell des Servers */
+  model?: string;
+}
+
+/** GET /api/ai/servers: wählbare KI-Server und die aktuelle Zuordnung */
+export interface AiServerChoice {
+  servers: AiServerInfo[];
+  /** Eigener Server des Benutzers (Einstellung ai.server; 'default', wenn keiner gewählt) */
+  userServer: string;
+  /** Postfächer (Konten mit Mail, Kalender oder Aufgaben) und ihr wirksamer Server */
+  accounts: { id: string; name: string; email: string; server: string | null; model: string | null; effective: string }[];
+}
+
+/** Admin → KI-Server: ein zusätzlicher Server (der Standard-Server steht unter „Dienste & Anmeldung“) */
+export interface AiServerAdmin {
+  id: string;
+  name: string;
+  backend: 'ollama' | 'openai';
+  baseUrl: string;
+  apiKeyConfigured: boolean;
+  /** Standardmodell (leer = erstes verfügbares) */
+  model: string;
+  enabled: boolean;
+  allUsers: boolean;
+  userIds: string[];
+  groupIds: string[];
+  createdAt: string;
+}
+
+export interface AiServerInput {
+  name: string;
+  backend: 'ollama' | 'openai';
+  baseUrl: string;
+  /** Leer = unverändert (nur bei gleicher Adresse) */
+  apiKey?: string;
+  model: string;
+  enabled: boolean;
+  allUsers: boolean;
+  userIds: string[];
+  groupIds: string[];
+}
+
+export interface AiServersAdminView {
+  /** Standard-Server aus „Dienste & Anmeldung“ */
+  standard: { name: string; backend: 'ollama' | 'openai'; baseUrl: string; model: string; enabled: boolean };
+  servers: AiServerAdmin[];
+}
+
+export interface AiServerTestResult {
+  ok: boolean;
+  message: string;
+  models?: AiModelInfo[];
 }
 
 /**

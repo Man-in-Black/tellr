@@ -3,7 +3,6 @@
  * `createBackend` eingetragen.
  */
 import type { AiModelInfo } from '@tellr/shared';
-import { config } from '../../config.js';
 import { HttpError } from '../../core/errors.js';
 
 export interface ChatMessage {
@@ -170,40 +169,34 @@ export function createBackend(cfg: { backend: 'ollama' | 'openai'; baseUrl: stri
   return cfg.backend === 'openai' ? new OpenAiCompatibleBackend(cfg.baseUrl, cfg.apiKey) : new OllamaBackend(cfg.baseUrl);
 }
 
-/** Gemeinsames Backend – wird neu erzeugt, sobald sich die Einstellungen (Admin-Bereich/.env) ändern */
-let cached: { key: string; backend: LlmBackend } | null = null;
-export function getBackend(): LlmBackend {
-  const ai = config.ai;
-  const key = `${ai.backend}|${ai.baseUrl}|${ai.apiKey}`;
-  if (cached?.key !== key) cached = { key, backend: createBackend(ai) };
-  return cached.backend;
+/** Ziel eines KI-Aufrufs: Server samt Backend und das Modell darauf */
+export interface AiTarget {
+  server: { id: string; name: string; key: string; llm: LlmBackend };
+  model: string;
 }
 
-/** Modellliste kurz zwischenspeichern, damit nicht jede KI-Anfrage den Server danach fragt */
+/** Modelllisten je Server kurz zwischenspeichern, damit nicht jede KI-Anfrage den Server danach fragt */
 const MODELS_TTL_MS = 60_000;
 const MODELS_FAILED_TTL_MS = 15_000;
-let modelCache: { key: string; at: number; ttl: number; names: Promise<Set<string> | null> } | null = null;
+const modelCache = new Map<string, { key: string; at: number; ttl: number; names: Promise<Set<string> | null> }>();
 
 /**
  * Namen der Modelle auf dem KI-Server. null, wenn die Liste nicht abrufbar ist – dann wird nichts aussortiert,
  * und der eigentliche Aufruf liefert die aussagekräftigere Fehlermeldung.
  */
-export function availableModels(): Promise<Set<string> | null> {
-  const ai = config.ai;
-  const key = `${ai.backend}|${ai.baseUrl}|${ai.apiKey}`;
+export function availableModels(server: AiTarget['server']): Promise<Set<string> | null> {
   const now = Date.now();
-  if (modelCache?.key === key && now - modelCache.at < modelCache.ttl) return modelCache.names;
-  const entry: NonNullable<typeof modelCache> = { key, at: now, ttl: MODELS_TTL_MS, names: Promise.resolve(null) };
-  entry.names = getBackend()
-    .listModels()
-    .then(
-      (list) => new Set(list.map((m) => m.name)),
-      () => {
-        entry.ttl = MODELS_FAILED_TTL_MS;
-        return null;
-      },
-    );
-  modelCache = entry;
+  const hit = modelCache.get(server.id);
+  if (hit?.key === server.key && now - hit.at < hit.ttl) return hit.names;
+  const entry = { key: server.key, at: now, ttl: MODELS_TTL_MS, names: Promise.resolve<Set<string> | null>(null) };
+  entry.names = server.llm.listModels().then(
+    (list) => new Set(list.map((m) => m.name)),
+    () => {
+      entry.ttl = MODELS_FAILED_TTL_MS;
+      return null;
+    },
+  );
+  modelCache.set(server.id, entry);
   return entry.names;
 }
 
@@ -213,8 +206,13 @@ export function isModelAvailable(known: Set<string> | null, model: string): bool
 }
 
 /** Komplette (nicht gestreamte) Antwort */
-export async function chatComplete(model: string, messages: ChatMessage[], opts: ChatOptions): Promise<string> {
+export async function chatComplete(target: AiTarget, messages: ChatMessage[], opts: ChatOptions): Promise<string> {
   let out = '';
-  for await (const chunk of getBackend().chatStream(model, messages, opts)) out += chunk;
+  for await (const chunk of target.server.llm.chatStream(target.model, messages, opts)) out += chunk;
   return out;
+}
+
+/** Antwort Stück für Stück */
+export function chatStream(target: AiTarget, messages: ChatMessage[], opts: ChatOptions): AsyncIterable<string> {
+  return target.server.llm.chatStream(target.model, messages, opts);
 }

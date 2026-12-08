@@ -118,13 +118,14 @@ export function AiConversationActions({ messages }: ConversationExtensionProps) 
         setReplyTo(target);
         setContextRequest(
           reply && (reply.pastReplies || reply.sources.length)
-            ? { text: text.slice(-8000), from: target.from?.address, subject: target.subject, pastReplies: reply.pastReplies, sources: reply.sources, timeZone: browserTimeZone(), model: defaults.model }
+            ? { text: text.slice(-8000), from: target.from?.address, subject: target.subject, pastReplies: reply.pastReplies, sources: reply.sources, timeZone: browserTimeZone(), accountId: target.accountId }
             : null,
         );
         const hint = 'Der Text ist ein E-Mail-Verlauf (älteste zuerst). Antworte auf die letzte Nachricht, die nicht mit „(ich)“ markiert ist, und berücksichtige den gesamten Verlauf.';
-        setRequest({ action, text, instruction: instruction ? `${hint} ${instruction}` : hint, language: defaults.language, model: defaults.model, html: true });
+        setRequest({ action, text, instruction: instruction ? `${hint} ${instruction}` : hint, language: defaults.language, html: true, accountId: target.accountId });
       } else {
-        setRequest({ action, text, language: defaults.language, model: defaults.model, html: true });
+        // KI-Server des Postfachs, in dem der Verlauf liegt
+        setRequest({ action, text, language: defaults.language, html: true, accountId: details[0]?.accountId });
       }
     } catch (err) {
       toast.error(errorMessage(err));

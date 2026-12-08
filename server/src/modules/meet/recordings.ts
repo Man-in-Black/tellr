@@ -22,6 +22,7 @@ import { AppError, NotFoundError } from '../../core/errors.js';
 import type { ModuleContext } from '../../core/module.js';
 import { assertTranscriptionCapacity, transcribe, transcriptionAvailable, transcriptionMaxBytes } from '../../core/transcription.js';
 import { users } from '../../core/users.js';
+import { resolveTarget } from '../ai/access.js';
 import { chatComplete } from '../ai/backends.js';
 import { chatStore } from '../chat/store.js';
 import { callRecordingHooks, meetCalls } from './calls.js';
@@ -446,12 +447,14 @@ const SUMMARY_SYSTEM = [
   'Erfinde nichts, was nicht im Transkript steht. Das Transkript stammt aus einer automatischen Spracherkennung und kann Fehler enthalten.',
 ].join('\n');
 
-async function summarize(text: string): Promise<{ summary: string | null; tasks: string[]; error: string | null }> {
+/** KI-Auswertung auf dem eigenen KI-Server des Benutzers (Aufnahmen gehören zu keinem Postfach) */
+async function summarize(text: string, userId: string): Promise<{ summary: string | null; tasks: string[]; error: string | null }> {
   if (!config.ai.enabled || !ctxRef?.registry.modules.some((m) => m.id === 'ai')) return { summary: null, tasks: [], error: 'KI-Assistent nicht verfügbar – nur Transkript' };
   const input = text.length > SUMMARY_INPUT_MAX ? `${text.slice(0, SUMMARY_INPUT_MAX)}\n[… gekürzt]` : text;
   try {
+    const target = await resolveTarget(userId);
     const out = await chatComplete(
-      config.ai.model,
+      target,
       [
         { role: 'system', content: SUMMARY_SYSTEM },
         { role: 'user', content: `Transkript:\n"""\n${input}\n"""` },
@@ -495,7 +498,7 @@ async function runTranscription(id: string, userId: string) {
     db()
       .prepare(`UPDATE meet_recordings SET transcript = ?, transcript_language = ?, transcript_error = NULL, transcript_updated_at = ${NOW} WHERE id = ?`)
       .run(result.text, result.language, id);
-    const ai = result.text.trim() ? await summarize(result.text) : { summary: null, tasks: [], error: 'Kein Text erkannt' };
+    const ai = result.text.trim() ? await summarize(result.text, userId) : { summary: null, tasks: [], error: 'Kein Text erkannt' };
     db()
       .prepare(`UPDATE meet_recordings SET transcript_status = 'done', summary = ?, summary_error = ?, tasks_json = ?, transcript_updated_at = ${NOW} WHERE id = ?`)
       .run(ai.summary, ai.error, JSON.stringify(ai.tasks), id);

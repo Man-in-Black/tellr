@@ -7,7 +7,7 @@ import type { AiReplyContextRequest, AiReplyContextResult, AiUsedSource, Message
 import { clip, formatDay, messagePath, searchTerms, withTimeout } from '../../core/knowledge.js';
 import type { AccountRecord, ModuleContext } from '../../core/module.js';
 import { settleByAccount } from '../../routes/util.js';
-import { chatComplete } from './backends.js';
+import { chatComplete, type AiTarget } from './backends.js';
 import { loadTexts, stripQuoted } from './chat.js';
 import { parseJsonObject, pickSources, searchSources } from './knowledge.js';
 
@@ -90,9 +90,10 @@ function similarity(m: MessageSummary, from: string | undefined, subjectTerms: s
   return score;
 }
 
-async function pastReplies(ctx: ModuleContext, userId: string, req: AiReplyContextRequest): Promise<{ text: string; sources: AiUsedSource[] }> {
+async function pastReplies(ctx: ModuleContext, userId: string, req: AiReplyContextRequest, allowed?: ReadonlySet<string>): Promise<{ text: string; sources: AiUsedSource[] }> {
   const subjectTerms = searchTerms(baseSubject(req.subject ?? ''));
-  const candidates = await sentCandidates(ctx, userId, req.from, subjectTerms);
+  // Nur gesendete Mails aus Postfächern desselben KI-Servers
+  const candidates = (await sentCandidates(ctx, userId, req.from, subjectTerms)).filter((m) => !allowed || allowed.has(m.accountId));
   const ranked = candidates
     .map((m) => ({ m, score: similarity(m, req.from, subjectTerms) }))
     // Nur wirklich ähnliche: gleicher Empfänger oder mindestens zwei gemeinsame Stichwörter
@@ -117,11 +118,11 @@ async function pastReplies(ctx: ModuleContext, userId: string, req: AiReplyConte
 }
 
 /** Stichwörter für die Wissenssuche aus der Mail – per Modell, sonst aus dem Betreff */
-async function replySearchQuery(model: string, req: AiReplyContextRequest, names: string, signal: AbortSignal): Promise<string> {
+async function replySearchQuery(target: AiTarget, req: AiReplyContextRequest, names: string, signal: AbortSignal): Promise<string> {
   const fallback = searchTerms(baseSubject(req.subject ?? '')).slice(0, 4).join(' ');
   try {
     const raw = await chatComplete(
-      model,
+      target,
       [
         {
           role: 'system',
@@ -143,17 +144,25 @@ async function replySearchQuery(model: string, req: AiReplyContextRequest, names
   }
 }
 
-export async function buildReplyContext(ctx: ModuleContext, userId: string, req: AiReplyContextRequest, model: string, timeZone: string, signal: AbortSignal): Promise<AiReplyContextResult> {
+export async function buildReplyContext(
+  ctx: ModuleContext,
+  userId: string,
+  req: AiReplyContextRequest,
+  target: AiTarget,
+  timeZone: string,
+  signal: AbortSignal,
+  allowed?: ReadonlySet<string>,
+): Promise<AiReplyContextResult> {
   const sources = pickSources(ctx, userId, req.sources);
   const failed: string[] = [];
 
-  const pastTask = req.pastReplies ? pastReplies(ctx, userId, req).catch(() => ({ text: '', sources: [] as AiUsedSource[] })) : Promise.resolve({ text: '', sources: [] as AiUsedSource[] });
+  const pastTask = req.pastReplies ? pastReplies(ctx, userId, req, allowed).catch(() => ({ text: '', sources: [] as AiUsedSource[] })) : Promise.resolve({ text: '', sources: [] as AiUsedSource[] });
   const knowledgeTask = (async () => {
     if (!sources.length) return { text: '', sources: [] as AiUsedSource[] };
-    const query = await replySearchQuery(model, req, sources.map((s) => s.name).join(', '), signal);
+    const query = await replySearchQuery(target, req, sources.map((s) => s.name).join(', '), signal);
     if (!query) return { text: '', sources: [] as AiUsedSource[] };
     // Kalender/Aufgaben: die nächsten Wochen (z. B. für Terminvorschläge)
-    const found = await searchSources(userId, sources, { query }, timeZone, signal);
+    const found = await searchSources(userId, sources, { query }, timeZone, signal, allowed);
     failed.push(...found.failed);
     const hits = found.hits.slice(0, KNOWLEDGE_ITEMS);
     const internal = new Set(sources.filter((s) => s.internal).map((s) => s.id));

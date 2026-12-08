@@ -57,8 +57,9 @@ export function AiComposerButton(props: ComposerExtensionProps) {
       instruction: extra.instruction,
       language: extra.language ?? defaults.language,
       context: originalText(),
-      model: defaults.model,
       html: action !== 'subject',
+      // Absenderkonto bestimmt den KI-Server (Modell setzt der Server)
+      accountId: props.draft.accountId,
     });
   };
 

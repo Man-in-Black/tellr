@@ -7,7 +7,7 @@ import type { AiChatRequest, AiChatSource, MessageSummary, User } from '@tellr/s
 import type { AccountRecord, ModuleContext } from '../../core/module.js';
 import { htmlToText } from '../../core/mime.js';
 import { settleByAccount } from '../../routes/util.js';
-import { chatComplete, type ChatMessage } from './backends.js';
+import { chatComplete, type AiTarget, type ChatMessage } from './backends.js';
 import { safeTimeZone } from '../../core/knowledge.js';
 import { localToday, removeThinkBlocks } from './knowledge.js';
 
@@ -134,7 +134,7 @@ const SEARCH_SYNTAX = [
  * Lässt das Modell entscheiden, ob/wonach gesucht wird. Liefert null, wenn die Frage
  * keine Mails aus dem Postfach braucht.
  */
-export async function planSearch(model: string, history: ChatMessage[], hasContext: boolean, signal: AbortSignal, timeZone?: string): Promise<string | null> {
+export async function planSearch(target: AiTarget, history: ChatMessage[], hasContext: boolean, signal: AbortSignal, timeZone?: string): Promise<string | null> {
   const convo = history
     .slice(-6)
     .map((m) => `${m.role === 'user' ? 'Benutzer' : 'Assistent'}: ${m.content.slice(0, 1500)}`)
@@ -148,7 +148,7 @@ export async function planSearch(model: string, history: ChatMessage[], hasConte
     'Lieber wenige Stichwörter plus passende Filter als viele Wörter – zu viele Wörter finden nichts.',
   ].join('\n');
   const raw = await chatComplete(
-    model,
+    target,
     [
       { role: 'system', content: system },
       { role: 'user', content: `Gespräch:\n${convo}\n\nErzeuge die Suchanfrage für die letzte Nachricht des Benutzers.` },
@@ -176,8 +176,10 @@ function commandsOnly(q: string): string {
   return (q.match(/\w+:"[^"]*"|\w+:\S+/g) ?? []).join(' ');
 }
 
-async function searchOnce(ctx: ModuleContext, userId: string, query: string): Promise<MessageSummary[]> {
-  const accs = ctx.accounts.withCapability(userId, 'mail');
+async function searchOnce(ctx: ModuleContext, userId: string, query: string, allowed?: ReadonlySet<string>): Promise<MessageSummary[]> {
+  // Nur Postfächer, deren Inhalte an diesen KI-Server gehen dürfen
+  const accs = ctx.accounts.withCapability(userId, 'mail').filter((a) => !allowed || allowed.has(a.id));
+  if (!accs.length) return [];
   const idx = ctx.hooks.searchIndex;
   const ready = idx ? await idx.readyAccounts(userId) : new Set<string>();
   const indexedIds = accs.filter((a) => ready.has(a.id)).map((a) => a.id);
@@ -199,12 +201,12 @@ async function searchOnce(ctx: ModuleContext, userId: string, query: string): Pr
   return [...(ix?.items ?? []), ...(lv?.results.flatMap((r) => r.value) ?? [])].sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, SEARCH_HITS);
 }
 
-export async function searchMailbox(ctx: ModuleContext, userId: string, query: string): Promise<{ items: MessageSummary[]; query: string }> {
-  let items = await searchOnce(ctx, userId, query);
+export async function searchMailbox(ctx: ModuleContext, userId: string, query: string, allowed?: ReadonlySet<string>): Promise<{ items: MessageSummary[]; query: string }> {
+  let items = await searchOnce(ctx, userId, query, allowed);
   if (!items.length) {
     const fallback = commandsOnly(query);
     if (fallback && fallback !== query) {
-      items = await searchOnce(ctx, userId, fallback);
+      items = await searchOnce(ctx, userId, fallback, allowed);
       if (items.length) return { items, query: fallback };
     }
   }

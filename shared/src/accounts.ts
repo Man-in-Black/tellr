@@ -45,6 +45,13 @@ export interface AccountSettings {
   sharedMailboxes?: string[];
   /** Freigegebene Postfächer (Adressen), deren Posteingang ebenfalls im gemeinsamen Posteingang erscheint */
   unifiedSharedMailboxes?: string[];
+  /**
+   * KI-Server für Inhalte dieses Kontos (ID aus GET /api/ai/servers, 'default' = Standard-Server).
+   * Fehlt/null = wie der KI-Server des Benutzers. Inhalte des Kontos gehen nur an diesen Server.
+   */
+  aiServer?: string | null;
+  /** Sprachmodell auf diesem KI-Server (fehlt/null = Standardmodell des Servers bzw. des Benutzers) */
+  aiModel?: string | null;
   /** Modul-spezifische Zusatzeinstellungen */
   [key: string]: unknown;
 }

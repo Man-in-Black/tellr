@@ -141,6 +141,11 @@ export interface KnowledgeSearchOptions {
   range?: KnowledgeRange;
   /** Zeitzone des Benutzers (IANA) für Datumsangaben */
   timeZone: string;
+  /**
+   * Nur Daten dieser Konten (Postfächer) verwenden – die übrigen sind einem anderen KI-Server zugeordnet.
+   * Fehlt = alle Konten. Quellen ohne Kontobezug (Wiki, Notizen …) ignorieren das.
+   */
+  allowedAccounts?: ReadonlySet<string>;
 }
 
 /**
@@ -198,7 +203,15 @@ export interface ReviewSource {
   collect(
     userId: string,
     range: KnowledgeRange,
-    opts: { signal?: AbortSignal; timeZone: string; limit: number; /** Nur diese Konten (leer/fehlt = alle) */ accounts?: string[] },
+    opts: {
+      signal?: AbortSignal;
+      timeZone: string;
+      limit: number;
+      /** Nur diese Konten (leer/fehlt = alle) */
+      accounts?: string[];
+      /** Wie KnowledgeSearchOptions.allowedAccounts: Konten anderer KI-Server nie verwenden */
+      allowedAccounts?: ReadonlySet<string>;
+    },
   ): Promise<ReviewSection | null>;
 }
 

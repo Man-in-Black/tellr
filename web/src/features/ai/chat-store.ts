@@ -441,7 +441,10 @@ export async function sendAiChat(text: string | undefined, opts: { model?: strin
     knowledgeSources: opts.knowledgeSources ?? [],
     review: opts.review,
     timeZone: browserTimeZone(),
+    // Nur eine im Chat ausdrücklich gewählte Vorgabe – sonst wählt der Server (Postfach bzw. Benutzer)
     model: state.model || opts.model,
+    // Kontext (Mail, Verlauf, Briefing) bestimmt das Postfach und damit den KI-Server
+    contextKey: session.target?.key,
   };
 
   try {

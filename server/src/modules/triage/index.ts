@@ -26,6 +26,7 @@ import { users } from '../../core/users.js';
 import { parse } from '../../routes/util.js';
 import { MAX_ATTEMPTS, TriageQueue } from './engine.js';
 import { failedStore, migrations, refKey, triageStore } from './store.js';
+import { accountServerId, serverById } from '../ai/servers.js';
 
 let queue: TriageQueue | null = null;
 let pruneTimer: NodeJS.Timeout | null = null;
@@ -128,7 +129,12 @@ export default defineModule({
 
     app.get('/status', async (req): Promise<TriageStatus & { stats: ReturnType<typeof triageStore.stats> }> => ({
       available: config.ai.enabled,
-      backend: config.ai.backend,
+      // OpenAI-kompatibel (Hinweis: evtl. externer Dienst), sobald eines der Postfächer an einen solchen Server geht
+      backend: ctx.accounts
+        .withCapability(req.user.id, 'mail')
+        .some((a) => serverById(accountServerId(req.user.id, a))?.backend === 'openai')
+        ? 'openai'
+        : 'ollama',
       queued: queue?.queuedFor(req.user.id) ?? 0,
       ...(queue?.retryInfo(req.user.id) ?? {}),
       maxAttempts: MAX_ATTEMPTS,

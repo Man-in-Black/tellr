@@ -16,12 +16,13 @@ import { domainMatchable, domainOf, FREEMAIL } from '../../core/freemail.js';
 import type { BriefingSection } from '../../core/hooks.js';
 import { clip, formatDateTime, formatDay, formatTime, safeTimeZone, withTimeout } from '../../core/knowledge.js';
 import { htmlToText } from '../../core/mime.js';
-import type { ModuleContext } from '../../core/module.js';
+import type { AccountRecord, ModuleContext } from '../../core/module.js';
 import { fetchOwner } from '../../core/safe-fetch.js';
 import { eventPath, resolveSubject, runTimeline } from '../../core/timeline.js';
 import { users } from '../../core/users.js';
 import { pushStore } from '../notifications/push.js';
-import { resolveModel } from './access.js';
+import { resolveTarget } from './access.js';
+import { accountsOnServer } from './servers.js';
 import { chatComplete, type ChatMessage } from './backends.js';
 import { loadTexts, stripQuoted } from './chat.js';
 import { availableSources, removeThinkBlocks, searchSources, type SourcedHit } from './knowledge.js';
@@ -291,7 +292,28 @@ interface Material {
 
 type Entry = { title: string; body: string; url?: string; source: string; sourceId?: string; icon?: string; date?: string; location?: string };
 
-async function gather(ctx: ModuleContext, userId: string, ev: MeetingBriefingEvent, timeZone: string, signal: AbortSignal, onStatus: (s: string) => void): Promise<Material> {
+/** Konto eines Zeitstrahl-Eintrags (Mail-, Termin- oder Aufgaben-Link), null = ohne Kontobezug */
+function accountOfLink(link: string | null | undefined): string | null {
+  const mail = parseMailLink(link);
+  if (mail) return mail.accountId;
+  if (!link?.startsWith('/')) return null;
+  try {
+    return new URL(link, 'http://x').searchParams.get('acc');
+  } catch {
+    return null;
+  }
+}
+
+async function gather(
+  ctx: ModuleContext,
+  userId: string,
+  ev: MeetingBriefingEvent,
+  timeZone: string,
+  signal: AbortSignal,
+  onStatus: (s: string) => void,
+  /** Nur Konten dieses KI-Servers – Einträge aus anderen Postfächern fallen heraus */
+  allowed?: ReadonlySet<string>,
+): Promise<Material> {
   const user = users.get(userId);
   if (!user) throw new Error('Benutzer nicht gefunden');
   const people = externalPeople(ctx, userId, ev).slice(0, MAX_PEOPLE);
@@ -328,6 +350,9 @@ async function gather(ctx: ModuleContext, userId: string, ev: MeetingBriefingEve
     for (const i of r.value.items) {
       // Diesen Termin selbst überspringen
       if (i.type === 'event' && i.id.includes(`|${ev.eventId}|`)) continue;
+      // Inhalte aus Postfächern eines anderen KI-Servers nicht verwenden
+      const acc = allowed ? accountOfLink(i.link) : null;
+      if (acc && !allowed!.has(acc)) continue;
       const k = `${i.source}|${i.id}`;
       if (!items.has(k)) items.set(k, i);
     }
@@ -369,7 +394,7 @@ async function gather(ctx: ModuleContext, userId: string, ev: MeetingBriefingEve
   ].slice(0, KNOWLEDGE_QUERIES);
   const hits: SourcedHit[] = [];
   if (knowledgeSrc.length && queries.length) {
-    const found = await Promise.all(queries.map((query) => searchSources(userId, knowledgeSrc, { query }, timeZone, signal).catch(() => ({ hits: [], failed: [] }))));
+    const found = await Promise.all(queries.map((query) => searchSources(userId, knowledgeSrc, { query }, timeZone, signal, allowed).catch(() => ({ hits: [], failed: [] }))));
     // Was der Zeitstrahl schon hat (gleicher Link, z. B. dieselbe Notiz), nicht noch einmal
     const seen = new Set<string>([...items.values()].map((i) => `link|${i.link}`));
     // Reihum aus allen Suchen nehmen
@@ -500,6 +525,12 @@ export function chatContextOf(r: Row): string {
 
 /* ═════════════════════════════ Erstellen ═════════════════════════════ */
 
+/** Kalenderkonto des Termins (nur ein eigenes) – bestimmt den KI-Server des Briefings */
+export function briefingAccount(ctx: ModuleContext, userId: string, ref: { accountId: string }): AccountRecord | null {
+  const acc = ctx.accounts.findById(ref.accountId);
+  return acc && acc.userId === userId ? acc : null;
+}
+
 const running = new Map<string, Promise<void>>();
 let active = 0;
 const waiting: (() => void)[] = [];
@@ -534,14 +565,16 @@ export function generateBriefing(ctx: ModuleContext, userId: string, ev: Meeting
       timer.unref?.();
       try {
         const settings = users.getSettings(userId);
-        const model = await resolveModel(userId);
-        const material = await gather(ctx, userId, ev, timeZone, controller.signal, () => undefined);
+        // KI-Server des Kalenderkontos; Material nur aus Postfächern desselben Servers
+        const target = await resolveTarget(userId, { account: briefingAccount(ctx, userId, ev) });
+        const allowed = accountsOnServer(userId, ctx.accounts.list(userId), target.server.id);
+        const material = await gather(ctx, userId, ev, timeZone, controller.signal, () => undefined, allowed);
         const messages = buildPrompt(users.get(userId)?.name || 'den Benutzer', settings.ai.defaultLanguage || 'Deutsch', ev, material, timeZone);
-        const raw = await chatComplete(model, messages, { temperature: Math.min(config.ai.temperature, 0.4), signal: controller.signal });
+        const raw = await chatComplete(target, messages, { temperature: Math.min(config.ai.temperature, 0.4), signal: controller.signal });
         const content = removeThinkBlocks(raw).trim();
         if (!content) throw new Error('Die KI hat keinen Text geliefert');
         const header = `Termin:\n${eventBlock(ev, material.people, timeZone)}`;
-        briefingStore.finish(row.id, { content, sources: material.sources, failed: material.failed, people: material.people, material: `${header}\n\n${material.text}`, model });
+        briefingStore.finish(row.id, { content, sources: material.sources, failed: material.failed, people: material.people, material: `${header}\n\n${material.text}`, model: target.model });
       } catch (err) {
         const msg = controller.signal.aborted ? 'Zeitüberschreitung beim Erstellen des Briefings' : publicErrorMessage((err as Error).message);
         log.warn({ err }, 'Briefing fehlgeschlagen');

@@ -5,23 +5,25 @@
  */
 import type { FastifyBaseLogger, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { AiChatEvent, AiChatRequest, AiKnowledgeSourceInfo, AiReviewSourceInfo, AiReplyContextRequest, AiReplyContextResult, AiRequest, AiStatus } from '@tellr/shared';
+import { AI_DEFAULT_SERVER, type AiChatEvent, type AiChatRequest, type AiKnowledgeSourceInfo, type AiReviewSourceInfo, type AiReplyContextRequest, type AiReplyContextResult, type AiRequest, type AiServerChoice, type AiStatus } from '@tellr/shared';
 import { config } from '../../config.js';
 import { byNet } from '../../core/ip.js';
-import { defineModule } from '../../core/module.js';
+import { defineModule, type AccountRecord, type ModuleContext } from '../../core/module.js';
 import { users } from '../../core/users.js';
 import { parse } from '../../routes/util.js';
 import { isAdminReq } from '../../routes/admin.js';
 import { AppError, NotFoundError, publicErrorMessage } from '../../core/errors.js';
-import { getBackend } from './backends.js';
+import { chatStream } from './backends.js';
 import { buildMessages, createFenceFilter } from './prompts.js';
 import { safeTimeZone } from '../../core/knowledge.js';
 import { buildChatSystem, formatSources, planSearch, searchMailbox, trimHistory } from './chat.js';
 import { collectReview, formatKnowledge, formatReview, pickSources, planKnowledgeSearch, registerCoreSources, reviewLabel, reviewSourceInfos, searchSources, sourceInfos, toKnowledgeItems } from './knowledge.js';
 import { BACKGROUND_MAX, buildReplyContext } from './reply-context.js';
 import { chatStore, migrations as chatMigrations } from './store.js';
-import { accessMigrations, defaultModelFor, modelAccess, resolveModel } from './access.js';
+import { accessMigrations, defaultModelFor, modelAccess, resolveTarget } from './access.js';
 import { modelAccessRoutes, modelAccessConfigSections } from './access-routes.js';
+import { aiServerRoutes, aiServerConfigSections } from './server-routes.js';
+import { accountServerId, accountsOnServer, aiServers, canUseServer, serverById, serversFor, serverMigrations, userServerId } from './servers.js';
 import { briefingDetail, briefingInfo, briefingMigrations, briefingStore, chatContextOf, generateBriefing, registerBriefingWatcher } from './briefing.js';
 
 let pruneTimer: NodeJS.Timeout | null = null;
@@ -39,6 +41,7 @@ const requestSchema = z.object({
   model: z.string().max(200).optional(),
   html: z.boolean().optional(),
   background: z.string().max(BACKGROUND_MAX + 100).optional(),
+  accountId: z.string().max(500).optional(),
 });
 
 const sourceIds = z.array(z.string().max(64)).max(30);
@@ -65,6 +68,7 @@ const replyContextSchema = z.object({
   sources: sourceIds.default([]),
   timeZone: timeZoneSchema,
   model: z.string().max(200).optional(),
+  accountId: z.string().max(500).optional(),
 });
 
 const chatSchema = z.object({
@@ -80,6 +84,7 @@ const chatSchema = z.object({
   review: reviewSchema.optional(),
   timeZone: timeZoneSchema,
   model: z.string().max(200).optional(),
+  contextKey: z.string().max(4000).optional(),
 });
 
 const knowledgeSchema = z.object({
@@ -154,6 +159,22 @@ const aiRateLimit = (name: string) => ({
   rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: (req: FastifyRequest) => (req.user?.id ? `ai-${name}:${req.user.id}` : byNet(req)) },
 });
 
+/** Eigenes Konto zur ID (fremde/unbekannte = null) */
+function ownAccount(ctx: ModuleContext, userId: string, id: string | null | undefined): AccountRecord | null {
+  if (!id) return null;
+  const acc = ctx.accounts.findById(id);
+  return acc && acc.userId === userId ? acc : null;
+}
+
+/** Konto zum Chat-Kontext ("message|konto|…", "conversation|konto|…", "briefing|id") */
+function accountOfContext(ctx: ModuleContext, userId: string, key: string | undefined): AccountRecord | null {
+  if (!key) return null;
+  const [kind, id] = key.split('|');
+  if (kind === 'message' || kind === 'conversation') return ownAccount(ctx, userId, id);
+  if (kind === 'briefing' && id) return ownAccount(ctx, userId, briefingStore.get(userId, id)?.account_id);
+  return null;
+}
+
 /** Gespeicherte Chats nach der Aufbewahrungsfrist des jeweiligen Benutzers löschen */
 function pruneChats(log: FastifyBaseLogger) {
   try {
@@ -180,8 +201,8 @@ export default defineModule({
   get features() {
     return config.ai.enabled ? ['ai'] : [];
   },
-  migrations: [...chatMigrations, ...accessMigrations, ...briefingMigrations],
-  configSections: modelAccessConfigSections,
+  migrations: [...chatMigrations, ...accessMigrations, ...briefingMigrations, ...serverMigrations],
+  configSections: [...modelAccessConfigSections, ...aiServerConfigSections],
 
   init(ctx) {
     const log = ctx.log.child({ module: 'ai' });
@@ -199,37 +220,81 @@ export default defineModule({
   },
 
   routes(app, ctx) {
-    app.get('/status', async (req): Promise<AiStatus> => {
+    /**
+     * Status des KI-Servers für ein Konto (?accountId=), einen gewählten Server (?server=) oder den eigenen Server
+     * des Benutzers. Modelle: auf dem Standard-Server nur die freigegebenen.
+     */
+    app.get<{ Querystring: { accountId?: string; server?: string; contextKey?: string } }>('/status', async (req): Promise<AiStatus> => {
       // Interne Adresse des KI-Servers und rohe Fehlermeldungen (Hostnamen, IPs, Ports) nur für Admins
       const admin = isAdminReq(req);
-      const baseUrl = admin ? config.ai.baseUrl : undefined;
-      // Nur die für diesen Benutzer freigegebenen Modelle; Standardmodell = das für ihn geltende
-      const allowed = modelAccess.allowedFor(req.user.id);
+      const userId = req.user.id;
+      const q = req.query;
+      const account =
+        typeof q.accountId === 'string' && q.accountId
+          ? ownAccount(ctx, userId, q.accountId)
+          : accountOfContext(ctx, userId, typeof q.contextKey === 'string' ? q.contextKey.slice(0, 4000) : undefined);
+      const serverId = typeof req.query.server === 'string' && req.query.server ? req.query.server.slice(0, 100) : accountServerId(userId, account);
+      const isStandard = serverId === AI_DEFAULT_SERVER;
+      const info = serversFor(userId).find((x) => x.id === serverId);
+      const server = canUseServer(userId, serverId) ? serverById(serverId) : null;
+      const allowed = isStandard ? modelAccess.allowedFor(userId) : null;
       const restricted = allowed !== null;
+      if (!server || !info) {
+        return { enabled: config.ai.enabled, reachable: false, models: [], restricted, serverUnavailable: true, error: 'Der gewählte KI-Server ist nicht (mehr) verfügbar' };
+      }
+      const baseUrl = admin ? (isStandard ? config.ai.baseUrl : aiServers.row(serverId)?.base_url) || undefined : undefined;
+      // Wirksames Standardmodell (Postfach → Benutzer → Server), ohne Wahl im Chat
       let model: string | undefined;
       try {
-        model = defaultModelFor(req.user.id, allowed) || undefined;
+        model = config.ai.enabled ? (await resolveTarget(userId, { account, serverId })).model : isStandard ? defaultModelFor(userId, allowed) || undefined : server.model || undefined;
       } catch {
         model = undefined;
       }
-      if (!config.ai.enabled) return { enabled: false, reachable: false, baseUrl, model, models: [], restricted };
+      let serverModel: string | undefined;
       try {
-        const details = (await getBackend().listModels()).filter((m) => !allowed || allowed.includes(m.name));
-        return { enabled: true, reachable: true, baseUrl, model, models: details.map((m) => m.name), modelDetails: details, restricted };
+        serverModel = isStandard ? defaultModelFor(userId, allowed) || undefined : server.model || undefined;
+      } catch {
+        serverModel = undefined;
+      }
+      if (!config.ai.enabled) return { enabled: false, reachable: false, baseUrl, model, serverModel, models: [], restricted, server: info };
+      try {
+        const details = (await server.llm.listModels()).filter((m) => !allowed || allowed.includes(m.name));
+        if (!model && details[0]) model = details[0].name;
+        return { enabled: true, reachable: true, baseUrl, model, serverModel: serverModel ?? details[0]?.name, models: details.map((m) => m.name), modelDetails: details, restricted, server: info };
       } catch (err) {
         const error = admin ? (err as Error).message : 'Der KI-Server ist derzeit nicht erreichbar';
-        return { enabled: true, reachable: false, baseUrl, model, models: [], restricted, error };
+        return { enabled: true, reachable: false, baseUrl, model, serverModel, models: [], restricted, error, server: info };
       }
     });
 
+    /** Wählbare KI-Server und die Zuordnung der Postfächer (Einstellungen → KI-Assistent) */
+    app.get('/servers', async (req): Promise<AiServerChoice> => {
+      const userId = req.user.id;
+      const seen = new Set<string>();
+      const accounts = (['mail', 'calendar', 'tasks'] as const)
+        .flatMap((cap) => ctx.accounts.withCapability(userId, cap))
+        .filter((a) => !seen.has(a.id) && seen.add(a.id))
+        .map((a) => ({
+          id: a.id,
+          name: a.name,
+          email: a.email,
+          server: typeof a.settings.aiServer === 'string' && a.settings.aiServer ? a.settings.aiServer : null,
+          model: typeof a.settings.aiModel === 'string' && a.settings.aiModel ? a.settings.aiModel : null,
+          effective: accountServerId(userId, a),
+        }));
+      return { servers: serversFor(userId), userServer: userServerId(userId), accounts };
+    });
+
     modelAccessRoutes(app);
+    aiServerRoutes(app);
 
     /** Führt eine KI-Aktion aus und streamt das Ergebnis als text/plain */
     app.post('/run', { config: aiRateLimit('run') }, async (req, reply) => {
       requireEnabled();
       const body = parse(requestSchema, req.body) as AiRequest;
       const settings = users.getSettings(req.user.id);
-      const model = await resolveModel(req.user.id, body.model);
+      // KI-Server des Postfachs, aus dem der Text stammt (sonst der des Benutzers)
+      const target = await resolveTarget(req.user.id, { account: ownAccount(ctx, req.user.id, body.accountId), wanted: [body.model] });
       const messages = buildMessages(body, settings.ai.defaultLanguage || 'Deutsch');
 
       const controller = new AbortController();
@@ -239,7 +304,7 @@ export default defineModule({
       });
 
       // Erstes Stück vorab holen, damit Fehler noch als JSON-Fehler zurückgehen können
-      const iterator = getBackend().chatStream(model, messages, { temperature: config.ai.temperature, signal: controller.signal })[Symbol.asyncIterator]();
+      const iterator = chatStream(target, messages, { temperature: config.ai.temperature, signal: controller.signal })[Symbol.asyncIterator]();
       const first = await iterator.next();
 
       reply.hijack();
@@ -289,8 +354,8 @@ export default defineModule({
     app.post('/briefings', { config: aiRateLimit('briefing') }, async (req) => {
       requireEnabled();
       const body = parse(z.object({ event: briefingEventSchema, timeZone: timeZoneSchema }), req.body);
-      // Modell vorab prüfen, damit „kein Modell freigegeben“ sofort als Fehler zurückkommt
-      await resolveModel(req.user.id);
+      // Server und Modell vorab prüfen, damit „kein Modell freigegeben“ bzw. „Server nicht verfügbar“ sofort zurückkommt
+      await resolveTarget(req.user.id, { account: ownAccount(ctx, req.user.id, body.event.accountId) });
       const info = generateBriefing(ctx, req.user.id, { ...body.event, title: body.event.title || '(Ohne Titel)' }, { auto: false, timeZone: body.timeZone });
       return info;
     });
@@ -316,12 +381,15 @@ export default defineModule({
     app.post('/reply-context', { config: aiRateLimit('reply-context') }, async (req, reply): Promise<AiReplyContextResult> => {
       requireEnabled();
       const body = parse(replyContextSchema, req.body) as AiReplyContextRequest;
-      const model = await resolveModel(req.user.id, body.model);
+      const account = ownAccount(ctx, req.user.id, body.accountId);
+      const target = await resolveTarget(req.user.id, { account, wanted: [body.model] });
+      // Frühere Antworten und Kalender/Aufgaben nur aus Postfächern desselben KI-Servers
+      const allowed = accountsOnServer(req.user.id, ctx.accounts.list(req.user.id), target.server.id);
       const controller = new AbortController();
       reply.raw.on('close', () => {
         if (!reply.raw.writableFinished) controller.abort();
       });
-      return buildReplyContext(ctx, req.user.id, body, model, safeTimeZone(body.timeZone), controller.signal);
+      return buildReplyContext(ctx, req.user.id, body, target, safeTimeZone(body.timeZone), controller.signal, allowed);
     });
 
     /** Neuester Chat zu einem Kontext (z. B. derselben Mail) – null, wenn keiner existiert */
@@ -363,7 +431,10 @@ export default defineModule({
       requireEnabled();
       const body = parse(chatSchema, req.body) as AiChatRequest;
       const settings = users.getSettings(req.user.id);
-      const model = await resolveModel(req.user.id, body.model);
+      // KI-Server des Kontexts (Mail, Verlauf, Briefing) bzw. des Benutzers. Gesucht wird nur in Postfächern, deren
+      // Inhalte an diesen Server gehen dürfen.
+      const target = await resolveTarget(req.user.id, { account: accountOfContext(ctx, req.user.id, body.contextKey), wanted: [body.model] });
+      const allowed = accountsOnServer(req.user.id, ctx.accounts.list(req.user.id), target.server.id);
       const language = settings.ai.defaultLanguage || 'Deutsch';
       const history = trimHistory(body.messages);
 
@@ -400,7 +471,7 @@ export default defineModule({
           // Wochenrückblick: Daten der Woche statt Suche
           send({ t: 'status', text: 'Sammle die Daten der Woche …' });
           const range = { start: new Date(body.review.start).toISOString(), end: new Date(body.review.end).toISOString() };
-          const collected = await collectReview(ctx, req.user.id, range, timeZone, controller.signal, { sources: body.review.sources, sourceAccounts: body.review.sourceAccounts });
+          const collected = await collectReview(ctx, req.user.id, range, timeZone, controller.signal, { sources: body.review.sources, sourceAccounts: body.review.sourceAccounts, allowedAccounts: allowed });
           const formatted = formatReview(collected.sections, timeZone);
           review = formatted.text;
           reviewTitle = reviewLabel(range, timeZone);
@@ -408,10 +479,10 @@ export default defineModule({
         } else {
           if (body.searchMailbox) {
             send({ t: 'status', text: 'Überlege, wonach gesucht werden soll …' });
-            const planned = await planSearch(model, history, !!body.context, controller.signal, timeZone);
+            const planned = await planSearch(target, history, !!body.context, controller.signal, timeZone);
             if (planned) {
               send({ t: 'status', text: `Durchsuche Postfach: ${planned}` });
-              const found = await searchMailbox(ctx, req.user.id, planned);
+              const found = await searchMailbox(ctx, req.user.id, planned, allowed);
               searched = true;
               searchQuery = found.query;
               if (found.items.length) {
@@ -434,10 +505,10 @@ export default defineModule({
           if (chosen.length) {
             knowledgeNames = chosen.map((k) => k.name).join(', ');
             send({ t: 'status', text: `Überlege, wonach in ${knowledgeNames} gesucht werden soll …` });
-            const plan = await planKnowledgeSearch(model, history, chosen, timeZone, controller.signal);
+            const plan = await planKnowledgeSearch(target, history, chosen, timeZone, controller.signal);
             if (plan) {
               send({ t: 'status', text: `Durchsuche ${knowledgeNames}: ${plan.label}` });
-              const found = await searchSources(req.user.id, chosen, plan, timeZone, controller.signal);
+              const found = await searchSources(req.user.id, chosen, plan, timeZone, controller.signal, allowed);
               knowledgeSearched = true;
               knowledgeQuery = plan.label;
               const offset = sources ? sourceCount : 0;
@@ -470,7 +541,7 @@ export default defineModule({
           ...history,
         ];
         send({ t: 'status', text: 'Die KI denkt nach …' });
-        for await (const chunk of getBackend().chatStream(model, messages, { temperature: config.ai.temperature, signal: controller.signal })) {
+        for await (const chunk of chatStream(target, messages, { temperature: config.ai.temperature, signal: controller.signal })) {
           send({ t: 'delta', v: chunk });
         }
         send({ t: 'done' });

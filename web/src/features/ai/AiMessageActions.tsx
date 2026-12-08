@@ -43,10 +43,11 @@ export function AiMessageActions({ accountId, folderId, message }: MessageExtens
     // Antwortvorschlag mit Hintergrund (frühere Antworten, Wissensquellen)
     setContextRequest(
       reply && (reply.pastReplies || reply.sources.length)
-        ? { text, from: message.from?.address, subject: message.subject, pastReplies: reply.pastReplies, sources: reply.sources, timeZone: browserTimeZone(), model: defaults.model }
+        ? { text, from: message.from?.address, subject: message.subject, pastReplies: reply.pastReplies, sources: reply.sources, timeZone: browserTimeZone(), accountId }
         : null,
     );
-    setRequest({ action, text, instruction, language: defaults.language, model: defaults.model, html: true });
+    // Modell nur bei ausdrücklicher Wahl: Vorgabe des Benutzers bzw. des Postfachs setzt der Server (KI-Server des Kontos)
+    setRequest({ action, text, instruction, language: defaults.language, html: true, accountId });
   };
 
   const openChat = async () => {

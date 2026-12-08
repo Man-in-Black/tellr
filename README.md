@@ -32,7 +32,7 @@ Läuft als ein Docker-Container.
 | **Cloud-Anhänge** | Aus OneDrive / Google Drive / Nextcloud anhängen oder als Freigabelink einfügen; Mail-Anhänge in der Cloud speichern |
 | **Office-Editor** | Word-, Excel-, PowerPoint- und OpenDocument-Dateien aus OneDrive, Google Drive und Nextcloud direkt in Tellr bearbeiten – **gemeinsam in Echtzeit** mit Kolleginnen und Kollegen (Collabora Online, optional) – siehe [Office-Editor](#office-editor) |
 | **Benachrichtigungen** | Echtzeit (SSE), Desktop-Benachrichtigungen, Web Push (auch bei geschlossenem Tab), Terminerinnerungen |
-| **Mehrbenutzer & Admin** | Anmeldung per **SSO (OpenID Connect)**, z. B. Authentik oder Keycloak, Benutzerverwaltung (anlegen, sperren, Passwort-Reset mit Änderungspflicht, 2FA zurücksetzen, überall abmelden), **Rollen** mit Modul-Berechtigungen (Anbindung einrichten bzw. verwalten) neben den Super-Admins, Richtlinien (2FA-Pflicht, Registrierung, Sitzungsdauer, erlaubte Kontotypen, max. Konten, Links in der Desktop-App), **KI-Modelle** global und je Benutzer freigeben, Module ein-/ausschalten, Audit-Log, System-Übersicht |
+| **Mehrbenutzer & Admin** | Anmeldung per **SSO (OpenID Connect)**, z. B. Authentik oder Keycloak, Benutzerverwaltung (anlegen, sperren, Passwort-Reset mit Änderungspflicht, 2FA zurücksetzen, überall abmelden), **Rollen** mit Modul-Berechtigungen (Anbindung einrichten bzw. verwalten) neben den Super-Admins, Richtlinien (2FA-Pflicht, Registrierung, Sitzungsdauer, erlaubte Kontotypen, max. Konten, Links in der Desktop-App), **KI-Modelle** global und je Benutzer freigeben, weitere **KI-Server** zuweisen (je Postfach wählbar), Module ein-/ausschalten, Audit-Log, System-Übersicht |
 | **Profil & Sicherheit** | Profilbild und Stammdaten, **Arbeitszeiten** (für Terminsuche, Buchungsseiten und Kalenderansicht), Passwort, **2FA per TOTP** (Authenticator-App) mit Wiederherstellungscodes, aktive Sitzungen/Geräte verwalten, Datenexport, **Sichern & Übertragen** (eigene Konfiguration als Datei exportieren und in derselben oder einer anderen Instanz wieder einspielen, Zugangsdaten nur mit Passphrase und dann verschlüsselt; Admins sichern so auch System und alle Benutzer) |
 | **API** | REST-API für alle Funktionen, persönliche **API-Tokens** mit Scopes (read/write/admin), interaktive Doku (OpenAPI/Swagger) unter `/api/docs`, **Webhooks** mit HMAC-Signatur (z. B. für n8n, Node-RED) |
 | **mailcow** | Admin: Postfächer, Domains, Aliasse, Quarantäne, Provisionierung (Postfach + Tellr-Konto in einem Schritt). Benutzer: Kontingent, Wegwerf-Adressen, App-Passwörter, Quarantäne, Passwort ändern. Kontotyp „mailcow“ richtet IMAP/SMTP + SOGo-Kalender/Kontakte automatisch ein; mehrere Instanzen, je Instanz allen, einzelnen Benutzern oder Gruppen zugewiesen |
@@ -243,6 +243,19 @@ Empfehlungen: `llama3.1:8b`, `qwen2.5:7b`, `mistral-nemo` (gutes Deutsch), mit G
 zur Auswahl stehen – global für alle und als Ausnahme je Benutzer (erben, alle oder eine eigene Liste). Der Server
 erzwingt die Freigabe bei allen KI-Funktionen, auch für Super-Admins. Modelle, die der KI-Server gerade nicht
 anbietet (etwa nach einem Wechsel des Anbieters), überspringt Tellr und nimmt das nächste erlaubte.
+
+**Mehrere KI-Server:** Unter *Admin → KI-Server* legen Super-Admins weitere Server an (Ollama oder
+OpenAI-kompatibel, mit API-Schlüssel und Standardmodell) und weisen sie allen, einzelnen Benutzern oder Gruppen
+zu. Der Server aus `AI_BASE_URL` bzw. *Dienste & Anmeldung* heißt dort „Standard“ und steht allen offen. Benutzer
+wählen in *Einstellungen → KI-Assistent* ihren eigenen KI-Server und – je Postfach – einen abweichenden Server
+samt Modell (z. B. Postfach A über das interne Ollama, Postfach B über eine OpenAI-kompatible API). Es gilt:
+Wahl des Postfachs → Wahl des Benutzers → Standard. Inhalte eines Postfachs (Mails, Termine, Aufgaben) gehen nur
+an dessen Server: Aktionen, Antwortvorschläge, KI-Triage und Briefings nutzen den Server des jeweiligen Kontos,
+und Chat-Suche, Wochenrückblick und Briefing beziehen nur Postfächer desselben Servers ein. Ist der gewählte
+Server nicht (mehr) nutzbar (gelöscht, deaktiviert, nicht mehr zugewiesen), schlägt der Aufruf mit einer
+Meldung fehl – Tellr weicht nie still auf einen anderen Server aus. Fällt ein Server aus, pausiert die KI-Triage
+nur dessen Postfächer. Die Modellfreigabe unter *KI-Modelle* gilt für den Standard-Server; auf weiteren Servern
+regelt die Zuweisung, wer sie nutzt.
 
 ### KI-Chat
 

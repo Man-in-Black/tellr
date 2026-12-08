@@ -1,5 +1,5 @@
 /**
- * Eingehende Anrufe an den Nebenstellen der Benutzer erkennen und melden (SSE + Web Push).
+ * Eingehende Anrufe an den Nebenstellen der Benutzer erkennen und melden (SSE + Web Push) – je Anlage ein Monitor.
  *
  * Quelle ist der WebSocket der Call Control API (wss://…/callcontrol/ws): Er meldet nur, dass sich
  * an einer Nebenstelle etwas geändert hat; den Zustand (Ringing, Connected …) liest Tellr dann
@@ -23,7 +23,7 @@ import { users } from '../../core/users.js';
 import { pushStore } from '../notifications/push.js';
 import { lookupCaller, warmCallerIndex, type CallerInfo } from './caller.js';
 import type { CcParticipant, CcWsMessage, ThreeCxClient } from './client.js';
-import { adminConfig, extensions } from './store.js';
+import { lines, pbx, type InstanceRow } from './store.js';
 
 /** Gastkonto? Gäste bekommen keine Anruf-Meldungen und keinen Push */
 const isGuestAccount = (userId: string) => !!users.row(userId)?.is_guest;
@@ -80,11 +80,27 @@ export class CallMonitor {
   private vanished = new Map<string, { t: Tracked; timer: NodeJS.Timeout }>();
   private polling = false;
 
-  constructor(private ctx: ModuleContext) {}
+  constructor(
+    private ctx: ModuleContext,
+    readonly instanceId: string,
+  ) {}
+
+  /** Anlage (aktuell aus der Datenbank – Name, Zugang) */
+  private inst(): InstanceRow {
+    return pbx.get(this.instanceId);
+  }
+
+  /** Nebenstellen dieser Anlage, deren Benutzer die Anlage nutzen dürfen und benachrichtigt werden wollen */
+  private notifyLines() {
+    const inst = pbx.row(this.instanceId);
+    if (!inst) return [];
+    return lines.forInstance(this.instanceId).filter((r) => r.notify_calls && pbx.canUse(inst, r.user_id));
+  }
 
   start() {
     this.stop();
-    if (!adminConfig.ready()) return;
+    const inst = pbx.row(this.instanceId);
+    if (!inst || !pbx.ready(inst)) return;
     this.stopped = false;
     void this.connect();
     this.warm();
@@ -117,17 +133,16 @@ export class CallMonitor {
   }
 
   private client(): ThreeCxClient {
-    return adminConfig.client();
+    return pbx.client(this.inst());
   }
 
   private cacheKey(): string {
-    const c = adminConfig.get();
-    return `${c.baseUrl}|${c.clientId}`;
+    return pbx.cacheKey(this.inst());
   }
 
   /** Kontakte der Benutzer mit Nebenstelle vorladen (erste Meldung soll nicht auf sie warten) */
   private warm() {
-    for (const r of extensions.all()) if (r.notify_calls) warmCallerIndex(this.ctx, r.user_id);
+    for (const r of this.notifyLines()) warmCallerIndex(this.ctx, r.user_id);
   }
 
   /* ─────────── Verbindung ─────────── */
@@ -147,7 +162,7 @@ export class CallMonitor {
     }
     this.ws = ws;
     ws.addEventListener('open', () => {
-      if (this.failures || this.warned) this.ctx.log.info('3CX: Echtzeit-Verbindung für Anrufe steht');
+      if (this.failures || this.warned) this.ctx.log.info({ instance: this.instanceId }, '3CX: Echtzeit-Verbindung für Anrufe steht');
       this.failures = 0;
       this.warned = false;
       this.stopPolling();
@@ -188,7 +203,7 @@ export class CallMonitor {
     this.failures++;
     if (this.failures >= 3 && !this.warned) {
       this.warned = true;
-      this.ctx.log.warn({ reason }, '3CX: WebSocket für Anrufe nicht verfügbar – frage stattdessen regelmäßig ab');
+      this.ctx.log.warn({ reason, instance: this.instanceId }, '3CX: WebSocket für Anrufe nicht verfügbar – frage stattdessen regelmäßig ab');
     }
     this.startPolling();
     const delay = Math.min(MAX_BACKOFF_MS, 2_000 * 2 ** Math.min(this.failures - 1, 8));
@@ -243,7 +258,7 @@ export class CallMonitor {
   private async refreshAll() {
     if (this.polling || this.stopped) return;
     // Niemand mit Nebenstelle und Benachrichtigung – die Anlage nicht umsonst abfragen
-    if (!this.tracked.size && !extensions.all().some((r) => r.notify_calls)) return;
+    if (!this.tracked.size && !this.notifyLines().length) return;
     this.polling = true;
     try {
       const entities = await this.client().entities();
@@ -262,7 +277,7 @@ export class CallMonitor {
 
   /** Nebenstelle gehört einem Benutzer mit Benachrichtigung – oder wird gerade verfolgt */
   private relevant(dn: string): boolean {
-    return [...this.tracked.values(), ...[...this.vanished.values()].map((v) => v.t)].some((t) => t.dn === dn) || extensions.all().some((r) => r.extension === dn && r.notify_calls);
+    return [...this.tracked.values(), ...[...this.vanished.values()].map((v) => v.t)].some((t) => t.dn === dn) || this.notifyLines().some((r) => r.extension === dn);
   }
 
   private apply(dn: string, list: CcParticipant[]) {
@@ -336,17 +351,19 @@ export class CallMonitor {
       // Gegenstelle = gerade aus Tellr gewählte Nummer (oder unbekannt) → eigener Anruf
       if (!d || !out.dest || d.endsWith(out.dest.slice(-8)) || out.dest.endsWith(d.slice(-8))) return t;
     }
-    t.userIds = extensions
-      .all()
-      .filter((r) => r.extension === dn && r.notify_calls)
+    t.userIds = this.notifyLines()
+      .filter((r) => r.extension === dn)
       .map((r) => r.user_id)
       // Gastkonten erfahren nie etwas über Telefonate (auch bei versehentlicher Zuordnung)
       .filter((userId) => !isGuestAccount(userId));
-    if (!t.userIds.length) return t;
+    const inst = pbx.row(this.instanceId);
+    if (!t.userIds.length || !inst) return t;
     t.notify = true;
     const internal = /extension/i.test(p.party_dn_type ?? '') || (!!number && digits(number).length > 0 && digits(number).length <= 5);
     const base: ThreeCxIncomingCall = {
-      key: `${dn}-${p.callid ?? ''}-${p.id}`,
+      key: `${this.instanceId}-${dn}-${p.callid ?? ''}-${p.id}`,
+      instanceId: this.instanceId,
+      instanceName: inst.name,
       state: 'ringing',
       number,
       name: clean(p.party_caller_name),
@@ -362,8 +379,14 @@ export class CallMonitor {
 
   /** Erste Meldung: Anrufer in den Kontakten suchen (kurz), dann melden */
   private async announce(t: Tracked) {
-    const client = this.client();
-    const key = this.cacheKey();
+    let client: ThreeCxClient;
+    let key: string;
+    try {
+      client = this.client();
+      key = this.cacheKey();
+    } catch {
+      return; // Anlage inzwischen gelöscht
+    }
     const number = t.lookupNumber;
     await Promise.all(
       t.userIds.map(async (userId) => {

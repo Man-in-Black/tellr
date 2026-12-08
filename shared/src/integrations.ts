@@ -13,6 +13,11 @@ export interface MailcowInstanceInfo {
   hostname: string;
   /** Letzte Zeichen des API-Schlüssels zur Wiedererkennung */
   keyHint: string;
+  /** Für alle Benutzer (ohne Gäste) bei der Kontoeinrichtung sichtbar */
+  allUsers: boolean;
+  /** Zusätzlich zugewiesene Benutzer und Gruppen */
+  userIds: string[];
+  groupIds: string[];
   createdAt: string;
 }
 

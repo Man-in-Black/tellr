@@ -1,6 +1,7 @@
 /** API-Zugriffe und Query-Hooks der mailcow-Integration. */
 import { useQuery } from '@tanstack/react-query';
 import type {
+  ServicePrincipals,
   MailcowAlias,
   MailcowAppPassword,
   MailcowDomain,
@@ -26,6 +27,11 @@ export const mk = {
 };
 
 const e = encodeURIComponent;
+/** Benutzer und Gruppen für die Zuweisung der Instanzen */
+export function useMailcowPrincipals(enabled: boolean) {
+  return useQuery({ queryKey: [...mk.all, 'principals'] as const, queryFn: () => api<ServicePrincipals>('/mailcow/principals'), enabled, staleTime: 60_000 });
+}
+
 export const instPath = (id: string, rest = '') => `/mailcow/instances/${e(id)}${rest}`;
 export const mePath = (instanceId: string, mailbox: string, rest: string) => `/mailcow/me/${e(instanceId)}/${e(mailbox)}${rest}`;
 

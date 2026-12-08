@@ -31,11 +31,16 @@ Tellr spricht die [mailcow](https://mailcow.email)-API an und bietet:
 3. Der Hostname der Instanz wird für **IMAP/SMTP** und **SOGo** verwendet:
    - CalDAV/CardDAV: `https://<host>/SOGo/dav/` (Benutzername = E-Mail-Adresse)
    - Ist SOGo für ein Postfach deaktiviert, richtet Tellr nur E-Mail ein.
+4. Mehrere Instanzen sind möglich. Jede lässt sich **allen Benutzern** (ohne Gäste, Vorgabe), einzelnen **Benutzern**
+   oder **Gruppen** zuweisen (*Instanz bearbeiten → Zuweisung*): Nur zugewiesene Benutzer sehen den Server beim
+   Kontotyp „mailcow“, und nur dort wird ihr eigenes Postfach automatisch verknüpft. Vom Admin angelegte Verknüpfungen
+   und Provisionierungen gelten unabhängig davon. Instanzen aus älteren Versionen bleiben für alle sichtbar.
 
 ### Self-Service & Sicherheit
 
 - Ein Benutzer erhält Self-Service nur für **verknüpfte** Postfächer. Verknüpfungen entstehen
-  - automatisch beim Einrichten eines `mailcow`- oder `imap`-Kontos auf dem Host einer bekannten Instanz
+  - automatisch beim Einrichten eines `mailcow`- oder `imap`-Kontos auf dem Host einer bekannten, dem Benutzer
+    zugewiesenen Instanz
     (der erfolgreiche IMAP-Login beweist den Besitz),
   - bei der Provisionierung,
   - manuell durch den Admin (*Verknüpfungen*).
@@ -186,12 +191,20 @@ zugeordnete Nebenstelle bleiben Telefonnummern normale `tel:`-Links.
      anrufen sollen – andere lehnt 3CX ab.
    - Optional für die automatische Zuordnung: **„3CX Configuration API Access“** mit einer Rolle, die Benutzer lesen darf.
    - Den angezeigten **API-Schlüssel** sichern – 3CX zeigt ihn nur einmal.
-2. In Tellr: **Admin → 3CX** – Adresse der Anlage, Client-ID und API-Schlüssel eintragen, aktivieren,
-   „Verbindung testen“. Der Test zeigt die abrufbaren (überwachten) Nebenstellen.
-3. Unter **Nebenstellen der Benutzer** jedem Benutzer seine Nebenstelle zuordnen – von Hand oder mit
-   **„Per E-Mail zuordnen“** (gleiche E-Mail-Adresse in Tellr und 3CX; bestehende Zuordnungen bleiben).
-4. Benutzer wählen unter **Einstellungen → Telefonie** auf Wunsch ihr bevorzugtes Gerät
-   (Tischtelefon, App, Webclient) und können einen Probeanruf starten.
+2. In Tellr: **Admin → 3CX → Anlage hinzufügen** – Name, Adresse der Anlage, Client-ID und API-Schlüssel eintragen,
+   „Verbindung testen“. Der Test zeigt die abrufbaren (überwachten) Nebenstellen. Unter **Zuweisung** festlegen, für
+   wen die Anlage gilt: alle Benutzer (ohne Gäste), einzelne Benutzer oder Gruppen.
+3. Unter **Nebenstellen der Benutzer** (bei mehreren Anlagen oben die Anlage wählen) jedem zugewiesenen Benutzer seine
+   Nebenstelle zuordnen – von Hand oder mit **„Per E-Mail zuordnen“** (gleiche E-Mail-Adresse in Tellr und 3CX;
+   bestehende Zuordnungen bleiben).
+4. Benutzer wählen unter **Einstellungen → Telefonie** je Nebenstelle ihr bevorzugtes Gerät
+   (Tischtelefon, App, Webclient) und ob Anrufe gemeldet werden, und können einen Probeanruf starten.
+
+**Mehrere Anlagen:** Ein Benutzer kann auf jeder ihm zugewiesenen Anlage eine Nebenstelle haben. Eingehende Anrufe
+meldet Tellr von allen (mit Namen der Anlage); angerufen wird über die im Bereich **Telefon** gewählte Anlage,
+„Zurückrufen“ nutzt die Anlage, an der es geklingelt hat. Anrufliste, Telefonbuch, Kollegen und Status gelten für die
+gewählte Anlage; Kontakt-Verlauf und Tagesabschluss nehmen die Anrufe aller Anlagen. Bestand aus älteren Versionen wird
+beim ersten Start zur Anlage „Standard“ für alle, mit den bisherigen Nebenstellen.
 
 ### Bereich „Telefon“
 
@@ -237,7 +250,7 @@ Rolle, die 3CX tatsächlich vergibt („owners“ ist richtig). Jeder Benutzer s
 die in 3CX „im Telefonbuch ausblenden“ haben, erscheinen nicht unter Kollegen. Fehlt die Freigabe,
 zeigen die Reiter einen Hinweis, Wahlfeld und Auflegen funktionieren trotzdem.
 
-Alternativ per Umgebung vorbelegen (aktiviert die Anbindung, bis im Admin-Bereich gespeichert wird):
+Alternativ per Umgebung vorbelegen (legt einmalig eine Anlage „Standard“ für alle an, solange keine existiert):
 
 ```env
 THREECX_URL=https://firma.3cx.de

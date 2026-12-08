@@ -87,6 +87,12 @@ export interface ConfigSection {
   /** Reihenfolge beim Import (Konten vor Signaturen …) */
   order: number;
   hasSecrets?: boolean;
+  /**
+   * Benutzerabschnitt, der auf Systemabschnitte verweist (z. B. Zugang zu einer Instanz, Nebenstelle auf einer Anlage):
+   * beim Gesamt-Import erst nach den Systemabschnitten einspielen – sonst gibt es das Ziel auf einem frischen Server
+   * noch nicht.
+   */
+  afterSystem?: boolean;
   /** undefined = nichts zu exportieren */
   export(ctx: ConfigExportContext): SectionPayload | undefined;
   import(payload: SectionPayload, ctx: ConfigImportContext): void | Promise<void>;
@@ -623,8 +629,11 @@ export class ConfigTransfer {
       : [];
     const laterSections = Object.fromEntries(Object.entries(file.sections).filter(([id]) => !early.includes(id)));
 
-    // Benutzer zuerst – Systemabschnitte (Gruppen, Verknüpfungen) verweisen per E-Mail auf sie
+    // Benutzer zuerst – Systemabschnitte (Gruppen, Verknüpfungen) verweisen per E-Mail auf sie. Benutzerabschnitte,
+    // die ihrerseits auf Systemabschnitte verweisen (afterSystem), folgen nach diesen.
     let userResults: ConfigImportUserResult[] | undefined;
+    const lateIds = new Set(this.sorted('user', { includeAdminOnly: true }).filter((s) => s.afterSystem).map((s) => s.id));
+    const deferred: { userId: string; data: Record<string, unknown>; secretData: Record<string, unknown> | undefined; results: ConfigImportSectionResult[] }[] = [];
     if (opts.kind === 'system' && opts.includeUsers && file.users?.length) {
       userResults = [];
       for (const u of file.users) {
@@ -632,7 +641,11 @@ export class ConfigTransfer {
           const { id, created, warnings } = await this.importUser(u, withSecrets ? secrets.users?.[u.id]?.login : undefined, opts.actor);
           importedUserIds.add(id);
           emailIndex = byEmail();
-          const sectionResults = await runSections('user', id, u.sections, secrets.users?.[u.id]?.sections, true, null);
+          const all = u.sections ?? {};
+          const now = Object.fromEntries(Object.entries(all).filter(([sid]) => !lateIds.has(sid)));
+          const late = Object.fromEntries(Object.entries(all).filter(([sid]) => lateIds.has(sid)));
+          const sectionResults = await runSections('user', id, now, secrets.users?.[u.id]?.sections, true, null);
+          if (Object.keys(late).length) deferred.push({ userId: id, data: late, secretData: secrets.users?.[u.id]?.sections, results: sectionResults });
           if (warnings.length) sectionResults.unshift({ id: 'user', label: 'Benutzerkonto', status: 'ok', warnings });
           userResults.push({ email: u.email, action: created ? 'created' : 'updated', sections: sectionResults });
         } catch (err) {
@@ -647,6 +660,7 @@ export class ConfigTransfer {
       ...earlyResults,
       ...(await runSections(opts.kind === 'user' ? 'user' : 'system', opts.actor.id, laterSections, secrets.sections, false, wanted)),
     ];
+    for (const d of deferred) d.results.push(...(await runSections('user', d.userId, d.data, d.secretData, true, null)));
 
     return { sections: sectionResults, ...(userResults ? { users: userResults } : {}), secretsApplied: withSecrets, restartRequired: restart };
   }

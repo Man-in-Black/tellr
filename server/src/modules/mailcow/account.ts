@@ -27,9 +27,9 @@ function cleanHost(v: string): string {
     .toLowerCase();
 }
 
-/** Formularfelder – die Instanzauswahl wird bei jedem Abruf neu aufgebaut */
-function fields(): FieldDef[] {
-  const list = instances.list();
+/** Formularfelder – die Instanzauswahl wird bei jedem Abruf neu aufgebaut (mit Benutzer: nur ihm zugewiesene) */
+function fields(userId?: string): FieldDef[] {
+  const list = userId ? instances.visibleTo(userId) : instances.list();
   const f: FieldDef[] = [
     { key: 'name', label: 'Ihr Name (Absendername)', type: 'text', required: true, placeholder: 'Max Mustermann' },
     { key: 'email', label: 'E-Mail-Adresse (mailcow-Postfach)', type: 'email', required: true, placeholder: 'max@example.com' },
@@ -64,13 +64,22 @@ export interface MailcowSetupInput {
  * Baut die Kontokonfiguration. Mit verify=true werden IMAP/SMTP (und SOGo) geprüft –
  * das beweist zugleich, dass der Benutzer das Postfach besitzt.
  */
-export async function buildMailcowSetup(values: Record<string, unknown>, opts: { verify: boolean }): Promise<AccountSetupResult> {
+export async function buildMailcowSetup(
+  values: Record<string, unknown>,
+  opts: { verify: boolean; userId?: string; prev?: Record<string, unknown> },
+): Promise<AccountSetupResult> {
   const email = str(values.email).toLowerCase();
   const password = str(values.password) || str(values.imapPassword);
   if (!password) throw new BadRequestError('Passwort fehlt');
   const instanceId = str(values.instanceId);
   let host = '';
-  if (instanceId) host = instances.get(instanceId).hostname;
+  if (instanceId) {
+    // Benutzer: nur zugewiesene Instanzen (ein bestehendes Konto darf bei seiner Instanz bleiben)
+    if (opts.userId && !instances.canUse(instanceId, opts.userId) && str(opts.prev?.instanceId) !== instanceId) {
+      throw new BadRequestError('Dieser mailcow-Server ist dir nicht zugewiesen');
+    }
+    host = instances.get(instanceId).hostname;
+  }
   else host = cleanHost(str(values.hostname));
   if (!host) throw new BadRequestError('Bitte mailcow-Server auswählen oder Hostname angeben');
   // Konto bearbeiten: Der Host kommt frisch aus der Instanz, das Passwort ggf. aus dem gespeicherten Konto. Hat sich die
@@ -198,7 +207,8 @@ export const mailcowAccountType: AccountTypeDefinition = {
   get fields() {
     return fields();
   },
-  setup: (values) => buildMailcowSetup(values, { verify: true }),
+  fieldsFor: (userId) => fields(userId),
+  setup: (values, o) => buildMailcowSetup(values, { verify: true, userId: o?.userId, prev: o?.prev }),
   importConfig: importMailcowConfig,
   getCapabilities: capabilities,
   createProviders: providers,

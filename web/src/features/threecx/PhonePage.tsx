@@ -1,7 +1,7 @@
 /**
  * Bereich „Telefon“ (3CX): Wahlfeld, eigener Status, laufendes Gespräch mit Auflegen,
  * Anrufliste, 3CX-Telefonbuch und Kollegen mit Status.
- * Zustand in der URL: ?tab=log|contacts|colleagues&q=…&number=… (number füllt das Wahlfeld)
+ * Zustand in der URL: ?tab=log|contacts|colleagues&q=…&number=… (number füllt das Wahlfeld), ?instance=… wählt die Anlage
  */
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -34,7 +34,9 @@ import { closeSidePanel, isSidebarPinned } from '@/layout/side-panel-store';
 import { cn } from '@/lib/utils';
 import { Avatar, Button, Card, EmptyState, IconButton, Input, PageHeader, Select, Skeleton, Tabs } from '@/components/ui';
 import { openCompose } from '@/features/mail/compose-api';
-import { callViaThreeCx, tk, useActiveCalls, useCallLog, useColleagues, useThreeCxContacts, useThreeCxMe } from './api';
+import { callViaThreeCx, threecxApi, tk, useActiveCalls, useCallLog, useColleagues, useThreeCxContacts, useThreeCxLine } from './api';
+import { setInstance } from '@/features/service-instances/api';
+import { useInstanceFromUrl } from '@/features/service-instances/components';
 import { ActiveCallContext } from './CallContextCard';
 import { clearMissedCalls, useMissedCalls } from './status';
 
@@ -62,14 +64,36 @@ const profileLabel = (p: string | null | undefined) => (p ? (PROFILE_LABELS[p] ?
 /* ───────────────────────────── Einstieg ───────────────────────────── */
 
 export function PhonePage() {
+  useInstanceFromUrl('threecx');
   return <PhoneGate>{(extension) => <PhoneView extension={extension} />}</PhoneGate>;
+}
+
+/** Anlage wählen, über die angerufen wird (nur bei Nebenstellen auf mehreren Anlagen) */
+function LineSwitcher({ className }: { className?: string }) {
+  const { lines, line } = useThreeCxLine();
+  if (lines.length < 2 || !line) return null;
+  return (
+    <Select
+      aria-label="Telefonanlage"
+      title="Telefonanlage, über die du anrufst"
+      value={line.instanceId}
+      onChange={(e) => setInstance('threecx', e.target.value)}
+      className={cn('h-8 py-0 text-sm', className)}
+    >
+      {lines.map((l) => (
+        <option key={l.instanceId} value={l.instanceId}>
+          {l.instanceName} · {l.extension}
+        </option>
+      ))}
+    </Select>
+  );
 }
 
 /** Telefon als Panel der Seitenleiste rechts: Gespräch, Wahlfeld, Status und Listen untereinander */
 export function PhonePanel() {
   const navigate = useNavigate();
   const mobile = useIsMobile();
-  const { data: me } = useThreeCxMe();
+  const { line, lines } = useThreeCxLine();
   const openFull = () => {
     navigate('/phone');
     if (mobile || !isSidebarPinned()) closeSidePanel();
@@ -82,7 +106,12 @@ export function PhonePanel() {
         </span>
         <div className="min-w-0 flex-1">
           <div className="text-sm font-semibold leading-tight">Telefon</div>
-          {me?.extension && <div className="truncate text-xs text-muted">Nebenstelle {me.extension}</div>}
+          {line && (
+            <div className="truncate text-xs text-muted">
+              Nebenstelle {line.extension}
+              {lines.length > 1 && ` · ${line.instanceName}`}
+            </div>
+          )}
         </div>
         <IconButton label="Im Telefon öffnen" size="icon-sm" onClick={openFull}>
           <Maximize2 className="h-4 w-4" />
@@ -98,7 +127,7 @@ export function PhonePanel() {
 /** Erst prüfen, ob 3CX aktiv ist und der Benutzer eine Nebenstelle hat */
 function PhoneGate({ children }: { children: (extension: string) => ReactNode }) {
   const feature = useFeature('threecx');
-  const { data: me, isLoading } = useThreeCxMe();
+  const { me, line, isLoading } = useThreeCxLine();
   if (!feature) return <EmptyState icon={<Phone />} title="3CX nicht eingerichtet">Die Anbindung an die Telefonanlage ist nicht aktiv.</EmptyState>;
   if (isLoading || !me) {
     return (
@@ -107,14 +136,14 @@ function PhoneGate({ children }: { children: (extension: string) => ReactNode })
       </div>
     );
   }
-  if (!me.extension) {
+  if (!line) {
     return (
       <EmptyState icon={<Phone />} title="Keine Nebenstelle zugeordnet">
         Der Administrator legt fest, welche 3CX-Nebenstelle zu deinem Tellr-Benutzer gehört.
       </EmptyState>
     );
   }
-  return <>{children(me.extension)}</>;
+  return <>{children(line.extension)}</>;
 }
 
 /** „Telefon“ ist offen → Zähler verpasster Anrufe am Symbol zurücksetzen (auch bei neuen, solange offen) */
@@ -128,10 +157,11 @@ function useSeenMissedCalls() {
 /** Anruf starten und das laufende Gespräch bzw. die Anrufliste gleich auffrischen */
 function usePlaceCall() {
   const qc = useQueryClient();
+  const { instanceId } = useThreeCxLine();
   return async (n: string) => {
-    if (await callViaThreeCx(n)) {
-      setTimeout(() => void qc.invalidateQueries({ queryKey: tk.active }), 800);
-      setTimeout(() => void qc.invalidateQueries({ queryKey: tk.log(14) }), 15_000);
+    if (await callViaThreeCx(n, instanceId)) {
+      setTimeout(() => void qc.invalidateQueries({ queryKey: tk.active(instanceId) }), 800);
+      setTimeout(() => void qc.invalidateQueries({ queryKey: ['threecx', 'log', instanceId] }), 15_000);
     }
   };
 }
@@ -148,6 +178,7 @@ function PhoneCompact() {
   }, [input]);
   return (
     <div className="space-y-3 p-3">
+      <LineSwitcher className="w-full" />
       <ActiveCallCard />
       <Dialpad initial="" onCall={call} compact />
       <MyStatusCard />
@@ -205,7 +236,7 @@ function PhoneView({ extension }: { extension: string }) {
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto w-full max-w-6xl p-4 sm:p-6">
-        <PageHeader icon={<Phone />} title="Telefon" description={`Anrufe über deine 3CX-Nebenstelle ${extension}`} />
+        <PageHeader icon={<Phone />} title="Telefon" description={`Anrufe über deine 3CX-Nebenstelle ${extension}`} actions={<LineSwitcher />} />
         <div className="grid gap-6 lg:grid-cols-[20rem_minmax(0,1fr)]">
           <div className="space-y-4">
             <ActiveCallCard />
@@ -346,11 +377,12 @@ function Dialpad({ initial, onCall, compact }: { initial: string; onCall: (n: st
 const CALL_STATUS: Record<string, string> = { Ringing: 'klingelt', Dialing: 'wählt', Connected: 'verbunden', Held: 'gehalten', Holding: 'hält' };
 
 function ActiveCallCard() {
-  const { data } = useActiveCalls(true);
+  const { instanceId } = useThreeCxLine();
+  const { data } = useActiveCalls(instanceId, true);
   const qc = useQueryClient();
   const drop = useMutation({
-    mutationFn: (pid: number) => api(`/threecx/calls/active/${pid}/drop`, { method: 'POST' }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: tk.active }),
+    mutationFn: (pid: number) => threecxApi(`/threecx/calls/active/${pid}/drop`, { method: 'POST' }, instanceId),
+    onSuccess: () => qc.invalidateQueries({ queryKey: tk.active(instanceId) }),
     onError: (err) => toast.error(errorMessage(err)),
   });
   if (!data?.length) return null;
@@ -386,13 +418,14 @@ function ActiveCallCard() {
 /* ───────────────────────────── Eigener Status ───────────────────────────── */
 
 function MyStatusCard() {
-  const { data, error } = useColleagues(true);
+  const { instanceId } = useThreeCxLine();
+  const { data, error } = useColleagues(instanceId, true);
   const qc = useQueryClient();
   const set = useMutation({
-    mutationFn: (profile: string) => api('/threecx/me/profile', { method: 'PUT', body: { profile } }),
+    mutationFn: (profile: string) => threecxApi('/threecx/me/profile', { method: 'PUT', body: { profile } }, instanceId),
     onSuccess: (_d, profile) => {
       toast.success(`Status: ${profileLabel(profile)}`);
-      void qc.invalidateQueries({ queryKey: tk.colleagues });
+      void qc.invalidateQueries({ queryKey: tk.colleagues(instanceId) });
     },
     onError: (err) => toast.error(errorMessage(err)),
   });
@@ -449,7 +482,8 @@ function ErrorCard({ error }: { error: unknown }) {
 
 function CallLogList({ onCall }: { onCall: (n: string) => Promise<void> }) {
   const [filter, setFilter] = useState<'all' | 'missed'>('all');
-  const { data, error, isFetching, refetch } = useCallLog(14, true);
+  const { instanceId } = useThreeCxLine();
+  const { data, error, isFetching, refetch } = useCallLog(instanceId, 14, true);
 
   const groups = useMemo(() => {
     const out: { day: string; items: ThreeCxCallLogEntry[] }[] = [];
@@ -525,7 +559,8 @@ function CallLogList({ onCall }: { onCall: (n: string) => Promise<void> }) {
 const PHONE_TYPE: Record<ThreeCxContact['phones'][number]['type'], string> = { mobile: 'Mobil', work: 'Geschäftlich', home: 'Privat', other: 'Weitere', fax: 'Fax' };
 
 function ContactList({ q, onCall }: { q: string; onCall: (n: string) => Promise<void> }) {
-  const { data, error } = useThreeCxContacts(q, true);
+  const { instanceId } = useThreeCxLine();
+  const { data, error } = useThreeCxContacts(instanceId, q, true);
   if (error) return <ErrorCard error={error} />;
   if (!data) return <Skeleton className="h-64 w-full rounded-2xl" />;
   if (!data.length) {
@@ -652,7 +687,8 @@ const SORTERS: Record<ColleagueSort, (a: ThreeCxColleague, b: ThreeCxColleague) 
 };
 
 function ColleagueList({ q, onCall }: { q: string; onCall: (n: string) => Promise<void> }) {
-  const { data, error } = useColleagues(true);
+  const { instanceId } = useThreeCxLine();
+  const { data, error } = useColleagues(instanceId, true);
   const [sort, setSortState] = useState<ColleagueSort>(loadSort);
   const setSort = (v: ColleagueSort) => {
     setSortState(v);

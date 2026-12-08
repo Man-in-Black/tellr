@@ -18,6 +18,7 @@ import { Button, Dropdown, Spinner, type MenuItem } from '@/components/ui';
 import { useFeature } from '@/lib/queries';
 import { cn } from '@/lib/utils';
 import { canOpenTimeline, openTimeline, useTimeline } from '@/features/timeline/api';
+import { useThreeCxLine } from './api';
 import { formatItemDate, itemDate, useOpenItem } from '@/features/timeline/items';
 import { useEntryActions, useMasterData, useRecent } from '@/features/timetrack/api';
 
@@ -336,11 +337,14 @@ export function ActiveCallContext({ participantId, number, name }: { participant
   const timetrack = useFeature('timetrack');
   const known = useSyncExternalStore(subscribe, () => findCall(number));
   const cardOpen = useSyncExternalStore(subscribe, () => (known ? openCards.includes(known.key) : false));
+  const { line } = useThreeCxLine();
   // Ausgehend oder nicht gemeldet: Anruf aus den Angaben der Anlage zusammensetzen
   const call = useMemo<ThreeCxIncomingCall>(
     () =>
       known ?? {
         key: `active-${participantId}`,
+        instanceId: line?.instanceId ?? '',
+        instanceName: line?.instanceName ?? '',
         state: 'answered',
         number,
         name,
@@ -349,7 +353,7 @@ export function ActiveCallContext({ participantId, number, name }: { participant
         via: null,
         at: new Date().toISOString(),
       },
-    [known, participantId, number, name],
+    [known, participantId, number, name, line?.instanceId, line?.instanceName],
   );
   const withContext = timeline && !call.internal && !!call.number;
   if (!withContext && !timetrack) return null;

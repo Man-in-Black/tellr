@@ -29,6 +29,7 @@ import { audit } from './audit.js';
 import { type ConfigSection, parseSection, tryDecrypt } from './config-transfer.js';
 import { decrypt, encrypt, uuid } from './crypto.js';
 import { getDb, kv } from './db.js';
+import { importAssignment, instanceAccess, principals } from './instance-access.js';
 import { delegatedTarget } from './delegated-target.js';
 import { AppError, BadRequestError, NotFoundError } from './errors.js';
 import { sameOrigin } from './http.js';
@@ -106,6 +107,7 @@ type IdParams = { Params: { id: string } };
 
 export function serviceInstances<C>(spec: ServiceSpec<C>) {
   const S = spec.service;
+  const access = instanceAccess({ users: 'service_instance_users', groups: 'service_instance_groups' });
   const KV = S;
   const err = {
     disabled: () => new AppError(403, `${spec.errorPrefix}_disabled`, `Die ${spec.label}-Anbindung ist vom Administrator deaktiviert`),
@@ -125,16 +127,10 @@ export function serviceInstances<C>(spec: ServiceSpec<C>) {
     return db()
       .prepare(
         `SELECT i.* FROM service_instances i WHERE i.service = ? AND i.enabled = 1 AND (
-           i.owner_user_id = ?
-           OR (i.owner_user_id IS NULL AND (
-             (i.all_users = 1 AND EXISTS (SELECT 1 FROM users u WHERE u.id = ? AND u.is_guest = 0))
-             OR EXISTS (SELECT 1 FROM service_instance_users su WHERE su.instance_id = i.id AND su.user_id = ?)
-             OR EXISTS (SELECT 1 FROM service_instance_groups sg JOIN user_group_members m ON m.group_id = sg.group_id
-                        WHERE sg.instance_id = i.id AND m.user_id = ?)
-           ))
+           i.owner_user_id = ? OR (i.owner_user_id IS NULL AND ${access.cond('i')})
          ) ORDER BY (i.owner_user_id IS NOT NULL), i.name COLLATE NOCASE, i.created_at`,
       )
-      .all(S, userId, userId, userId, userId) as InstanceRow[];
+      .all(S, userId, ...access.params(userId)) as InstanceRow[];
   }
 
   function enabled(): boolean {
@@ -148,8 +144,7 @@ export function serviceInstances<C>(spec: ServiceSpec<C>) {
   }
 
   function adminInfo(r: InstanceRow): ServiceInstanceAdmin {
-    const users = db().prepare('SELECT user_id FROM service_instance_users WHERE instance_id = ?').all(r.id) as { user_id: string }[];
-    const groups = db().prepare('SELECT group_id FROM service_instance_groups WHERE instance_id = ?').all(r.id) as { group_id: string }[];
+    const { userIds, groupIds } = access.get(r.id);
     const { n } = db().prepare('SELECT COUNT(*) AS n FROM service_credentials WHERE instance_id = ?').get(r.id) as { n: number };
     return {
       id: r.id,
@@ -157,8 +152,8 @@ export function serviceInstances<C>(spec: ServiceSpec<C>) {
       baseUrl: r.base_url,
       enabled: !!r.enabled,
       allUsers: !!r.all_users,
-      userIds: users.map((u) => u.user_id),
-      groupIds: groups.map((g) => g.group_id),
+      userIds,
+      groupIds,
       credentialCount: n,
       createdAt: r.created_at,
     };
@@ -231,32 +226,8 @@ export function serviceInstances<C>(spec: ServiceSpec<C>) {
 
   /* ───────────────────────────── Schreiben (Administration) ───────────────────────────── */
 
-  /** Benutzer/Gruppen setzen; delegierte Verwalter ändern nur Zuweisungen ihres Mandanten, fremde bleiben */
   function setAssignments(id: string, userIds: string[], groupIds: string[], scope: string | null) {
-    const tenantUsers = (ids: string[]) =>
-      ids.length
-        ? (db()
-            .prepare(`SELECT id FROM users WHERE id IN (${ids.map(() => '?').join(',')}) ${scope ? 'AND tenant_id = ?' : ''}`)
-            .all(...ids, ...(scope ? [scope] : [])) as { id: string }[]).map((r) => r.id)
-        : [];
-    const tenantGroups = (ids: string[]) =>
-      ids.length
-        ? (db()
-            .prepare(`SELECT id FROM user_groups WHERE id IN (${ids.map(() => '?').join(',')}) ${scope ? 'AND tenant_id = ?' : ''}`)
-            .all(...ids, ...(scope ? [scope] : [])) as { id: string }[]).map((r) => r.id)
-        : [];
-    const oldUsers = (db().prepare('SELECT user_id FROM service_instance_users WHERE instance_id = ?').all(id) as { user_id: string }[]).map((r) => r.user_id);
-    const oldGroups = (db().prepare('SELECT group_id FROM service_instance_groups WHERE instance_id = ?').all(id) as { group_id: string }[]).map((r) => r.group_id);
-    const keepUsers = scope ? oldUsers.filter((u) => !tenantUsers([u]).length) : [];
-    const keepGroups = scope ? oldGroups.filter((g) => !tenantGroups([g]).length) : [];
-    const users = [...new Set([...keepUsers, ...tenantUsers([...new Set(userIds)])])];
-    const groups = [...new Set([...keepGroups, ...tenantGroups([...new Set(groupIds)])])];
-    db().prepare('DELETE FROM service_instance_users WHERE instance_id = ?').run(id);
-    db().prepare('DELETE FROM service_instance_groups WHERE instance_id = ?').run(id);
-    const iu = db().prepare('INSERT INTO service_instance_users (instance_id, user_id) VALUES (?, ?)');
-    const ig = db().prepare('INSERT INTO service_instance_groups (instance_id, group_id) VALUES (?, ?)');
-    for (const u of users) iu.run(id, u);
-    for (const g of groups) ig.run(id, g);
+    access.set(id, userIds, groupIds, scope);
   }
 
   function createAdmin(input: z.infer<typeof instanceInput>, actor: { isAdmin: boolean }, scope: string | null): InstanceRow {
@@ -427,14 +398,7 @@ export function serviceInstances<C>(spec: ServiceSpec<C>) {
 
     app.get('/admin/principals', async (req): Promise<ServicePrincipals> => {
       requirePermission(req, perm);
-      const scope = tenantScope(req);
-      const users = db()
-        .prepare(`SELECT id, name, email FROM users ${scope ? 'WHERE tenant_id = ?' : ''} ORDER BY name COLLATE NOCASE`)
-        .all(...(scope ? [scope] : [])) as { id: string; name: string | null; email: string }[];
-      const groups = db()
-        .prepare(`SELECT id, name FROM user_groups ${scope ? 'WHERE tenant_id = ?' : ''} ORDER BY name COLLATE NOCASE`)
-        .all(...(scope ? [scope] : [])) as { id: string; name: string }[];
-      return { users: users.map((u) => ({ id: u.id, name: u.name || u.email, email: u.email })), groups };
+      return principals(tenantScope(req));
     });
 
     app.post('/admin/instances', async (req): Promise<ServiceInstanceAdmin> => {
@@ -608,7 +572,6 @@ export function serviceInstances<C>(spec: ServiceSpec<C>) {
       );
       setEnabled(v.enabled);
       const list = v.instances ?? (v.baseUrl?.trim() ? [{ name: 'Standard', baseUrl: v.baseUrl, enabled: true, allUsers: true, users: [], groups: [] }] : []);
-      const groupByName = db().prepare('SELECT id FROM user_groups WHERE lower(name) = lower(?)');
       let missing = 0;
       for (const i of list) {
         let url: string;
@@ -618,9 +581,8 @@ export function serviceInstances<C>(spec: ServiceSpec<C>) {
           ctx.warn(`${spec.label}: Instanz „${i.name}“ übersprungen – Adresse ungültig`);
           continue;
         }
-        const userIds = i.users.map((e) => ctx.userIdByEmail(e, { allowGuests: true })).filter((x): x is string => !!x);
-        const groupIds = i.groups.map((g) => (groupByName.get(g) as { id: string } | undefined)?.id).filter((x): x is string => !!x);
-        missing += i.users.length - userIds.length + i.groups.length - groupIds.length;
+        const { userIds, groupIds, missing: m } = importAssignment(i, (e, o) => ctx.userIdByEmail(e, o));
+        missing += m;
         const input = { name: i.name, baseUrl: url, enabled: i.enabled, allUsers: i.allUsers, userIds, groupIds };
         const match =
           (i.id ? adminRows().find((r) => r.id === i.id) : undefined) ?? adminRows().find((r) => sameTarget(r.base_url, url));
@@ -636,6 +598,8 @@ export function serviceInstances<C>(spec: ServiceSpec<C>) {
     id: `${S}.credentials`,
     label: `${spec.label}: persönlicher Zugang`,
     scope: 'user',
+    // Verweist auf die Instanzen aus dem Systemabschnitt
+    afterSystem: true,
     order: spec.configOrder,
     hasSecrets: true,
     export({ userId }) {

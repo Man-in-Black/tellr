@@ -11,7 +11,7 @@ import type { InstanceService, ServiceUserConfig, ServiceUserInstance } from '@t
 import { api, errorMessage } from '@/lib/api';
 import { Badge, Button, Card, EmptyState, Field, Input, Select, Skeleton, useConfirm } from '@/components/ui';
 import { cn } from '@/lib/utils';
-import { SERVICE_PATH, serviceKeys, setInstance, useServiceConfig } from './api';
+import { SERVICE_PATH, serviceKeys, setInstance, useServiceConfig, type InstanceKey } from './api';
 
 /** Texte und Eigenheiten eines Dienstes */
 export interface ServiceTexts {
@@ -56,7 +56,7 @@ export function InstanceSwitcher({ texts, className, onChange }: { texts: Servic
 }
 
 /** Links mit ?instance=… (Zeitstrahl, Suche) wählen diese Instanz und entfernen den Parameter wieder */
-export function useInstanceFromUrl(service: InstanceService) {
+export function useInstanceFromUrl(service: InstanceKey) {
   const [params, setParams] = useSearchParams();
   const wanted = params.get('instance');
   useEffect(() => {

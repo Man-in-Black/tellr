@@ -5,6 +5,7 @@ import type { MailcowInstanceInfo, MailcowLink } from '@tellr/shared';
 import { getDb } from '../../core/db.js';
 import { decrypt, encrypt, uuid } from '../../core/crypto.js';
 import { BadRequestError, NotFoundError } from '../../core/errors.js';
+import { instanceAccess } from '../../core/instance-access.js';
 import { MailcowClient } from './client.js';
 
 export const migrations = [
@@ -43,13 +44,42 @@ export const migrations = [
       );
     `,
   },
+  {
+    /* Zuweisung der Instanzen an Benutzer/Gruppen (Kontoeinrichtung); bestehende bleiben für alle sichtbar */
+    id: 'mailcow-003-access',
+    sql: `
+      ALTER TABLE mailcow_instances ADD COLUMN all_users INTEGER NOT NULL DEFAULT 1;
+      CREATE TABLE mailcow_instance_users (
+        instance_id TEXT NOT NULL REFERENCES mailcow_instances(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        PRIMARY KEY (instance_id, user_id)
+      );
+      CREATE TABLE mailcow_instance_groups (
+        instance_id TEXT NOT NULL REFERENCES mailcow_instances(id) ON DELETE CASCADE,
+        group_id TEXT NOT NULL REFERENCES user_groups(id) ON DELETE CASCADE,
+        PRIMARY KEY (instance_id, group_id)
+      );
+      CREATE INDEX idx_mailcow_instance_users_user ON mailcow_instance_users(user_id);
+      CREATE INDEX idx_mailcow_instance_groups_group ON mailcow_instance_groups(group_id);
+    `,
+  },
 ];
+
+/** Zuweisung der Instanzen an Benutzer/Gruppen */
+export const access = instanceAccess({ users: 'mailcow_instance_users', groups: 'mailcow_instance_groups' });
+
+export interface InstanceAssignment {
+  allUsers: boolean;
+  userIds: string[];
+  groupIds: string[];
+}
 
 interface InstanceRow {
   id: string;
   name: string;
   base_url: string;
   api_key_enc: string;
+  all_users: number;
   created_at: string;
 }
 
@@ -82,6 +112,8 @@ const toInfo = (r: InstanceRow): MailcowInstanceInfo => {
     baseUrl: r.base_url,
     hostname: hostnameOf(r.base_url),
     keyHint: key.length > 4 ? `…${key.slice(-4)}` : '…',
+    allUsers: !!r.all_users,
+    ...access.get(r.id),
     createdAt: r.created_at,
   };
 };
@@ -95,6 +127,29 @@ export const instances = {
     const r = getDb().prepare('SELECT * FROM mailcow_instances WHERE id = ?').get(id) as InstanceRow | undefined;
     if (!r) throw new NotFoundError('mailcow-Instanz');
     return toInfo(r);
+  },
+
+  /** Instanzen, die der Benutzer bei der Kontoeinrichtung sieht (alle, direkt oder über Gruppe zugewiesen) */
+  visibleTo(userId: string): MailcowInstanceInfo[] {
+    return (
+      getDb()
+        .prepare(`SELECT i.* FROM mailcow_instances i WHERE ${access.cond('i')} ORDER BY i.created_at`)
+        .all(...access.params(userId)) as InstanceRow[]
+    ).map(toInfo);
+  },
+
+  /** Darf der Benutzer die Instanz nutzen (Kontoeinrichtung, automatische Verknüpfung)? */
+  canUse(id: string, userId: string): boolean {
+    const r = getDb().prepare('SELECT all_users FROM mailcow_instances WHERE id = ?').get(id) as { all_users: number } | undefined;
+    return !!r && access.canUse(id, !!r.all_users, userId);
+  },
+
+  /** Zuweisung setzen; delegierte Verwalter (scope) ändern nur Benutzer/Gruppen ihres Mandanten */
+  setAccess(id: string, a: InstanceAssignment, scope: string | null) {
+    getDb().transaction(() => {
+      getDb().prepare('UPDATE mailcow_instances SET all_users = ? WHERE id = ?').run(a.allUsers ? 1 : 0, id);
+      access.set(id, a.userIds, a.groupIds, scope);
+    })();
   },
 
   findByHost(host: string): MailcowInstanceInfo | undefined {

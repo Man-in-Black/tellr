@@ -16,7 +16,7 @@ import { useFeature, useSettings } from '@/lib/queries';
 import { playBeep, pushActiveHere, showSystemNotification } from '@/features/notifications/push';
 import { bumpUnseen, registerUnseenCategory } from '@/features/notifications/unseen';
 import { useEntryActions } from '@/features/timetrack/api';
-import { callViaThreeCx, tk } from './api';
+import { callViaThreeCx, tk, useThreeCxLine } from './api';
 import { CallWindows, forgetCallCard, getCallState, hideCallCard, setCallState, showCallCard, takeCallTimer } from './CallContextCard';
 import { bumpMissedCalls } from './status';
 
@@ -49,9 +49,9 @@ function who(c: ThreeCxIncomingCall): string {
   return c.name ?? c.number ?? 'Unbekannt';
 }
 
-/** Zweite Zeile: Nummer (wenn ein Name da ist), Firma, Warteschlange/Ringgruppe */
-function details(c: ThreeCxIncomingCall): string {
-  return [c.name ? c.number : null, c.company, c.internal ? 'intern' : null, c.via ? `über ${c.via}` : null].filter(Boolean).join(' · ');
+/** Zweite Zeile: Nummer (wenn ein Name da ist), Firma, Warteschlange/Ringgruppe, bei mehreren Anlagen deren Name */
+function details(c: ThreeCxIncomingCall, multi: boolean): string {
+  return [c.name ? c.number : null, c.company, c.internal ? 'intern' : null, c.via ? `über ${c.via}` : null, multi ? c.instanceName : null].filter(Boolean).join(' · ');
 }
 
 export function CallService() {
@@ -63,6 +63,7 @@ export function CallService() {
   const timetrack = useFeature('timetrack');
   const rich = timeline || timetrack;
   const { stop } = useEntryActions();
+  const multi = useThreeCxLine().lines.length > 1;
 
   useServerEvent('threecx.call', (e) => {
     const c = e.call;
@@ -70,7 +71,7 @@ export function CallService() {
     const url = '/phone';
     setCallState(c);
     // Laufende Gespräche und Anrufliste im Bereich „Telefon“ auffrischen
-    void qc.invalidateQueries({ queryKey: tk.active });
+    void qc.invalidateQueries({ queryKey: tk.active(c.instanceId) });
 
     if (c.state === 'answered' && rich) {
       // Karte bleibt während des Gesprächs offen (Kontext, Timer) – auch wenn sie beim Klingeln schon
@@ -109,7 +110,7 @@ export function CallService() {
       forgetCallCard(c.key);
     }
     const title = missed ? `Verpasster Anruf von ${who(c)}` : `📞 ${who(c)} ruft an`;
-    const body = details(c) || (missed ? 'Zum Zurückrufen öffnen' : 'Eingehender Anruf');
+    const body = details(c, multi) || (missed ? 'Zum Zurückrufen öffnen' : 'Eingehender Anruf');
 
     // Systembenachrichtigung, wenn man das Fenster nicht im Blick hat; mit Web Push auf diesem
     // Gerät zeigt sie bei verborgenem Fenster der Service Worker (sonst doppelt)
@@ -122,7 +123,8 @@ export function CallService() {
       } else if (!document.hasFocus()) void showSystemNotification(title, opts, url, () => navigate(url));
     }
 
-    const callBack = c.number ? () => void callViaThreeCx(c.number!) : null;
+    // Zurückrufen über die Anlage, an der es geklingelt hat
+    const callBack = c.number ? () => void callViaThreeCx(c.number!, c.instanceId) : null;
     if (!missed && rich) {
       showCallCard(c.key);
       window.setTimeout(() => {

@@ -4,13 +4,15 @@ import { z } from 'zod';
 import { parseSection, tryDecrypt, type ConfigSection } from '../../core/config-transfer.js';
 import { encrypt } from '../../core/crypto.js';
 import { getDb } from '../../core/db.js';
-import { hostnameOf, instances, links, normalizeBaseUrl } from './store.js';
+import { assignmentExportFields, importAssignment } from '../../core/instance-access.js';
+import { access, hostnameOf, instances, links, normalizeBaseUrl } from './store.js';
 
 interface InstanceRow {
   id: string;
   name: string;
   base_url: string;
   api_key_enc: string;
+  all_users: number;
 }
 
 export const mailcowConfigSection: ConfigSection = {
@@ -20,7 +22,7 @@ export const mailcowConfigSection: ConfigSection = {
   order: 110,
   hasSecrets: true,
   export({ emailOf }) {
-    const rows = getDb().prepare('SELECT id, name, base_url, api_key_enc FROM mailcow_instances ORDER BY created_at').all() as InstanceRow[];
+    const rows = getDb().prepare('SELECT id, name, base_url, api_key_enc, all_users FROM mailcow_instances ORDER BY created_at').all() as InstanceRow[];
     if (!rows.length) return undefined;
     const linkRows = getDb().prepare('SELECT user_id, instance_id, mailbox, auto FROM mailcow_links').all() as {
       user_id: string;
@@ -35,7 +37,7 @@ export const mailcowConfigSection: ConfigSection = {
     }
     return {
       data: {
-        instances: rows.map((r) => ({ id: r.id, name: r.name, baseUrl: r.base_url })),
+        instances: rows.map((r) => ({ id: r.id, name: r.name, baseUrl: r.base_url, allUsers: !!r.all_users, ...access.exportNames(r.id) })),
         links: linkRows
           .map((l) => ({ user: emailOf(l.user_id), instanceId: l.instance_id, mailbox: l.mailbox, auto: !!l.auto }))
           .filter((l) => !!l.user),
@@ -46,7 +48,8 @@ export const mailcowConfigSection: ConfigSection = {
   import(payload, ctx) {
     const v = parseSection(
       z.object({
-        instances: z.array(z.object({ id: z.string().max(100), name: z.string().max(200), baseUrl: z.string().max(2000) })).max(100),
+        // Ältere Dateien ohne Zuweisung: Instanz für alle
+        instances: z.array(z.object({ id: z.string().max(100), name: z.string().max(200), baseUrl: z.string().max(2000), ...assignmentExportFields })).max(100),
         links: z
           .array(z.object({ user: z.string().max(254), instanceId: z.string().max(100), mailbox: z.string().max(254), auto: z.boolean().optional() }))
           .max(100_000),
@@ -56,7 +59,13 @@ export const mailcowConfigSection: ConfigSection = {
     );
     const secrets = (payload.secrets && typeof payload.secrets === 'object' ? payload.secrets : {}) as Record<string, unknown>;
     const db = getDb();
-    const existing = db.prepare('SELECT id, name, base_url FROM mailcow_instances').all() as Omit<InstanceRow, 'api_key_enc'>[];
+    const existing = db.prepare('SELECT id, name, base_url FROM mailcow_instances').all() as Omit<InstanceRow, 'api_key_enc' | 'all_users'>[];
+    let missing = 0;
+    const assign = (id: string, inst: (typeof v.instances)[number]) => {
+      const a = importAssignment(inst, (e, o) => ctx.userIdByEmail(e, o));
+      missing += a.missing;
+      instances.setAccess(id, { allUsers: inst.allUsers, userIds: a.userIds, groupIds: a.groupIds }, null);
+    };
     const idMap = new Map<string, string>();
     for (const inst of v.instances) {
       const baseUrl = normalizeBaseUrl(inst.baseUrl);
@@ -70,6 +79,7 @@ export const mailcowConfigSection: ConfigSection = {
           instances.update(match.id, { name: inst.name, baseUrl, apiKey: apiKey || undefined });
           // Systemimport nur durch Super-Admins
           delegatedTarget.record(`mailcow:${match.id}`, { isAdmin: true }, baseUrl, match.base_url);
+          assign(match.id, inst);
         }
         idMap.set(inst.id, match.id);
         continue;
@@ -88,6 +98,7 @@ export const mailcowConfigSection: ConfigSection = {
         );
         idMap.set(inst.id, inst.id);
       } else idMap.set(inst.id, instances.create({ name: inst.name, baseUrl, apiKey }).id);
+      assign(idMap.get(inst.id)!, inst);
     }
     let skipped = 0;
     for (const l of v.links) {
@@ -100,5 +111,6 @@ export const mailcowConfigSection: ConfigSection = {
       links.add(userId, instanceId, l.mailbox, { auto: l.auto });
     }
     if (skipped) ctx.warn(`${skipped} Verknüpfung(en) übersprungen – Benutzer oder Instanz hier nicht vorhanden`);
+    if (missing) ctx.warn(`mailcow: ${missing} Zuweisung(en) übersprungen – Benutzer bzw. Gruppe hier nicht vorhanden`);
   },
 };

@@ -79,6 +79,12 @@ export interface OAuthHandler {
   };
 }
 
+/** Wer richtet ein – und (beim Ändern der Zugangsdaten) mit welcher bisherigen Konfiguration */
+export interface AccountSetupOptions {
+  userId: string;
+  prev?: Record<string, unknown>;
+}
+
 export interface AccountTypeDefinition {
   type: string;
   label: string;
@@ -88,13 +94,15 @@ export interface AccountTypeDefinition {
   auth: 'oauth' | 'form';
   /** Felder für die Einrichtung per Formular */
   fields?: FieldDef[];
+  /** Felder für einen bestimmten Benutzer (z. B. nur ihm zugewiesene Server); Standard: fields */
+  fieldsFor?(userId: string): FieldDef[];
   /** Zusätzliche, später änderbare Einstellungen (landen in account.settings) */
   settingsFields?: FieldDef[];
   /** Ist der Typ nutzbar (z. B. OAuth-Client konfiguriert)? Standard: true */
   isConfigured?(): boolean;
   oauth?: OAuthHandler;
   /** Formular-Einrichtung: Werte prüfen, Verbindung testen, Config/Secrets trennen */
-  setup?(values: Record<string, unknown>): Promise<AccountSetupResult>;
+  setup?(values: Record<string, unknown>, opts?: AccountSetupOptions): Promise<AccountSetupResult>;
   /**
    * Konfiguration aus einer Konfigurationsdatei (Import) übernehmen: ohne Anmeldung so neu ableiten wie setup() und
    * modul-eigene Felder nie ungeprüft aus der vom Benutzer veränderbaren Datei übernehmen. null = ungültig (überspringen).

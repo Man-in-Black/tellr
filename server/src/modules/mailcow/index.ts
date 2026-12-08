@@ -11,7 +11,8 @@
 import crypto from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { MailcowLink, MailcowLinkedMailbox, MailcowLinkResult, MailcowMailboxTemplate, MailcowProvisionResult, UserBrief } from '@tellr/shared';
+import type { MailcowLink, MailcowLinkedMailbox, MailcowLinkResult, MailcowMailboxTemplate, MailcowProvisionResult, ServicePrincipals, UserBrief } from '@tellr/shared';
+import { assignmentFields, principals } from '../../core/instance-access.js';
 import { audit } from '../../core/audit.js';
 import { getDb } from '../../core/db.js';
 import { delegatedTarget } from '../../core/delegated-target.js';
@@ -74,7 +75,8 @@ function ownMailboxOf(userId: string, mailbox: string): boolean {
  */
 function autoLinkTarget(acc: AccountRecord): { instanceId: string; mailbox: string } | undefined {
   const t = linkTarget(acc);
-  if (!t) return undefined;
+  // Nur Instanzen, die dem Benutzer zugewiesen sind
+  if (!t || !instances.canUse(t.instanceId, acc.userId)) return undefined;
   const login = String(acc.config.imapUser || acc.email || '').trim().toLowerCase();
   if (login !== t.mailbox || acc.email.trim().toLowerCase() !== t.mailbox) return undefined;
   return ownMailboxOf(acc.userId, t.mailbox) ? t : undefined;
@@ -229,7 +231,8 @@ function own(req: FastifyRequest, instanceId: string, mailbox: string) {
   const link = links.get(req.user.id, instanceId, mb);
   // Automatische Verknüpfungen bei jedem Zugriff erneut prüfen (z. B. ältere Verknüpfungen von vor dieser Regel oder
   // inzwischen geänderte Tellr-Adresse) – vom Admin angelegte Verknüpfungen gelten unverändert
-  if (!link || (link.auto && !ownMailboxOf(req.user.id, mb))) {
+  // Automatische Verknüpfungen nur für das eigene Postfach auf einer zugewiesenen Instanz
+  if (!link || (link.auto && (!ownMailboxOf(req.user.id, mb) || !instances.canUse(instanceId, req.user.id)))) {
     throw new AppError(403, 'forbidden', 'Dieses Postfach ist nicht mit Ihrem Benutzer verknüpft');
   }
   return { client: instances.client(instanceId), mailbox: mb, auto: link.auto };
@@ -384,25 +387,56 @@ export default defineModule({
       return instances.list();
     });
 
+    /** Benutzer und Gruppen für die Zuweisung (delegiert: nur eigener Mandant) */
+    app.get('/principals', async (req): Promise<ServicePrincipals> => {
+      requirePermission(req, 'mailcow.config');
+      return principals(tenantScope(req));
+    });
+
     app.post('/instances', async (req) => {
       requirePermission(req, 'mailcow.config');
-      const body = parse(z.object({ name: z.string().max(100).default(''), baseUrl: z.string().min(3), apiKey: z.string().min(8) }), req.body);
+      const body = parse(
+        z.object({ name: z.string().max(100).default(''), baseUrl: z.string().min(3), apiKey: z.string().min(8), ...assignmentFields }),
+        req.body,
+      );
       // Instanz-Hosts gelten als freigegebene Ziele für alle (IMAP/SMTP/DAV) – delegierte Rollen nur öffentliche
       await assertDelegatedTarget(req.user, normalizeBaseUrl(body.baseUrl), undefined);
-      const inst = instances.create(body);
+      const created = instances.create(body);
+      instances.setAccess(created.id, body, tenantScope(req));
+      const inst = instances.get(created.id);
       delegatedTarget.record(`mailcow:${inst.id}`, req.user, inst.baseUrl, '');
-      audit.log('mailcow.instance_created', { req, details: { baseUrl: inst.baseUrl } });
+      audit.log('mailcow.instance_created', { req, details: { baseUrl: inst.baseUrl, allUsers: inst.allUsers } });
       return inst;
     });
 
     app.patch<InstParams>('/instances/:id', async (req) => {
       requirePermission(req, 'mailcow.config');
-      const body = parse(z.object({ name: z.string().max(100).optional(), baseUrl: z.string().optional(), apiKey: z.string().optional() }), req.body);
-      const prevUrl = instances.get(req.params.id).baseUrl;
+      const body = parse(
+        z.object({
+          name: z.string().max(100).optional(),
+          baseUrl: z.string().optional(),
+          apiKey: z.string().optional(),
+          // Ohne Vorgaben: fehlende Felder lassen die Zuweisung unverändert
+          allUsers: z.boolean().optional(),
+          userIds: z.array(z.string().max(100)).max(5000).optional(),
+          groupIds: z.array(z.string().max(100)).max(1000).optional(),
+        }),
+        req.body,
+      );
+      const prev = instances.get(req.params.id);
+      const prevUrl = prev.baseUrl;
       if (body.baseUrl) await assertDelegatedTarget(req.user, normalizeBaseUrl(body.baseUrl), prevUrl);
-      const inst = instances.update(req.params.id, body);
+      instances.update(req.params.id, body);
+      if (body.allUsers !== undefined || body.userIds || body.groupIds) {
+        instances.setAccess(
+          req.params.id,
+          { allUsers: body.allUsers ?? prev.allUsers, userIds: body.userIds ?? prev.userIds, groupIds: body.groupIds ?? prev.groupIds },
+          tenantScope(req),
+        );
+      }
+      const inst = instances.get(req.params.id);
       delegatedTarget.record(`mailcow:${inst.id}`, req.user, inst.baseUrl, prevUrl);
-      audit.log('mailcow.instance_updated', { req, details: { id: inst.id, keyChanged: !!body.apiKey } });
+      audit.log('mailcow.instance_updated', { req, details: { id: inst.id, keyChanged: !!body.apiKey, allUsers: inst.allUsers } });
       return inst;
     });
 
@@ -710,7 +744,9 @@ export default defineModule({
 
     app.get('/me/mailboxes', async (req): Promise<MailcowLinkedMailbox[]> => {
       // Automatische Verknüpfungen nur für das eigene Postfach (siehe ownMailboxOf)
-      const mine = links.forUser(req.user.id).filter((l) => !links.get(req.user.id, l.instanceId, l.mailbox)?.auto || ownMailboxOf(req.user.id, l.mailbox));
+      const mine = links
+        .forUser(req.user.id)
+        .filter((l) => !links.get(req.user.id, l.instanceId, l.mailbox)?.auto || (ownMailboxOf(req.user.id, l.mailbox) && instances.canUse(l.instanceId, req.user.id)));
       return Promise.all(
         mine.map(async (l) => {
           try {

@@ -20,7 +20,8 @@ export class Registry {
     return this.accountTypes.get(type);
   }
 
-  listAccountTypes(): AccountTypeInfo[] {
+  /** userId: Formularfelder für diesen Benutzer (fieldsFor), sonst die allgemeinen */
+  listAccountTypes(userId?: string): AccountTypeInfo[] {
     return [...this.accountTypes.values()].map((t) => ({
       type: t.type,
       label: t.label,
@@ -30,7 +31,7 @@ export class Registry {
       auth: t.auth,
       configured: t.isConfigured ? t.isConfigured() : true,
       adminConsent: t.oauth?.adminConsent?.available() ?? false,
-      fields: t.fields,
+      fields: (userId && t.fieldsFor ? t.fieldsFor(userId) : undefined) ?? t.fields,
       settingsFields: t.settingsFields,
     }));
   }

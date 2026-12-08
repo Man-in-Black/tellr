@@ -3,8 +3,10 @@
  */
 
 /** Admin-Einstellungen der 3CX-Anbindung (API-Schlüssel wird nie zurückgegeben) */
-export interface ThreeCxAdminConfig {
-  enabled: boolean;
+/** Telefonanlage (Administration) */
+export interface ThreeCxInstanceAdmin {
+  id: string;
+  name: string;
   /** Adresse der Anlage, z. B. https://firma.3cx.de oder https://pbx.example.com:5001 */
   baseUrl: string;
   /** Client-ID der API-Anwendung (3CX: Integrationen → API) */
@@ -13,6 +15,33 @@ export interface ThreeCxAdminConfig {
   secretConfigured: boolean;
   /** Führendes „+“ beim Wählen ersetzen (z. B. "00"); leer = „+“ unverändert übergeben */
   plusPrefix: string;
+  enabled: boolean;
+  /** Für alle Benutzer (ohne Gäste) */
+  allUsers: boolean;
+  userIds: string[];
+  groupIds: string[];
+  /** Zugeordnete Nebenstellen */
+  lineCount: number;
+  createdAt: string;
+}
+
+export interface ThreeCxAdminConfig {
+  /** Modul eingeschaltet */
+  enabled: boolean;
+  instances: ThreeCxInstanceAdmin[];
+}
+
+export interface ThreeCxInstanceInput {
+  name: string;
+  baseUrl: string;
+  clientId: string;
+  /** Leer/fehlend = gespeicherten Schlüssel behalten (nur bei gleicher Adresse) */
+  secret?: string;
+  plusPrefix: string;
+  enabled: boolean;
+  allUsers: boolean;
+  userIds: string[];
+  groupIds: string[];
 }
 
 export interface ThreeCxTestResult {
@@ -33,6 +62,8 @@ export interface ThreeCxAssignment {
 }
 
 export interface ThreeCxAssignmentList {
+  /** Anlage, für die die Liste gilt */
+  instanceId: string | null;
   users: ThreeCxAssignment[];
   /** Von der API-Anwendung überwachte Nebenstellen; null = nicht abrufbar */
   monitored: string[] | null;
@@ -51,16 +82,26 @@ export interface ThreeCxDevice {
   userAgent: string;
 }
 
-/** Eigene Telefonie-Einstellungen */
-export interface ThreeCxMe {
-  enabled: boolean;
-  extension: string | null;
+/** Eigene Nebenstelle auf einer Anlage */
+export interface ThreeCxLine {
+  instanceId: string;
+  instanceName: string;
+  extension: string;
   /** Bevorzugtes Gerät für ausgehende Anrufe; null = automatisch */
   deviceId: string | null;
   devices: ThreeCxDevice[];
   devicesError?: string | null;
   /** Bei eingehenden Anrufen benachrichtigen (Hinweis, Desktop, Web Push) */
   notifyCalls: boolean;
+}
+
+/** Eigene Telefonie-Einstellungen */
+export interface ThreeCxMe {
+  enabled: boolean;
+  /** Nebenstellen auf den zugewiesenen Anlagen */
+  lines: ThreeCxLine[];
+  /** Anlage für Anrufe ohne Auswahl (erste mit Nebenstelle) */
+  defaultInstanceId: string | null;
 }
 
 export interface ThreeCxCallResult {
@@ -134,6 +175,9 @@ export interface ThreeCxCallLog {
 export interface ThreeCxIncomingCall {
   /** Eindeutig je Anruf und Nebenstelle – Folgemeldungen ersetzen bzw. schließen die Benachrichtigung */
   key: string;
+  /** Anlage, an der es klingelt (Zurückrufen über dieselbe) */
+  instanceId: string;
+  instanceName: string;
   /** ringing: klingelt · answered: angenommen · ended: vorbei (angenommen oder woanders) · missed: verpasst */
   state: 'ringing' | 'answered' | 'ended' | 'missed';
   /** Rufnummer bzw. Nebenstelle der anrufenden Person */

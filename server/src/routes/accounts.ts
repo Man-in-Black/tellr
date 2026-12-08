@@ -141,7 +141,7 @@ export async function accountRoutes(app: FastifyInstance, ctx: ModuleContext) {
 
   app.get('/api/accounts', async (req): Promise<AccountInfo[]> => accounts.list(req.user.id).map((a) => accounts.toInfo(a)));
 
-  app.get('/api/accounts/types', async () => registry.listAccountTypes().filter((t) => policies.accountTypeAllowed(t.type)));
+  app.get('/api/accounts/types', async (req) => registry.listAccountTypes(req.user.id).filter((t) => policies.accountTypeAllowed(t.type)));
 
   /** Formularbasierte Einrichtung (IMAP, CalDAV, Nextcloud …) */
   app.post('/api/accounts', { config: ACCOUNT_SETUP_LIMIT }, async (req) => {
@@ -150,7 +150,7 @@ export async function accountRoutes(app: FastifyInstance, ctx: ModuleContext) {
     if (!def) throw new BadRequestError(`Unbekannter Kontotyp: ${body.type}`);
     if (def.auth !== 'form' || !def.setup) throw new BadRequestError('Dieser Kontotyp wird per OAuth verbunden');
     checkPolicy(req.user.id, body.type, true);
-    const result = await def.setup(body.values);
+    const result = await def.setup(body.values, { userId: req.user.id });
     const acc = accounts.create(req.user.id, body.type, result);
     audit.log('account.added', { req, details: { type: acc.type, email: acc.email } });
     return accounts.toInfo(acc);
@@ -195,7 +195,7 @@ export async function accountRoutes(app: FastifyInstance, ctx: ModuleContext) {
         );
       }
     }
-    const result = await def.setup(merged);
+    const result = await def.setup(merged, { userId: req.user.id, prev: acc.config });
     const updated = accounts.update(req.user.id, acc.id, {
       email: result.email,
       config: result.config ?? {},

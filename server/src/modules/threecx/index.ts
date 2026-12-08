@@ -1,21 +1,20 @@
 /**
  * 3CX-Anbindung (V20, Call Control API): Click-to-Call aus Tellr.
  *
- * Der Admin verbindet die Anlage (Adresse, Client-ID und API-Schlüssel einer API-Anwendung aus
- * 3CX → Integrationen → API) und ordnet Tellr-Benutzern ihre Nebenstelle zu – von Hand oder
- * automatisch über die E-Mail-Adresse (braucht zusätzlich „3CX Configuration API Access“).
- * Benutzer wählen nur das bevorzugte Gerät; die Nebenstelle selbst legt der Admin fest, damit
- * niemand von fremden Apparaten aus telefoniert.
- * Eingehende Anrufe an der eigenen Nebenstelle meldet Tellr in Echtzeit (monitor.ts), auf Wunsch
- * mit Namen aus den Kontakten; abschaltbar je Benutzer unter Einstellungen → Telefonie.
+ * Der Admin verbindet eine oder mehrere Anlagen (Adresse, Client-ID und API-Schlüssel einer API-Anwendung aus
+ * 3CX → Integrationen → API), weist sie allen, einzelnen Benutzern oder Gruppen zu und ordnet den Benutzern je Anlage
+ * ihre Nebenstelle zu – von Hand oder automatisch über die E-Mail-Adresse (braucht zusätzlich „3CX Configuration API
+ * Access“). Benutzer wählen nur das bevorzugte Gerät und – bei mehreren Anlagen – worüber sie anrufen; die Nebenstelle
+ * selbst legt der Admin fest, damit niemand von fremden Apparaten aus telefoniert.
+ * Eingehende Anrufe an den eigenen Nebenstellen meldet Tellr in Echtzeit (monitor.ts, ein Monitor je Anlage), auf
+ * Wunsch mit Namen aus den Kontakten; abschaltbar je Nebenstelle unter Einstellungen → Telefonie.
  *
- * Vorbelegung per Umgebung: THREECX_URL, THREECX_CLIENT_ID, THREECX_API_KEY
+ * Vorbelegung per Umgebung: THREECX_URL, THREECX_CLIENT_ID, THREECX_API_KEY (legt einmalig eine Anlage „Standard“ an)
  */
-import { delegatedTarget } from '../../core/delegated-target.js';
-import { assertDelegatedTarget } from '../../core/safe-fetch.js';
 import { z } from 'zod';
 import type { FastifyRequest } from 'fastify';
 import type {
+  ServicePrincipals,
   ThreeCxActiveCall,
   ThreeCxAdminConfig,
   ThreeCxAssignmentList,
@@ -24,214 +23,247 @@ import type {
   ThreeCxCallResult,
   ThreeCxColleagueList,
   ThreeCxContact,
+  ThreeCxInstanceAdmin,
+  ThreeCxLine,
   ThreeCxMe,
   ThreeCxTestResult,
 } from '@tellr/shared';
 import { audit } from '../../core/audit.js';
-import { AppError, BadRequestError } from '../../core/errors.js';
-import { defineModule } from '../../core/module.js';
-import { parseSection, sameOriginUrl, tryDecrypt, userTableSection, type ConfigSection } from '../../core/config-transfer.js';
-import { kv } from '../../core/db.js';
+import { delegatedTarget } from '../../core/delegated-target.js';
+import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
+import { assignmentFields, principals } from '../../core/instance-access.js';
+import { defineModule, type ModuleContext } from '../../core/module.js';
+import { assertDelegatedTarget } from '../../core/safe-fetch.js';
+import { tenants } from '../../core/tenants.js';
 import { users } from '../../core/users.js';
 import { addressInScope, requirePermission, requireUserInScope, tenantScope } from '../../routes/admin.js';
-import { tenants } from '../../core/tenants.js';
 import { parse } from '../../routes/util.js';
 import { normalizeExtension, normalizeNumber, normalizeThreeCxUrl } from './client.js';
 import { activeCalls, callLog, colleagues, searchContacts, setMyProfile } from './directory.js';
 import { CallMonitor } from './monitor.js';
-import { adminConfig, extensions, migrations } from './store.js';
+import { delegatedKey, lines, migrateLegacy, migrations, moduleSwitch, pbx, userLines, type InstanceRow, type UserLine } from './store.js';
 import { timelineSource } from './timeline.js';
+import { threecxConfigSections } from './transfer.js';
 
 type IdParams = { Params: { id: string } };
 
-let monitor: CallMonitor | null = null;
+/** Ein Monitor je aktiver Anlage */
+const monitors = new Map<string, CallMonitor>();
+let monitorCtx: ModuleContext | null = null;
+
+/** Anruf-Überwachung neu aufbauen (neue Zugangsdaten, Anlage an/aus, Modul an/aus) */
+function restartMonitors() {
+  for (const m of monitors.values()) m.stop();
+  monitors.clear();
+  if (!monitorCtx) return;
+  for (const r of pbx.active()) {
+    const m = new CallMonitor(monitorCtx, r.id);
+    monitors.set(r.id, m);
+    m.start();
+  }
+}
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** Profile, die 3CX V20 kennt (Verfügbar, Abwesend, Nicht stören, Mittagspause, Dienstreise) */
 const PROFILES = ['Available', 'Away', 'Out of office', 'Custom 1', 'Custom 2'] as const;
 
-/** Anbindung aktiv und Nebenstelle zugeordnet – sonst verständlicher Fehler */
-function mine(req: FastifyRequest) {
-  if (!adminConfig.ready()) throw new AppError(403, 'threecx_disabled', 'Die 3CX-Anbindung ist nicht aktiv');
-  if (req.user.isGuest) throw new AppError(403, 'guest_forbidden', 'Für Gäste nicht verfügbar');
-  const row = extensions.get(req.user.id);
-  if (!row) throw new AppError(409, 'threecx_no_extension', 'Dir ist noch keine 3CX-Nebenstelle zugeordnet – bitte an den Administrator wenden');
-  const cfg = adminConfig.get();
-  return { row, client: adminConfig.client(), cacheKey: `${cfg.baseUrl}|${cfg.clientId}` };
+/** Anlage der Anfrage: ?instance=… */
+function instanceParam(req: FastifyRequest): string | undefined {
+  const v = (req.query as Record<string, unknown> | undefined)?.instance;
+  return typeof v === 'string' && v && v.length <= 100 ? v : undefined;
 }
 
-/** Export/Import: Anlagenzugang (System, Schlüssel nur zusammen mit seiner Adresse) und Nebenstellen (je Benutzer) */
-const configSections: ConfigSection[] = [
-  {
-    id: 'threecx.admin',
-    label: '3CX: Anlagenzugang',
-    scope: 'system',
-    order: 200,
-    hasSecrets: true,
-    export() {
-      const s = kv.get<{ enabled: boolean; baseUrl: string; clientId: string; plusPrefix?: string; secretEnc?: string | null }>('threecx', 'admin');
-      if (!s) return undefined;
-      const secret = tryDecrypt(s.secretEnc);
-      return { data: { enabled: s.enabled, baseUrl: s.baseUrl, clientId: s.clientId, plusPrefix: s.plusPrefix ?? '' }, secrets: secret ? { secret } : undefined };
-    },
-    import(payload) {
-      const v = parseSection(
-        z.object({
-          enabled: z.boolean(),
-          baseUrl: z.string().max(500),
-          clientId: z.string().max(200),
-          plusPrefix: z.string().regex(/^\d{0,4}$/).catch(''),
-        }),
-        payload.data,
-        '3CX',
-      );
-      const secret = payload.secrets && typeof (payload.secrets as { secret?: unknown }).secret === 'string' ? (payload.secrets as { secret: string }).secret : undefined;
-      const baseUrl = v.baseUrl.trim() ? normalizeThreeCxUrl(v.baseUrl) : '';
-      const prev = adminConfig.get();
-      // Gespeicherten Schlüssel nie an eine andere Anlage schicken
-      if (!secret && prev.secretConfigured && baseUrl && !sameOriginUrl(baseUrl, prev.baseUrl)) {
-        throw new BadRequestError('Die Adresse der Anlage weicht ab – sie wird nur zusammen mit dem API-Schlüssel übernommen (Export mit Passphrase)');
-      }
-      // Systemimport nur durch Super-Admins: geänderte Adresse gilt als von ihnen gesetzt
-      adminConfig.set({ enabled: v.enabled, baseUrl, clientId: v.clientId.trim(), plusPrefix: v.plusPrefix, secret });
-      delegatedTarget.record('threecx', { isAdmin: true }, baseUrl, prev.baseUrl);
-      monitor?.start();
-    },
-  },
-  userTableSection({
-    id: 'threecx.extension',
-    label: '3CX: Nebenstelle',
-    order: 200,
-    adminOnly: true,
-    table: 'threecx_extensions',
-    conflict: ['user_id'],
-    columns: ['extension', 'device_id', 'notify_calls'],
-    prepare(row) {
-      if (typeof row.extension !== 'string' || !/^\d{1,10}$/.test(row.extension)) return 'Ungültige Nebenstelle übersprungen';
-      row.notify_calls = row.notify_calls ? 1 : 0;
-    },
-  }),
-];
+/** Eigene Nebenstelle für die Anfrage (angegebene Anlage oder die erste) – sonst verständlicher Fehler */
+function mine(req: FastifyRequest): UserLine & { client: ReturnType<typeof pbx.client>; cacheKey: string } {
+  if (!moduleSwitch.enabled() || !pbx.active().length) throw new AppError(403, 'threecx_disabled', 'Die 3CX-Anbindung ist nicht aktiv');
+  if (req.user.isGuest) throw new AppError(403, 'guest_forbidden', 'Für Gäste nicht verfügbar');
+  const own = userLines(req.user.id);
+  const wanted = instanceParam(req);
+  const l = wanted ? own.find((x) => x.inst.id === wanted) : own[0];
+  if (!l) {
+    throw new AppError(
+      409,
+      'threecx_no_extension',
+      wanted && own.length
+        ? 'Auf dieser Telefonanlage ist dir keine Nebenstelle zugeordnet'
+        : 'Dir ist noch keine 3CX-Nebenstelle zugeordnet – bitte an den Administrator wenden',
+    );
+  }
+  return { ...l, client: pbx.client(l.inst), cacheKey: pbx.cacheKey(l.inst) };
+}
+
+/** Anlage für Verwaltungsrouten: ?instance=… bzw. die erste */
+function adminInstance(req: FastifyRequest): InstanceRow | undefined {
+  const wanted = instanceParam(req);
+  if (wanted) return pbx.get(wanted);
+  return pbx.rows()[0];
+}
+
+const instanceInput = z.object({
+  name: z.string().max(100).default(''),
+  baseUrl: z.string().min(1).max(500),
+  clientId: z.string().min(1).max(200),
+  secret: z.string().max(500).optional(),
+  plusPrefix: z.string().regex(/^\d{0,4}$/, 'nur Ziffern').default(''),
+  enabled: z.boolean().default(true),
+  ...assignmentFields,
+});
+
+const adminConfig = (): ThreeCxAdminConfig => ({ enabled: moduleSwitch.enabled(), instances: pbx.rows().map((r) => pbx.info(r)) });
 
 export default defineModule({
   id: 'threecx',
   name: '3CX',
   permissions: [
-    { kind: 'config', description: 'Adresse der Telefonanlage, Client-ID und Geheimnis festlegen, Verbindung testen' },
-    { kind: 'manage', label: 'Nebenstellen zuordnen', description: 'Benutzern ihre Nebenstelle zuweisen, auch automatisch' },
+    { kind: 'config', description: 'Telefonanlagen anlegen (Adresse, Client-ID, Geheimnis), Benutzern/Gruppen zuweisen, Verbindung testen' },
+    { kind: 'manage', label: 'Nebenstellen zuordnen', description: 'Benutzern ihre Nebenstelle je Anlage zuweisen, auch automatisch' },
   ],
-  description: 'Click-to-Call über die 3CX-Telefonanlage',
+  description: 'Click-to-Call über 3CX-Telefonanlagen',
   migrations,
-  configSections,
-  /** Feature-Flag nur bei vollständiger Einrichtung durch den Admin */
+  configSections: threecxConfigSections(() => restartMonitors()),
+  /** Feature-Flag nur bei mindestens einer vollständig eingerichteten Anlage */
   get features() {
     try {
-      return adminConfig.ready() ? ['threecx'] : [];
+      return pbx.active().length ? ['threecx'] : [];
     } catch {
       return [];
     }
   },
 
   init(ctx) {
-    // Anrufe im Kontakt-Zeitstrahl (Nummernabgleich mit der eigenen Anrufliste)
+    migrateLegacy();
+    // Anrufe im Kontakt-Zeitstrahl (Nummernabgleich mit den eigenen Anruflisten)
     ctx.hooks.timelineSources.push(timelineSource());
     // Tagesabschluss der Zeiterfassung: Gespräche über zwei Minuten als Vorschläge
     ctx.hooks.timeSuggestionSources.push({
       id: 'threecx',
       label: 'Anrufe',
-      available: (userId) => adminConfig.ready() && !!extensions.get(userId),
+      available: (userId) => userLines(userId).length > 0,
       async suggest(userId, range) {
-        const row = extensions.get(userId);
-        if (!row) return [];
+        const own = userLines(userId);
+        if (!own.length) return [];
         const from = Date.parse(range.from);
         const to = Date.parse(range.to);
         const days = Math.ceil((Date.now() - from) / 86_400_000);
         if (days > 90 || from > Date.now()) return [];
-        const log = await callLog(adminConfig.client(), row.extension, Math.max(1, days));
-        return log.entries
-          .filter((c) => c.answered && c.talkSeconds > 120)
-          .map((c) => ({ c, at: Date.parse(c.start) }))
-          .filter(({ at }) => at >= from && at < to)
-          .map(({ c, at }) => {
-            const who = c.name || c.number || 'Unbekannt';
-            const title = `${c.direction === 'out' ? 'Anruf bei' : 'Anruf von'} ${who}`;
-            return {
-              id: c.id,
-              title,
-              description: title,
-              begin: new Date(at).toISOString(),
-              end: new Date(at + c.talkSeconds * 1000).toISOString(),
-              hint: c.name && c.number ? c.number : undefined,
-              link: { type: 'call', id: c.id, seriesId: c.number ?? who, label: title },
-            };
-          });
+        const multi = own.length > 1;
+        const logs = await Promise.all(own.map(async (l) => ({ l, log: await callLog(pbx.client(l.inst), l.line.extension, Math.max(1, days)) })));
+        return logs.flatMap(({ l, log }) =>
+          log.entries
+            .filter((c) => c.answered && c.talkSeconds > 120)
+            .map((c) => ({ c, at: Date.parse(c.start) }))
+            .filter(({ at }) => at >= from && at < to)
+            .map(({ c, at }) => {
+              const who = c.name || c.number || 'Unbekannt';
+              const title = `${c.direction === 'out' ? 'Anruf bei' : 'Anruf von'} ${who}`;
+              const id = multi ? `${l.inst.id}:${c.id}` : c.id;
+              return {
+                id,
+                title,
+                description: title,
+                begin: new Date(at).toISOString(),
+                end: new Date(at + c.talkSeconds * 1000).toISOString(),
+                hint: [c.name && c.number ? c.number : null, multi ? l.inst.name : null].filter(Boolean).join(' · ') || undefined,
+                link: { type: 'call', id, seriesId: c.number ?? who, label: title },
+              };
+            }),
+        );
       },
     });
-    monitor = new CallMonitor(ctx);
-    // Etwas verzögert, damit der Start nicht auf die Anlage wartet
-    setTimeout(() => monitor?.start(), 5_000).unref();
+    monitorCtx = ctx;
+    // Etwas verzögert, damit der Start nicht auf die Anlagen wartet
+    setTimeout(() => restartMonitors(), 5_000).unref();
   },
 
   shutdown() {
-    monitor?.stop();
-    monitor = null;
+    for (const m of monitors.values()) m.stop();
+    monitors.clear();
+    monitorCtx = null;
   },
 
-  routes(app, ctx) {
-    /* ═════════════════════════════ Admin ═════════════════════════════ */
+  routes(app) {
+    /* ═════════════════════════════ Admin: Anlagen ═════════════════════════════ */
 
-    // Auch für die Nebenstellen-Zuordnung (zeigt, ob die Anbindung steht) – das Geheimnis liefert die Route nie aus
+    // Auch für die Nebenstellen-Zuordnung (Anlagen auswählen) – Geheimnisse liefert die Route nie aus
     app.get('/admin/config', async (req): Promise<ThreeCxAdminConfig> => {
       requirePermission(req, 'threecx.config', 'threecx.manage');
-      return adminConfig.get();
+      return adminConfig();
     });
 
+    /** Modul ein-/ausschalten */
     app.put('/admin/config', async (req): Promise<ThreeCxAdminConfig> => {
+      requirePermission(req, 'threecx.config');
+      const b = parse(z.object({ enabled: z.boolean() }), req.body);
+      moduleSwitch.set(b.enabled);
+      restartMonitors();
+      audit.log('threecx.config_updated', { req, details: { enabled: b.enabled } });
+      return adminConfig();
+    });
+
+    app.get('/admin/principals', async (req): Promise<ServicePrincipals> => {
+      requirePermission(req, 'threecx.config');
+      return principals(tenantScope(req));
+    });
+
+    app.post('/admin/instances', async (req): Promise<ThreeCxInstanceAdmin> => {
+      requirePermission(req, 'threecx.config');
+      const b = parse(instanceInput, req.body);
+      const url = normalizeThreeCxUrl(b.baseUrl);
+      await assertDelegatedTarget(req.user, url, undefined);
+      const r = pbx.create({ ...b, baseUrl: url }, req.user, tenantScope(req));
+      restartMonitors();
+      audit.log('threecx.instance_created', { req, details: { id: r.id, name: r.name, baseUrl: r.base_url, clientId: r.client_id } });
+      return pbx.info(r);
+    });
+
+    app.put<IdParams>('/admin/instances/:id', async (req): Promise<ThreeCxInstanceAdmin> => {
+      requirePermission(req, 'threecx.config');
+      const prev = pbx.get(req.params.id);
+      const b = parse(instanceInput, req.body);
+      const url = normalizeThreeCxUrl(b.baseUrl);
+      await assertDelegatedTarget(req.user, url, prev.base_url);
+      const r = pbx.update(prev.id, { ...b, baseUrl: url }, req.user, tenantScope(req));
+      restartMonitors();
+      audit.log('threecx.instance_updated', {
+        req,
+        details: { id: r.id, name: r.name, baseUrl: r.base_url, clientId: r.client_id, enabled: !!r.enabled, allUsers: !!r.all_users, secretChanged: !!b.secret?.trim() },
+      });
+      return pbx.info(r);
+    });
+
+    app.delete<IdParams>('/admin/instances/:id', async (req) => {
+      requirePermission(req, 'threecx.config');
+      const r = pbx.get(req.params.id);
+      pbx.remove(r.id);
+      restartMonitors();
+      audit.log('threecx.instance_deleted', { req, details: { id: r.id, name: r.name, baseUrl: r.base_url } });
+      return { ok: true };
+    });
+
+    /** Anmeldung und Call-Control-Zugriff prüfen (gespeicherte Anlage oder noch nicht gespeicherte Werte) */
+    app.post('/admin/test', async (req): Promise<ThreeCxTestResult> => {
       requirePermission(req, 'threecx.config');
       const b = parse(
         z.object({
-          enabled: z.boolean(),
-          baseUrl: z.string().max(500).default(''),
-          clientId: z.string().max(200).default(''),
+          instanceId: z.string().max(100).optional(),
+          baseUrl: z.string().max(500).optional(),
+          clientId: z.string().max(200).optional(),
           secret: z.string().max(500).optional(),
-          plusPrefix: z.string().regex(/^\d{0,4}$/, 'nur Ziffern').default(''),
         }),
-        req.body,
+        req.body ?? {},
       );
-      const cfg = {
-        enabled: b.enabled,
-        baseUrl: b.baseUrl.trim() ? normalizeThreeCxUrl(b.baseUrl) : '',
-        clientId: b.clientId.trim(),
-        plusPrefix: b.plusPrefix,
-        secret: b.secret?.trim() || undefined,
-      };
-      const prevUrl = adminConfig.get().baseUrl;
-      await assertDelegatedTarget(req.user, cfg.baseUrl, prevUrl);
-      adminConfig.set(cfg);
-      // Erst nach erfolgreichem Speichern (set wirft ohne Schlüssel für eine neue Adresse)
-      delegatedTarget.record('threecx', req.user, cfg.baseUrl, prevUrl);
-      // Neue Zugangsdaten bzw. an/aus → Anruf-Überwachung neu aufbauen
-      monitor?.start();
-      audit.log('threecx.config_updated', { req, details: { enabled: cfg.enabled, baseUrl: cfg.baseUrl, clientId: cfg.clientId, secretChanged: !!cfg.secret } });
-      return adminConfig.get();
-    });
-
-    /** Anmeldung und Call-Control-Zugriff prüfen (mit noch nicht gespeicherten Werten möglich) */
-    app.post('/admin/test', async (req): Promise<ThreeCxTestResult> => {
-      requirePermission(req, 'threecx.config');
-      const b = parse(z.object({ baseUrl: z.string().max(500).optional(), clientId: z.string().max(200).optional(), secret: z.string().max(500).optional() }), req.body ?? {});
-      const saved = adminConfig.get().baseUrl;
+      const inst = b.instanceId ? pbx.get(b.instanceId) : null;
+      const saved = inst?.base_url ?? '';
       const testUrl = b.baseUrl?.trim() ? normalizeThreeCxUrl(b.baseUrl) : saved;
-      const delegated = delegatedTarget.restricted('threecx');
-      await assertDelegatedTarget(req.user, testUrl, delegated ? undefined : saved);
-      const client = adminConfig.client(
-        {
-          baseUrl: b.baseUrl?.trim() ? normalizeThreeCxUrl(b.baseUrl) : undefined,
-          clientId: b.clientId?.trim() || undefined,
-          secret: b.secret?.trim() || undefined,
-        },
-        { restricted: delegatedTarget.testRestricted('threecx', req.user, testUrl, saved) },
+      if (!testUrl) throw new BadRequestError('Adresse der Anlage fehlt');
+      const key = inst ? delegatedKey(inst.id) : 'threecx:new';
+      const delegated = delegatedTarget.restricted(key);
+      await assertDelegatedTarget(req.user, testUrl, delegated ? undefined : saved || undefined);
+      const client = pbx.client(
+        inst,
+        { baseUrl: b.baseUrl?.trim() ? testUrl : undefined, clientId: b.clientId?.trim() || undefined, secret: b.secret?.trim() || undefined },
+        { restricted: delegatedTarget.testRestricted(key, req.user, testUrl, saved) },
       );
       const entities = await client.entities();
       const monitored = entities.map((e) => e.dn).filter(Boolean).sort((a, b) => a.localeCompare(b, 'de', { numeric: true }));
@@ -267,21 +299,30 @@ export default defineModule({
       };
     });
 
+    /* ═════════════════════════════ Admin: Nebenstellen ═════════════════════════════ */
+
+    /** Benutzer, die die Anlage nutzen dürfen (bzw. dort noch eine Nebenstelle haben), mit ihrer Nebenstelle */
     app.get('/admin/assignments', async (req): Promise<ThreeCxAssignmentList> => {
       requirePermission(req, 'threecx.manage');
-      const ext = new Map(extensions.all().map((r) => [r.user_id, r.extension]));
+      const inst = adminInstance(req);
+      if (!inst) return { instanceId: null, users: [], monitored: null, monitoredError: null };
+      const ext = new Map(lines.forInstance(inst.id).map((r) => [r.user_id, r.extension]));
       let monitored: string[] | null = null;
       let monitoredError: string | null = null;
-      if (adminConfig.ready()) {
+      if (moduleSwitch.enabled() && pbx.ready(inst)) {
         try {
-          monitored = (await adminConfig.client().entities()).map((e) => e.dn);
+          monitored = (await pbx.client(inst).entities()).map((e) => e.dn);
         } catch (err) {
           monitoredError = errText(err);
         }
       }
       return {
+        instanceId: inst.id,
         // Delegierte Verwalter sehen nur Benutzer ihres Mandanten
-        users: users.list(tenantScope(req)).map((u) => ({ userId: u.id, name: u.name, email: u.email, extension: ext.get(u.id) ?? null })),
+        users: users
+          .list(tenantScope(req))
+          .filter((u) => ext.has(u.id) || pbx.canUse(inst, u.id))
+          .map((u) => ({ userId: u.id, name: u.name, email: u.email, extension: ext.get(u.id) ?? null })),
         monitored,
         monitoredError,
       };
@@ -289,26 +330,31 @@ export default defineModule({
 
     app.put<IdParams>('/admin/assignments/:id', async (req) => {
       requirePermission(req, 'threecx.manage');
+      const inst = adminInstance(req);
+      if (!inst) throw new NotFoundError('3CX-Anlage');
       const u = users.get(requireUserInScope(req, req.params.id).id);
       if (!u) throw new AppError(404, 'not_found', 'Benutzer nicht gefunden');
       const b = parse(z.object({ extension: z.string().max(20).nullable() }), req.body);
       const extension = b.extension?.trim() ? normalizeExtension(b.extension) : null;
+      const current = lines.get(inst.id, u.id)?.extension ?? null;
+      if (extension && extension !== current && !pbx.canUse(inst, u.id)) {
+        throw new AppError(403, 'threecx_not_assigned', 'Die Anlage ist diesem Benutzer nicht zugewiesen – zuerst unter „Telefonanlagen“ zuweisen');
+      }
       // Delegierte Rolle: keine Nebenstelle für sich selbst und keine schon vergebene (sonst Anrufliste,
       // Anrufe und Präsenz der Geschäftsführung übernehmen) – das darf nur ein Super-Admin
       // Auch Entfernen/Ändern bestehender Zuordnungen nur Super-Admins – sonst ließe sich eine vergebene Nebenstelle
       // in zwei Schritten (entfernen, neu vergeben) doch übernehmen
       if (!req.user.isAdmin) {
         if (u.id === req.user.id) throw new AppError(403, 'forbidden', 'Die eigene Nebenstelle kann nur ein Super-Admin zuordnen');
-        const current = extensions.get(u.id)?.extension ?? null;
         if (current && current !== extension) throw new AppError(403, 'forbidden', 'Bestehende Zuordnungen kann nur ein Super-Admin ändern oder entfernen');
-        const holder = extension ? extensions.all().find((r) => r.extension === extension && r.user_id !== u.id) : undefined;
+        const holder = extension ? lines.forInstance(inst.id).find((r) => r.extension === extension && r.user_id !== u.id) : undefined;
         if (holder) throw new AppError(409, 'extension_taken', 'Diese Nebenstelle ist schon einem anderen Benutzer zugeordnet');
         // Mandanten: nur Nebenstellen, deren E-Mail-Adresse in der Anlage zum eigenen Mandanten gehört. Ohne
         // Konfigurations-API lässt sich das nicht prüfen → bei mehreren Mandanten nur Super-Admins
         if (extension && tenantScope(req) && tenants.multi()) {
           let pbxEmail: string | undefined;
           try {
-            pbxEmail = (await adminConfig.client().users()).find((p) => p.number === extension)?.email;
+            pbxEmail = (await pbx.client(inst).users()).find((p) => p.number === extension)?.email;
           } catch {
             throw new AppError(403, 'forbidden', 'Nebenstelle lässt sich keinem Mandanten zuordnen (3CX-Konfigurations-API nicht erreichbar) – das kann nur ein Super-Admin');
           }
@@ -317,17 +363,19 @@ export default defineModule({
           }
         }
       }
-      extensions.set(u.id, extension);
-      audit.log('threecx.extension_assigned', { req, userId: u.id, details: { extension } });
+      lines.set(inst.id, u.id, extension);
+      audit.log('threecx.extension_assigned', { req, userId: u.id, details: { extension, instance: inst.name } });
       return { ok: true };
     });
 
-    /** Nebenstellen über die E-Mail-Adresse zuordnen (nur Benutzer ohne Zuordnung, keine Gäste) */
+    /** Nebenstellen der Anlage über die E-Mail-Adresse zuordnen (nur zugewiesene Benutzer ohne Zuordnung, keine Gäste) */
     app.post('/admin/auto-assign', async (req): Promise<ThreeCxAutoAssignResult> => {
       requirePermission(req, 'threecx.manage');
+      const inst = adminInstance(req);
+      if (!inst) throw new NotFoundError('3CX-Anlage');
       let pbxUsers: { number: string; email: string }[];
       try {
-        pbxUsers = await adminConfig.client().users();
+        pbxUsers = await pbx.client(inst).users();
       } catch (err) {
         if (err instanceof AppError && (err.status === 403 || err.code === 'threecx_auth')) {
           throw new AppError(400, 'threecx_no_config_api', 'Die API-Anwendung hat keinen Zugriff auf die Konfigurations-API. In 3CX „3CX Configuration API Access“ aktivieren (Rolle mit Leserechten) – oder die Nebenstellen von Hand eintragen.');
@@ -335,14 +383,14 @@ export default defineModule({
         throw err;
       }
       const byEmail = new Map(pbxUsers.map((p) => [p.email, p.number]));
-      const existing = extensions.all();
+      const existing = lines.forInstance(inst.id);
       const assigned = new Set(existing.map((r) => r.user_id));
       // Bereits vergebene Nebenstellen nicht automatisch ein zweites Mal zuordnen
       const taken = new Set(existing.map((r) => r.extension));
       let count = 0;
       let unmatched = 0;
       for (const u of users.list(tenantScope(req))) {
-        if (assigned.has(u.id)) continue;
+        if (assigned.has(u.id) || !pbx.canUse(inst, u.id)) continue;
         // Nur bestätigte Adressen (von der Administration gesetzt oder per SSO bestätigt) aktiver Benutzer –
         // Gäste und selbst eingetragene Adressen (Registrierung, Profil) sind frei wählbar und dürfen keine fremde
         // Nebenstelle übernehmen (gleiche Regel wie mailcow ownMailboxOf)
@@ -358,122 +406,126 @@ export default defineModule({
         }
         const number = byEmail.get(u.email.trim().toLowerCase());
         if (number && /^\d{1,10}$/.test(number) && !taken.has(number)) {
-          extensions.set(u.id, number);
+          lines.set(inst.id, u.id, number);
           taken.add(number);
           count++;
         } else unmatched++;
       }
-      audit.log('threecx.auto_assigned', { req, details: { assigned: count, unmatched } });
+      audit.log('threecx.auto_assigned', { req, details: { assigned: count, unmatched, instance: inst.name } });
       return { assigned: count, unmatched };
     });
 
     /* ═════════════════════════════ Eigene Einstellungen ═════════════════════════════ */
 
     app.get('/me', async (req): Promise<ThreeCxMe> => {
-      const enabled = adminConfig.ready();
-      const row = extensions.get(req.user.id);
-      const me: ThreeCxMe = {
-        enabled,
-        extension: row?.extension ?? null,
-        deviceId: row?.device_id ?? null,
-        devices: [],
-        devicesError: null,
-        notifyCalls: row ? !!row.notify_calls : true,
-      };
-      if (enabled && row) {
-        try {
-          me.devices = (await adminConfig.client().devices(row.extension)).map((d) => ({ deviceId: d.device_id, userAgent: d.user_agent || d.device_id }));
-        } catch (err) {
-          me.devicesError = errText(err);
-        }
-      }
-      return me;
+      const enabled = moduleSwitch.enabled() && pbx.active().length > 0;
+      const own = enabled && !req.user.isGuest ? userLines(req.user.id) : [];
+      const out: ThreeCxLine[] = await Promise.all(
+        own.map(async ({ inst, line }) => {
+          const l: ThreeCxLine = {
+            instanceId: inst.id,
+            instanceName: inst.name,
+            extension: line.extension,
+            deviceId: line.device_id,
+            devices: [],
+            devicesError: null,
+            notifyCalls: !!line.notify_calls,
+          };
+          try {
+            l.devices = (await pbx.client(inst).devices(line.extension)).map((d) => ({ deviceId: d.device_id, userAgent: d.user_agent || d.device_id }));
+          } catch (err) {
+            l.devicesError = errText(err);
+          }
+          return l;
+        }),
+      );
+      return { enabled, lines: out, defaultInstanceId: out[0]?.instanceId ?? null };
     });
 
     app.put('/me/device', async (req) => {
-      const row = extensions.get(req.user.id);
-      if (!row) throw new AppError(409, 'threecx_no_extension', 'Dir ist noch keine Nebenstelle zugeordnet');
+      const { inst } = mine(req);
       const b = parse(z.object({ deviceId: z.string().max(500).nullable() }), req.body);
-      extensions.setDevice(req.user.id, b.deviceId || null);
+      lines.setDevice(inst.id, req.user.id, b.deviceId || null);
       return { ok: true };
     });
 
-    /** Bei eingehenden Anrufen benachrichtigen (an/aus) */
+    /** Bei eingehenden Anrufen benachrichtigen (an/aus, je Nebenstelle) */
     app.put('/me/notify', async (req) => {
-      const row = extensions.get(req.user.id);
-      if (!row) throw new AppError(409, 'threecx_no_extension', 'Dir ist noch keine Nebenstelle zugeordnet');
+      const { inst } = mine(req);
       const b = parse(z.object({ notifyCalls: z.boolean() }), req.body);
-      extensions.setNotifyCalls(req.user.id, b.notifyCalls);
+      lines.setNotifyCalls(inst.id, req.user.id, b.notifyCalls);
       return { ok: true };
     });
 
     /* ═════════════════════════════ Anrufen ═════════════════════════════ */
 
     app.post('/call', async (req): Promise<ThreeCxCallResult> => {
-      const { row, client } = mine(req);
+      const { inst, line, client } = mine(req);
       const b = parse(z.object({ number: z.string().min(1).max(100) }), req.body);
-      const destination = normalizeNumber(b.number, adminConfig.get().plusPrefix);
-      if (destination === row.extension) throw new BadRequestError('Das ist deine eigene Nebenstelle');
+      const destination = normalizeNumber(b.number, inst.plus_prefix);
+      if (destination === line.extension) throw new BadRequestError('Das ist deine eigene Nebenstelle');
 
-      const devices = await client.devices(row.extension);
+      const devices = await client.devices(line.extension);
       if (!devices.length) {
-        throw new AppError(409, 'threecx_no_device', `Für Nebenstelle ${row.extension} ist kein Telefon und keine 3CX-App angemeldet`);
+        throw new AppError(409, 'threecx_no_device', `Für Nebenstelle ${line.extension} ist kein Telefon und keine 3CX-App angemeldet`);
       }
       // Bevorzugtes Gerät, sonst das einzige; bei mehreren ohne Auswahl entscheidet 3CX
-      const device = devices.find((d) => d.device_id === row.device_id) ?? (devices.length === 1 ? devices[0] : undefined);
-      monitor?.noteOutgoing(row.extension, destination);
-      const res = await client.makeCall(row.extension, destination, device?.device_id ?? null);
-      ctx.log.info({ userId: req.user.id, extension: row.extension, status: res.status }, '3CX: Anruf gestartet');
+      const device = devices.find((d) => d.device_id === line.device_id) ?? (devices.length === 1 ? devices[0] : undefined);
+      monitors.get(inst.id)?.noteOutgoing(line.extension, destination);
+      const res = await client.makeCall(line.extension, destination, device?.device_id ?? null);
+      req.log.info({ userId: req.user.id, extension: line.extension, instance: inst.id, status: res.status }, '3CX: Anruf gestartet');
 
       const started = res.status === 200 && !!res.data?.result;
+      const via = userLines(req.user.id).length > 1 ? ` über ${inst.name}` : '';
       return {
         status: started ? 'started' : 'accepted',
         destination,
-        message: started ? `Anruf an ${destination} wird aufgebaut` : `Anruf an ${destination} an 3CX übergeben`,
+        message: started ? `Anruf an ${destination} wird aufgebaut${via}` : `Anruf an ${destination} an 3CX übergeben${via}`,
       };
     });
 
     /** Laufende Gespräche der eigenen Nebenstelle */
     app.get('/calls/active', async (req): Promise<ThreeCxActiveCall[]> => {
-      const { row, client } = mine(req);
-      return activeCalls(client, row.extension);
+      const { line, client } = mine(req);
+      return activeCalls(client, line.extension);
     });
 
     app.post<{ Params: { pid: string } }>('/calls/active/:pid/drop', async (req) => {
-      const { row, client } = mine(req);
+      const { line, client } = mine(req);
       const pid = Number(req.params.pid);
       if (!Number.isInteger(pid)) throw new BadRequestError('Ungültige Gesprächs-ID');
       // Nur eigene Gespräche beenden
-      if (!(await activeCalls(client, row.extension)).some((c) => c.participantId === pid)) throw new AppError(404, 'not_found', 'Gespräch nicht (mehr) vorhanden');
-      await client.drop(row.extension, pid);
+      if (!(await activeCalls(client, line.extension)).some((c) => c.participantId === pid)) throw new AppError(404, 'not_found', 'Gespräch nicht (mehr) vorhanden');
+      await client.drop(line.extension, pid);
       return { ok: true };
     });
 
     /* ═════════════════════════════ Bereich „Telefon“ (Konfigurations-API) ═════════════════════════════ */
 
     app.get('/calls/log', async (req): Promise<ThreeCxCallLog> => {
-      const { row, client } = mine(req);
-      const q = parse(z.object({ days: z.coerce.number().int().min(1).max(90).default(14) }), req.query);
-      return callLog(client, row.extension, q.days);
+      const { line, client } = mine(req);
+      const q = parse(z.object({ days: z.coerce.number().int().min(1).max(90).default(14), instance: z.string().optional() }), req.query);
+      return callLog(client, line.extension, q.days);
     });
 
     app.get('/contacts', async (req): Promise<ThreeCxContact[]> => {
       const { client, cacheKey } = mine(req);
-      const q = parse(z.object({ q: z.string().max(200).default('') }), req.query);
+      const q = parse(z.object({ q: z.string().max(200).default(''), instance: z.string().optional() }), req.query);
       return searchContacts(client, cacheKey, q.q.trim());
     });
 
     app.get('/colleagues', async (req): Promise<ThreeCxColleagueList> => {
-      const { row, client, cacheKey } = mine(req);
-      const q = parse(z.object({ refresh: z.string().optional() }), req.query);
-      return colleagues(client, cacheKey, row.extension, q.refresh === '1');
+      const { line, client, cacheKey } = mine(req);
+      const q = parse(z.object({ refresh: z.string().optional(), instance: z.string().optional() }), req.query);
+      return colleagues(client, cacheKey, line.extension, q.refresh === '1');
     });
 
     app.put('/me/profile', async (req) => {
-      const { row, client, cacheKey } = mine(req);
+      const { line, client, cacheKey } = mine(req);
       const b = parse(z.object({ profile: z.enum(PROFILES) }), req.body);
-      await setMyProfile(client, cacheKey, row.extension, b.profile);
+      await setMyProfile(client, cacheKey, line.extension, b.profile);
       return { ok: true };
     });
   },
 });
+

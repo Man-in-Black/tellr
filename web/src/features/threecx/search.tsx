@@ -1,7 +1,7 @@
-/** Zentrale Suche: Telefonbuch der 3CX-Anlage */
+/** Zentrale Suche: Telefonbuch der gewählten 3CX-Anlage */
 import { Phone } from 'lucide-react';
 import type { ThreeCxContact } from '@tellr/shared';
-import { api } from '@/lib/api';
+import { threecxApi } from './api';
 import { markTerms, searchTerms } from '@/lib/search-match';
 import type { SearchProvider } from '@/modules/types';
 
@@ -10,7 +10,7 @@ export const phonebookSearch: SearchProvider = {
   label: 'Telefonbuch',
   order: 25,
   async search(q, { signal }) {
-    const items = await api<ThreeCxContact[]>('/threecx/contacts', { query: { q }, signal });
+    const items = await threecxApi<ThreeCxContact[]>('/threecx/contacts', { query: { q }, signal });
     const terms = searchTerms(q);
     return items.slice(0, 4).map((c) => ({
       id: String(c.id),

@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Activity, CheckCircle2, HardDrive, Pencil, Plug, Plus, Server, Trash2, XCircle } from 'lucide-react';
+import { Activity, CheckCircle2, HardDrive, Pencil, Plug, Plus, Server, Trash2, Users, XCircle } from 'lucide-react';
 import type { MailcowInstanceInfo } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { can } from '@/lib/permissions';
@@ -26,7 +26,8 @@ import {
   Tabs,
   useConfirm,
 } from '@/components/ui';
-import { instPath, mk, useInstances, useMailboxes, useStatus } from './api';
+import { instPath, mk, useInstances, useMailboxes, useMailcowPrincipals, useStatus } from './api';
+import { AssignmentEditor, assignmentLabel, type Assignment } from '@/features/service-instances/assignment';
 import { AliasesTab, DomainsTab, LinksTab, MailboxesTab, QuarantineTab, SyncJobsTab } from './AdminTabs';
 
 type Tab = 'overview' | 'mailboxes' | 'domains' | 'aliases' | 'quarantine' | 'sync' | 'links';
@@ -130,6 +131,11 @@ export function MailcowAdmin() {
             {canConfig && (
               <>
                 <Badge tone="neutral">Schlüssel {current?.keyHint}</Badge>
+                {current && (
+                  <span className="inline-flex items-center gap-1.5 text-xs text-muted">
+                    <Users className="h-3.5 w-3.5" /> {assignmentLabel(current)}
+                  </span>
+                )}
                 <div className="ml-auto flex flex-wrap gap-2">
                   <Button size="sm" icon={<Activity className="h-3.5 w-3.5" />} onClick={test}>
                     Testen
@@ -258,10 +264,16 @@ function InstanceDialog({ instance, onClose, onSaved }: { instance: MailcowInsta
   const [name, setName] = useState(instance?.name ?? '');
   const [baseUrl, setBaseUrl] = useState(instance?.baseUrl ?? '');
   const [apiKey, setApiKey] = useState('');
+  const principals = useMailcowPrincipals(true);
+  const [assignment, setAssignment] = useState<Assignment>({
+    allUsers: instance?.allUsers ?? true,
+    userIds: instance?.userIds ?? [],
+    groupIds: instance?.groupIds ?? [],
+  });
 
   const save = useMutation({
     mutationFn: async () => {
-      const body = { name, baseUrl, ...(apiKey ? { apiKey } : {}) };
+      const body = { name, baseUrl, ...assignment, ...(apiKey ? { apiKey } : {}) };
       const saved = instance
         ? await api<MailcowInstanceInfo>(instPath(instance.id), { method: 'PATCH', body })
         : await api<MailcowInstanceInfo>('/mailcow/instances', { method: 'POST', body });
@@ -286,6 +298,7 @@ function InstanceDialog({ instance, onClose, onSaved }: { instance: MailcowInsta
       open
       onClose={onClose}
       title={instance ? 'Instanz bearbeiten' : 'mailcow-Instanz verbinden'}
+      size="lg"
       footer={
         <>
           <Button onClick={onClose}>Abbrechen</Button>
@@ -308,6 +321,12 @@ function InstanceDialog({ instance, onClose, onSaved }: { instance: MailcowInsta
         <div className="rounded-xl border border-warning/30 bg-warning/5 px-3 py-2.5 text-xs leading-relaxed text-muted">
           Wichtig: In mailcow muss die IP-Adresse des Tellr-Servers für den API-Zugriff freigegeben sein. Der Schlüssel wird verschlüsselt gespeichert.
         </div>
+        <AssignmentEditor
+          value={assignment}
+          onChange={setAssignment}
+          principals={principals.data}
+          hint="Zugewiesene Benutzer sehen den Server unter „Konto hinzufügen → mailcow“; ihr eigenes Postfach wird dort automatisch für den Self-Service verknüpft. Vom Admin verknüpfte Postfächer gelten unabhängig davon."
+        />
       </div>
     </Modal>
   );

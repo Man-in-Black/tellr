@@ -105,7 +105,7 @@ export async function authRoutes(app: FastifyInstance, ctx: ModuleContext) {
       user,
       // Gäste: nur Chat, Anrufe und Benachrichtigungen (Server sperrt alles andere ohnehin)
       modules: user?.isGuest ? ctx.registry.listModules().filter((m) => GUEST_MODULES.has(m.id)) : ctx.registry.listModules(),
-      accountTypes: user && !user.isGuest ? ctx.registry.listAccountTypes().filter((t) => policies.accountTypeAllowed(t.type)) : [],
+      accountTypes: user && !user.isGuest ? ctx.registry.listAccountTypes(user.id).filter((t) => policies.accountTypeAllowed(t.type)) : [],
       features: user?.isGuest ? guestFeatures(ctx) : { ...ctx.registry.features(), ...(user && placesAvailable() ? { places: true } : {}) },
       vapidPublicKey: (ctx.kv.get<string>('push', 'vapidPublicKey') ?? config.vapid.publicKey) || null,
       publicUrl: config.publicUrl,

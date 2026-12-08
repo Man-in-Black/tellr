@@ -4,13 +4,14 @@ import { startOfDay } from 'date-fns';
 import { PhoneCall, PhoneMissed } from 'lucide-react';
 import { IconButton } from '@/components/ui';
 import { HomeCard, HomeMore, HomeRow } from '@/features/home/HomeCard';
-import { useCallLog, useClickToCall } from './api';
+import { useCallLog, useClickToCall, useThreeCxLine } from './api';
 
 const MAX_ROWS = 6;
 
 export function MissedCallsHomeWidget() {
   const { ready, call } = useClickToCall();
-  const { data, isLoading } = useCallLog(1, ready);
+  const { instanceId } = useThreeCxLine();
+  const { data, isLoading } = useCallLog(instanceId, 1, ready);
   const missed = useMemo(() => {
     const from = startOfDay(new Date()).getTime();
     return (data?.entries ?? []).filter((c) => c.direction === 'missed' && Date.parse(c.start) >= from);

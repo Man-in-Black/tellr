@@ -13,11 +13,14 @@ export const SERVICE_PATH: Record<InstanceService, string> = { paperless: '/pape
 
 /* ───────────────────────────── Gewählte Instanz ───────────────────────────── */
 
-const storageKey = (s: InstanceService) => `tellr.${s}.instance`;
-const current: Partial<Record<InstanceService, string | null>> = {};
+/** Dienste mit Instanzwahl: Paperless, Mail-Archiver, BookStack und 3CX */
+export type InstanceKey = InstanceService | 'threecx';
+
+const storageKey = (s: InstanceKey) => `tellr.${s}.instance`;
+const current: Partial<Record<InstanceKey, string | null>> = {};
 const listeners = new Set<() => void>();
 
-export function getInstance(s: InstanceService): string | null {
+export function getInstance(s: InstanceKey): string | null {
   if (!(s in current)) {
     try {
       current[s] = localStorage.getItem(storageKey(s));
@@ -28,7 +31,7 @@ export function getInstance(s: InstanceService): string | null {
   return current[s] ?? null;
 }
 
-export function setInstance(s: InstanceService, id: string | null) {
+export function setInstance(s: InstanceKey, id: string | null) {
   if (getInstance(s) === id) return;
   current[s] = id;
   try {
@@ -41,7 +44,7 @@ export function setInstance(s: InstanceService, id: string | null) {
 }
 
 /** Gewählte Instanz (reaktiv) – Teil der Query-Keys, damit ein Wechsel neu lädt */
-export function useInstanceId(s: InstanceService): string | null {
+export function useInstanceId(s: InstanceKey): string | null {
   return useSyncExternalStore(
     (cb) => {
       listeners.add(cb);

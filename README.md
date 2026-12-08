@@ -342,7 +342,9 @@ oder per Mehrfachauswahl → „Mit KI einordnen“.
   Automatisch verknüpft wird per E-Mail nur, wenn die Adresse des Tellr-Kontos von der Administration stammt (nicht
   selbst gewählt) und der Anbieter sie nicht als unbestätigt meldet; per SSO neu angelegte Konten gelten nur mit
   `email_verified = true` als bestätigt.
-  **Authentik:** Die mitgelieferte Zuordnung für den Scope `email` („authentik default OAuth Mapping: OpenID 'email'“)
+  **Authentik:** Als Icon der Application (*UI settings → Icon*) passt `<PUBLIC_URL>/app-icon.svg`
+  (oder `/app-icon.png`, 512 × 512 px) – als URL eintragen oder die Datei hochladen.
+  Die mitgelieferte Zuordnung für den Scope `email` („authentik default OAuth Mapping: OpenID 'email'“)
   meldet jede Adresse als `email_verified = false`. Bestehende Tellr-Konten – auch der Administrator aus der
   Ersteinrichtung – werden dann nicht verknüpft; die Anmeldung endet mit `?sso_error=failed`, im Log steht „Der Anbieter
   meldet die E-Mail-Adresse als nicht bestätigt – automatische Verknüpfung abgelehnt“. Abhilfe: unter *Customization →

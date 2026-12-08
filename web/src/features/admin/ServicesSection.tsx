@@ -642,6 +642,10 @@ function SsoCard({ view, draft, field, dirty }: { view: ServiceSettingsView; dra
           <li>
             Applications → <b>Application</b> anlegen und mit dem Provider verknüpfen. Die Issuer-URL ist <code>https://&lt;authentik&gt;/application/o/&lt;slug&gt;/</code>.
           </li>
+          <li>
+            Icon für die Kachel im Benutzerportal (UI settings → Icon): <code>{view.publicUrl}/app-icon.svg</code> als URL eintragen oder die Datei
+            hochladen (als PNG: <code>/app-icon.png</code>).
+          </li>
           <li>Wer Tellr nutzen darf, steuerst du in Authentik über Policy-/Gruppen-Bindungen der Application – oder hier über „Nur Mitglieder der Gruppe“.</li>
           <li>Erst testen, dann bei Bedarf „Anmeldung mit Passwort erlauben“ abschalten.</li>
         </ol>

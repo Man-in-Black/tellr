@@ -12,6 +12,7 @@ import type {
   ThreeCxAssignmentList,
   ThreeCxCallLog,
   ThreeCxCallResult,
+  ThreeCxCallerMatch,
   ThreeCxColleagueList,
   ThreeCxContact,
   ThreeCxLine,
@@ -31,6 +32,7 @@ export const tk = {
   log: (instanceId: string | null, days: number) => ['threecx', 'log', instanceId, days] as const,
   contacts: (instanceId: string | null, q: string) => ['threecx', 'contacts', instanceId, q] as const,
   colleagues: (instanceId: string | null) => ['threecx', 'colleagues', instanceId] as const,
+  caller: (instanceId: string | null, number: string) => ['threecx', 'caller', instanceId, number] as const,
 };
 
 /* ───────────────────────────── Gewählte Anlage ───────────────────────────── */
@@ -80,6 +82,17 @@ export function useThreeCxLine(enabled = true): {
 }
 
 /* ───────────────────────────── Bereich „Telefon“ ───────────────────────────── */
+
+/** Alle Kontakte zu einer Rufnummer (für Gespräche ohne Meldung der Anlage, z. B. ausgehende) */
+export function useCallerMatches(number: string | null, instanceId: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: tk.caller(instanceId, number ?? ''),
+    queryFn: () => threecxApi<ThreeCxCallerMatch[]>('/threecx/caller', { query: { number: number! } }, instanceId),
+    enabled: enabled && !!number,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+}
 
 /** Laufende Gespräche: alle 3 s, solange die Seite sichtbar ist */
 export function useActiveCalls(instanceId: string | null, enabled: boolean) {

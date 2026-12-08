@@ -15,15 +15,25 @@
  * deshalb kurz zurückgehalten; taucht an derselben Nebenstelle ein Bein desselben Anrufs (gleiche CallId
  * oder Gegenstelle) auf, übernimmt es die Meldung samt Schlüssel – die Anrufkarte bleibt offen.
  */
-import type { ThreeCxIncomingCall } from '@tellr/shared';
+import type { ThreeCxCallerMatch, ThreeCxIncomingCall } from '@tellr/shared';
 import { within } from '../../core/contact-search.js';
 import { AppError } from '../../core/errors.js';
 import type { ModuleContext } from '../../core/module.js';
 import { users } from '../../core/users.js';
 import { pushStore } from '../notifications/push.js';
-import { lookupCaller, warmCallerIndex, type CallerInfo } from './caller.js';
+import { lookupCaller, warmCallerIndex } from './caller.js';
 import type { CcParticipant, CcWsMessage, ThreeCxClient } from './client.js';
 import { lines, pbx, type InstanceRow } from './store.js';
+
+/** Treffer der Kontaktsuche übernehmen; der erste liefert Name und Firma der Meldung */
+function applyMatches(call: ThreeCxIncomingCall, matches: ThreeCxCallerMatch[]) {
+  call.matches = matches;
+  const first = matches[0];
+  if (first) {
+    call.name = first.name;
+    call.company = first.company;
+  }
+}
 
 /** Gastkonto? Gäste bekommen keine Anruf-Meldungen und keinen Push */
 const isGuestAccount = (userId: string) => !!users.row(userId)?.is_guest;
@@ -35,8 +45,10 @@ const RECONNECT_EVERY_MS = 50 * 60_000;
 const MAX_BACKOFF_MS = 5 * 60_000;
 /** Nach Click-to-Call aus Tellr klingelt ggf. zuerst das eigene Telefon – das ist kein Anruf an mich */
 const OUTGOING_GRACE_MS = 45_000;
-/** Höchstens so lange auf die Kontaktsuche warten, bevor gemeldet wird */
+/** Höchstens so lange auf die Kontaktsuche warten, bevor gemeldet wird (Treffer danach werden nachgemeldet) */
 const LOOKUP_WAIT_MS = 1_500;
+/** Spätestens dann gilt die Suche als ergebnislos */
+const LOOKUP_MAX_MS = 20_000;
 const WARM_EVERY_MS = 25 * 60_000;
 /** So lange auf ein Nachfolge-Bein warten, bevor „vorbei“/„verpasst“ gemeldet wird (länger als ein Abfragetakt) */
 const HANDOVER_MS = 4_000;
@@ -377,7 +389,10 @@ export class CallMonitor {
     return t;
   }
 
-  /** Erste Meldung: Anrufer in den Kontakten suchen (kurz), dann melden */
+  /**
+   * Erste Meldung: Anrufer in den Kontakten suchen (kurz), dann melden. Dauert die Suche länger,
+   * geht die Meldung ohne Treffer raus und die Treffer kommen nach, solange der Anruf noch läuft.
+   */
   private async announce(t: Tracked) {
     let client: ThreeCxClient;
     let key: string;
@@ -390,15 +405,25 @@ export class CallMonitor {
     const number = t.lookupNumber;
     await Promise.all(
       t.userIds.map(async (userId) => {
-        const info = number ? await within<CallerInfo | null>(lookupCaller(this.ctx, userId, number, client, key), LOOKUP_WAIT_MS, null) : null;
         const call = t.calls.get(userId)!;
-        if (info) {
-          call.name = info.name;
-          call.company = info.company;
+        if (!number) {
+          if (call.state === 'ringing' && this.tracked.get(t.id) === t) this.send(userId, call);
+          return;
         }
-        // Inzwischen angenommen oder vorbei? Dann meldet emit() den neuen Stand
-        if (call.state !== 'ringing' || this.tracked.get(t.id) !== t) return;
-        this.send(userId, call);
+        const lookup = within<ThreeCxCallerMatch[]>(lookupCaller(this.ctx, userId, number, client, key), LOOKUP_MAX_MS, []);
+        const quick = await within<ThreeCxCallerMatch[] | null>(lookup, LOOKUP_WAIT_MS, null);
+        if (quick) applyMatches(call, quick);
+        // Bein noch da (nach einer Übergabe unter neuer ID) und Anruf noch nicht vorbei
+        const live = () => this.tracked.get(t.id) === t && (call.state === 'ringing' || call.state === 'answered');
+        if (live()) {
+          // Klingelt noch: erste Meldung (mit Push); inzwischen angenommen: emit() hat schon gemeldet, Treffer nachreichen
+          if (call.state === 'ringing') this.send(userId, call);
+          else if (quick) this.send(userId, call, false);
+        }
+        if (quick) return;
+        applyMatches(call, await lookup);
+        // Nachmelden ohne erneuten Push
+        if (live()) this.send(userId, call, false);
       }),
     );
   }
@@ -412,10 +437,10 @@ export class CallMonitor {
     }
   }
 
-  private send(userId: string, call: ThreeCxIncomingCall) {
+  private send(userId: string, call: ThreeCxIncomingCall, push = true) {
     if (isGuestAccount(userId)) return;
     this.ctx.bus.publish(userId, { type: 'threecx.call', call: { ...call } });
-    if (call.state !== 'ringing' && call.state !== 'missed') return;
+    if (!push || (call.state !== 'ringing' && call.state !== 'missed')) return;
     if (!this.ctx.registry.modules.some((m) => m.id === 'notifications') || !pushStore.hasSubscriptions(userId)) return;
     const who = call.name ?? call.number ?? 'Unbekannt';
     const details = [call.name ? call.number : null, call.company, call.via ? `über ${call.via}` : null].filter(Boolean).join(' · ');

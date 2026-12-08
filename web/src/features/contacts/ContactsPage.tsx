@@ -26,7 +26,7 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import type { AddressBook, Contact } from '@tellr/shared';
+import type { AddressBook, Contact, ContactInput } from '@tellr/shared';
 import { Avatar, Badge, Button, ColorDot, EmptyState, IconButton, Input, Select, SidebarSheet, Spinner, Tabs, copyText, useConfirm, useContextMenu, type MenuItem } from '@/components/ui';
 import { errorMessage } from '@/lib/api';
 import { useAccountMap, useFeature, useSettings } from '@/lib/queries';
@@ -41,6 +41,11 @@ import { downloadVCard } from './vcard';
 import { TimelineView } from '@/features/timeline/TimelineView';
 
 export { contactKey };
+
+/** Deutsche Mobilfunknummer (015x, 016x, 017x – auch mit +49/0049)? */
+function isMobileNumber(n: string): boolean {
+  return /^(0049|0)1[5-7]/.test(n.replace(/[^\d+]/g, '').replace(/^\+/, '00'));
+}
 
 export function letterOf(name: string): string {
   const ch = name.trim().charAt(0).toLocaleUpperCase('de');
@@ -59,7 +64,7 @@ export default function ContactsPage() {
   const [selected, setSelected] = useState<string | null>(null);
   /** Filter auf eine Firma bzw. einen Kunden (nur in Adressbüchern von Kontaktquellen, z. B. ein CRM) */
   const [company, setCompany] = useState('');
-  const [editor, setEditor] = useState<{ contact?: Contact } | null>(null);
+  const [editor, setEditor] = useState<{ contact?: Contact; initial?: Partial<ContactInput> } | null>(null);
 
   // Mobil: Adressbücher als Schublade, Liste und Details nacheinander
   const isMobile = useIsMobile();
@@ -73,11 +78,18 @@ export default function ContactsPage() {
     return () => clearTimeout(t);
   }, [search]);
 
-  // Sprung aus der zentralen Suche: /contacts?q=<Name>&id=<contactKey> – Kontakt suchen und öffnen
+  // Sprung aus der zentralen Suche: /contacts?q=<Name>&id=<contactKey> – Kontakt suchen und öffnen;
+  // aus der Anrufkarte: /contacts?new=1&phone=<Nummer> – neuen Kontakt mit dieser Nummer anlegen
   const [params, setParams] = useSearchParams();
   useEffect(() => {
     const q = params.get('q');
     const id = params.get('id');
+    if (params.get('new') === '1') {
+      const phone = (params.get('phone') ?? '').trim().slice(0, 50);
+      setParams({}, { replace: true });
+      setEditor({ initial: phone ? { phones: [{ type: isMobileNumber(phone) ? 'mobile' : 'work', number: phone }] } : {} });
+      return;
+    }
     if (q === null && !id) return;
     setBook(null);
     setCompany('');
@@ -393,6 +405,7 @@ export default function ContactsPage() {
       {editor && (
         <ContactEditor
           contact={editor.contact}
+          initial={editor.initial}
           addressBooks={books}
           defaultBook={book}
           accountMap={accountMap}

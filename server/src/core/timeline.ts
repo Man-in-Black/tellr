@@ -107,7 +107,14 @@ interface ContactIndex {
   all: Contact[];
 }
 
-const indexes = new Map<string, { at: number; data: Promise<ContactIndex> }>();
+interface IndexEntry {
+  at: number;
+  data: Promise<ContactIndex>;
+  /** Zuletzt fertig aufgebauter Stand – wird während des Neuaufbaus weiter geliefert */
+  ready: ContactIndex | null;
+}
+
+const indexes = new Map<string, IndexEntry>();
 
 async function allContacts(ctx: ModuleContext, userId: string): Promise<Contact[]> {
   const out: Contact[] = [];
@@ -140,35 +147,61 @@ async function allContacts(ctx: ModuleContext, userId: string): Promise<Contact[
   return out;
 }
 
-function contactIndex(ctx: ModuleContext, userId: string): Promise<ContactIndex> {
-  const cached = indexes.get(userId);
-  if (cached && Date.now() - cached.at < INDEX_TTL) return cached.data;
-  const data = allContacts(ctx, userId).then((all) => {
-    const idx: ContactIndex = { byEmail: new Map(), byPhone: new Map(), byDomain: new Map(), all };
-    const add = (m: Map<string, Contact[]>, k: string, c: Contact) => {
-      const list = m.get(k);
-      if (!list) m.set(k, [c]);
-      else if (!list.includes(c)) list.push(c);
-    };
-    for (const c of all) {
-      for (const e of c.emails) {
-        const a = e.address.trim().toLowerCase();
-        if (!a.includes('@')) continue;
-        add(idx.byEmail, a, c);
-        add(idx.byDomain, domainOf(a), c);
-      }
-      for (const p of c.phones) {
-        const k = phoneKey(p.number);
-        if (k) add(idx.byPhone, k, c);
-      }
+function buildContactIndex(all: Contact[]): ContactIndex {
+  const idx: ContactIndex = { byEmail: new Map(), byPhone: new Map(), byDomain: new Map(), all };
+  const add = (m: Map<string, Contact[]>, k: string, c: Contact) => {
+    const list = m.get(k);
+    if (!list) m.set(k, [c]);
+    else if (!list.includes(c)) list.push(c);
+  };
+  for (const c of all) {
+    for (const e of c.emails) {
+      const a = e.address.trim().toLowerCase();
+      if (!a.includes('@')) continue;
+      add(idx.byEmail, a, c);
+      add(idx.byDomain, domainOf(a), c);
     }
-    return idx;
-  });
-  indexes.set(userId, { at: Date.now(), data });
-  data.catch(() => {
-    if (indexes.get(userId)?.data === data) indexes.delete(userId);
-  });
-  return data;
+    for (const p of c.phones) {
+      const k = phoneKey(p.number);
+      if (k) add(idx.byPhone, k, c);
+    }
+  }
+  return idx;
+}
+
+/** Kontaktindex des Benutzers; abgelaufen → im Hintergrund neu aufbauen und bis dahin den alten Stand liefern */
+function contactIndex(ctx: ModuleContext, userId: string): Promise<ContactIndex> {
+  let entry = indexes.get(userId);
+  if (!entry || Date.now() - entry.at >= INDEX_TTL) {
+    const data = allContacts(ctx, userId).then(buildContactIndex);
+    const next: IndexEntry = { at: Date.now(), data, ready: entry?.ready ?? null };
+    entry = next;
+    indexes.set(userId, next);
+    data.then(
+      (idx) => {
+        next.ready = idx;
+      },
+      () => {
+        if (indexes.get(userId) !== next) return;
+        // Fehlgeschlagen: alten Stand behalten, beim nächsten Zugriff erneut versuchen
+        if (next.ready) next.at = 0;
+        else indexes.delete(userId);
+      },
+    );
+  }
+  return entry.ready ? Promise.resolve(entry.ready) : entry.data;
+}
+
+/** Alle Kontakte des Benutzers mit dieser Rufnummer (Konten mit Kontakten und Kontaktquellen) */
+export async function contactsByPhone(ctx: ModuleContext, userId: string, number: string | null | undefined): Promise<Contact[]> {
+  const k = phoneKey(number);
+  if (!k) return [];
+  return (await contactIndex(ctx, userId)).byPhone.get(k) ?? [];
+}
+
+/** Kontakte im Hintergrund vorladen (z. B. damit die Anrufererkennung nicht warten muss) */
+export function warmContactIndex(ctx: ModuleContext, userId: string) {
+  void contactIndex(ctx, userId).catch(() => undefined);
 }
 
 /* ───────────────────────────── Anfrage auflösen ───────────────────────────── */

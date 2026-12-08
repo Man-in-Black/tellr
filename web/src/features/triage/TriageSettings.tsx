@@ -3,11 +3,12 @@ import { toast } from 'sonner';
 import { AlertTriangle, Inbox, Square } from 'lucide-react';
 import { DEFAULT_TRIAGE_CATEGORIES, getTriageSettings, type AiStatus, type TriageSettings as Settings } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
-import { useAccountsWith, useSettings, useUpdateSettings } from '@/lib/queries';
-import { Button, Checkbox, Field, Select, Switch, Textarea } from '@/components/ui';
+import { useSettings, useUpdateSettings } from '@/lib/queries';
+import { Button, Field, Select, Switch, Textarea } from '@/components/ui';
 import { groupModels, modelLabel } from '@/features/ai/models';
 import { fetchTriageStatus, stopTriage, triageInbox, triageKeys } from './api';
 import { FailedTriage } from './FailedTriage';
+import { TriageAccounts } from './TriageAccounts';
 import { clearTriagePending } from '@/features/mail/triage-pending';
 
 /** Einstellungsseite "KI-Triage" */
@@ -16,7 +17,6 @@ export function TriageSettings() {
   const { settings } = useSettings();
   const update = useUpdateSettings();
   const triage = getTriageSettings(settings);
-  const accounts = useAccountsWith('mail');
   const { data: ai } = useQuery({ queryKey: ['ai', 'status'], queryFn: () => api<AiStatus>('/ai/status'), staleTime: 60_000 });
   const { data: status } = useQuery({
     queryKey: triageKeys.status,
@@ -130,7 +130,10 @@ export function TriageSettings() {
         <p className="mt-2 text-xs text-muted">Die Automatik ordnet nur Mails ein, die neu eingehen. Ältere Mails: „Posteingang jetzt einordnen“ (die 30 neuesten je Konto ohne Einordnung) oder in der Nachrichtenliste über das Sortier-Symbol bzw. bei Mehrfachauswahl „Mit KI einordnen“. Das Modell wird nach jeder Mail entladen und belegt danach keinen Speicher; lässt es sich nicht laden, versucht Tellr es bis zu {status?.maxAttempts ?? 4}-mal mit wachsender Pause. Was danach noch scheitert, landet in der Liste der fehlgeschlagenen Einordnungen und lässt sich dort wiederholen.</p>
       </div>
 
-      <Field label="Modell" hint="Ein kleines, schnelles Modell genügt meist. Leer = Modell des KI-Assistenten.">
+      <Field
+        label="Modell"
+        hint="Ein kleines, schnelles Modell genügt meist. Leer = Modell des KI-Assistenten. Gilt für alle Postfächer, deren KI-Server dieses Modell hat – je Postfach unten abweichend wählbar."
+      >
         <Select value={triage.model ?? ''} onChange={(e) => save({ model: e.target.value || null })}>
           <option value="">Wie KI-Assistent{settings.ai.model || ai?.model ? ` (${settings.ai.model || ai?.model})` : ''}</option>
           {groupModels(models).map((g) =>
@@ -187,27 +190,7 @@ export function TriageSettings() {
         />
       </Field>
 
-      {accounts.length > 1 && (
-        <Field label="Konten" hint="Für abgewählte Konten werden neue Mails nicht automatisch eingeordnet.">
-          <div className="space-y-2">
-            {accounts.map((a) => (
-              <Checkbox
-                key={a.id}
-                className="flex"
-                checked={!triage.excludedAccounts.includes(a.id)}
-                onChange={(v) =>
-                  save({ excludedAccounts: v ? triage.excludedAccounts.filter((id) => id !== a.id) : [...triage.excludedAccounts, a.id] })
-                }
-                label={
-                  <span>
-                    {a.name} <span className="text-muted">({a.email})</span>
-                  </span>
-                }
-              />
-            ))}
-          </div>
-        </Field>
-      )}
+      <TriageAccounts triage={triage} save={(patch) => save(patch)} />
     </div>
   );
 }

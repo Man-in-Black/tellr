@@ -1,12 +1,16 @@
 import type { QueryClient } from '@tanstack/react-query';
-import type { MessageSummary, TriageFailure, TriageInfo, TriagePriority, TriageRunResult, TriageStatus } from '@tellr/shared';
+import type { MessageSummary, TriageAccountInfo, TriageFailure, TriageInfo, TriagePriority, TriageRunResult, TriageStatus } from '@tellr/shared';
 import { api } from '@/lib/api';
 import { patchMessages, type MessageRef } from '@/features/mail/api';
 
 export const triageKeys = {
   status: ['triage', 'status'] as const,
   failed: ['triage', 'failed'] as const,
+  accounts: ['triage', 'accounts'] as const,
 };
+
+/** KI-Server und Modell je Postfach (Kontenliste der Einstellungen) */
+export const fetchTriageAccounts = () => api<TriageAccountInfo[]>('/triage/accounts');
 
 export type TriageStatusResponse = TriageStatus & { stats: { total: number; byPriority: Record<string, number> } };
 

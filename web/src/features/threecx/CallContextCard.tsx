@@ -1,5 +1,6 @@
 /**
- * Anruf-Karte mit Kontext: bei eingehenden Anrufen kompakt die letzte Mail, der nächste Termin und offene
+ * Anruf-Karte mit Kontext: bei eingehenden Anrufen alle Kontakte mit der Nummer (auf die man Zugriff hat;
+ * keiner → „Als Kontakt anlegen“), kompakt die letzte Mail, der nächste Termin und offene
  * Vorgänge (z. B. Tickets) der anrufenden Person – über den Kontakt-Zeitstrahl – sowie „Zeit für das
  * Gespräch buchen“ (startet einen Timer der Zeiterfassung). Nach dem Auflegen fragt der CallService,
  * ob der Timer gestoppt werden soll.
@@ -12,13 +13,14 @@ import { useEffect, useMemo, useState, useSyncExternalStore, type PointerEvent a
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
-import { ChevronDown, Clock, GripHorizontal, History, PanelTopOpen, Phone, PhoneIncoming, X } from 'lucide-react';
-import type { ThreeCxIncomingCall, TimelineItem, TtStartInput } from '@tellr/shared';
+import { ChevronDown, Clock, GripHorizontal, History, PanelTopOpen, Phone, PhoneIncoming, UserPlus, UserRound, X } from 'lucide-react';
+import type { ThreeCxCallerMatch, ThreeCxIncomingCall, TimelineItem, TtStartInput } from '@tellr/shared';
 import { Button, Dropdown, Spinner, type MenuItem } from '@/components/ui';
-import { useFeature } from '@/lib/queries';
+import { useAccountMap, useFeature } from '@/lib/queries';
 import { cn } from '@/lib/utils';
 import { canOpenTimeline, openTimeline, useTimeline } from '@/features/timeline/api';
-import { useThreeCxLine } from './api';
+import { contactKey, useAddressBooks } from '@/features/contacts/api';
+import { useCallerMatches, useThreeCxLine } from './api';
 import { formatItemDate, itemDate, useOpenItem } from '@/features/timeline/items';
 import { useEntryActions, useMasterData, useRecent } from '@/features/timetrack/api';
 
@@ -303,6 +305,7 @@ export function CallContextCard({ callKey }: { callKey: string }) {
         </button>
       </div>
 
+      <CallerMatches call={call} />
       {withContext && <CallContext call={call} />}
 
       <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
@@ -356,9 +359,10 @@ export function ActiveCallContext({ participantId, number, name }: { participant
     [known, participantId, number, name, line?.instanceId, line?.instanceName],
   );
   const withContext = timeline && !call.internal && !!call.number;
-  if (!withContext && !timetrack) return null;
+  if (!withContext && !timetrack && (call.internal || !call.number)) return null;
   return (
     <div className="mt-2">
+      <CallerMatches call={call} />
       {withContext && <CallContext call={call} />}
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         <TimerButton call={call} />
@@ -373,6 +377,93 @@ export function ActiveCallContext({ participantId, number, name }: { participant
           </Button>
         )}
       </div>
+    </div>
+  );
+}
+
+/* ───────────── Kontakte zur Nummer ───────────── */
+
+const SHOWN_MATCHES = 3;
+
+/**
+ * Alle Kontakte mit der Nummer des Anrufers, auf die man Zugriff hat (Klick öffnet den Kontakt); keiner →
+ * „Als Kontakt anlegen“. Die Treffer kommen mit der Meldung der Anlage; fehlen sie noch (Suche läuft,
+ * ausgehender Anruf), fragt die Karte selbst nach.
+ */
+function CallerMatches({ call }: { call: ThreeCxIncomingCall }) {
+  const navigate = useNavigate();
+  const lookup = !call.internal && !!call.number;
+  const fetched = useCallerMatches(call.number, call.instanceId || null, lookup && call.matches === undefined);
+  const { data: booksData } = useAddressBooks();
+  const accountMap = useAccountMap();
+  const [all, setAll] = useState(false);
+  const books = booksData?.addressBooks ?? [];
+  const matches = call.matches ?? fetched.data;
+
+  if (!lookup) return null;
+  if (!matches) {
+    if (!fetched.isLoading) return null;
+    return (
+      <div className="mt-2 flex items-center gap-2 text-xs text-muted">
+        <Spinner className="h-3 w-3" /> Kontakte werden gesucht …
+      </div>
+    );
+  }
+  if (!matches.length) {
+    if (!books.some((b) => !b.readOnly)) return null;
+    return (
+      <div className="mt-2 flex items-center justify-between gap-2 text-xs text-muted">
+        <span className="min-w-0 truncate">Kein Kontakt mit dieser Nummer</span>
+        <Button size="sm" variant="ghost" icon={<UserPlus className="h-3.5 w-3.5" />} onClick={() => navigate(`/contacts?new=1&phone=${encodeURIComponent(call.number!)}`)}>
+          Als Kontakt anlegen
+        </Button>
+      </div>
+    );
+  }
+
+  /** Herkunft: Konto bzw. Kontaktquelle (bei mehreren Adressbüchern mit Adressbuch) oder 3CX-Telefonbuch */
+  const origin = (m: ThreeCxCallerMatch) => {
+    if (!m.contact) return '3CX-Telefonbuch';
+    const { accountId, addressBookId } = m.contact;
+    const own = books.filter((b) => b.accountId === accountId);
+    const book = own.find((b) => b.id === addressBookId);
+    return [book?.sourceName ?? accountMap.get(accountId)?.name, own.length > 1 ? book?.name : null].filter(Boolean).join(' · ');
+  };
+  const shown = all ? matches : matches.slice(0, SHOWN_MATCHES);
+  return (
+    <div className="mt-2 rounded-lg bg-surface-2 p-2 text-xs">
+      <div className="text-muted">{matches.length === 1 ? 'Kontakt' : `Kontakte (${matches.length})`}</div>
+      {shown.map((m, i) => {
+        const hint = [m.company, origin(m)].filter(Boolean).join(' · ');
+        const row = (
+          <>
+            <UserRound className="h-3 w-3 shrink-0 self-center text-muted" aria-hidden />
+            <span className="min-w-0 truncate font-medium">{m.name}</span>
+            {hint && <span className="min-w-0 flex-1 truncate text-muted">{hint}</span>}
+          </>
+        );
+        const contact = m.contact;
+        return contact ? (
+          <button
+            key={i}
+            type="button"
+            title="Kontakt öffnen"
+            onClick={() => navigate(`/contacts?q=${encodeURIComponent(m.name)}&id=${encodeURIComponent(contactKey(contact))}`)}
+            className="flex w-full min-w-0 items-baseline gap-1.5 text-left hover:underline"
+          >
+            {row}
+          </button>
+        ) : (
+          <div key={i} className="flex min-w-0 items-baseline gap-1.5">
+            {row}
+          </div>
+        );
+      })}
+      {matches.length > SHOWN_MATCHES && (
+        <button type="button" onClick={() => setAll((v) => !v)} className="mt-0.5 text-muted hover:text-fg hover:underline">
+          {all ? 'Weniger zeigen' : `+ ${matches.length - SHOWN_MATCHES} weitere`}
+        </button>
+      )}
     </div>
   );
 }

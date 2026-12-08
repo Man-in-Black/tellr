@@ -21,6 +21,7 @@ import type {
   ThreeCxAutoAssignResult,
   ThreeCxCallLog,
   ThreeCxCallResult,
+  ThreeCxCallerMatch,
   ThreeCxColleagueList,
   ThreeCxContact,
   ThreeCxInstanceAdmin,
@@ -39,6 +40,7 @@ import { users } from '../../core/users.js';
 import { addressInScope, requirePermission, requireUserInScope, tenantScope } from '../../routes/admin.js';
 import { parse } from '../../routes/util.js';
 import { normalizeExtension, normalizeNumber, normalizeThreeCxUrl } from './client.js';
+import { lookupCaller } from './caller.js';
 import { activeCalls, callLog, colleagues, searchContacts, setMyProfile } from './directory.js';
 import { CallMonitor } from './monitor.js';
 import { delegatedKey, lines, migrateLegacy, migrations, moduleSwitch, pbx, userLines, type InstanceRow, type UserLine } from './store.js';
@@ -512,6 +514,14 @@ export default defineModule({
       const { client, cacheKey } = mine(req);
       const q = parse(z.object({ q: z.string().max(200).default(''), instance: z.string().optional() }), req.query);
       return searchContacts(client, cacheKey, q.q.trim());
+    });
+
+    /** Kontakte zu einer Rufnummer (alle, auf die man Zugriff hat) – für Gespräche ohne Meldung, z. B. ausgehende */
+    app.get('/caller', async (req): Promise<ThreeCxCallerMatch[]> => {
+      const { client, cacheKey } = mine(req);
+      const q = parse(z.object({ number: z.string().trim().min(1).max(50), instance: z.string().optional() }), req.query);
+      if (!monitorCtx) return [];
+      return lookupCaller(monitorCtx, req.user.id, q.number, client, cacheKey);
     });
 
     app.get('/colleagues', async (req): Promise<ThreeCxColleagueList> => {

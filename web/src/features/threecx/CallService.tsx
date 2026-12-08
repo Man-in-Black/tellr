@@ -69,6 +69,7 @@ export function CallService() {
     const c = e.call;
     const toastId = `threecx-${c.key}`;
     const url = '/phone';
+    const prev = getCallState(c.key);
     setCallState(c);
     // Laufende Gespräche und Anrufliste im Bereich „Telefon“ auffrischen
     void qc.invalidateQueries({ queryKey: tk.active(c.instanceId) });
@@ -101,6 +102,11 @@ export function CallService() {
       return;
     }
 
+    // Nachmeldung zu einem schon klingelnden Anruf (z. B. Kontakttreffer): nur aktualisieren – die Karte liest
+    // den neuen Stand selbst, der Hinweis wird ersetzt; kein zweites Klingeln, keine zweite Systembenachrichtigung
+    const update = c.state === 'ringing' && prev === 'ringing';
+    if (update && rich) return;
+
     const missed = c.state === 'missed';
     if (missed) {
       stopRinging(c.key);
@@ -114,7 +120,7 @@ export function CallService() {
 
     // Systembenachrichtigung, wenn man das Fenster nicht im Blick hat; mit Web Push auf diesem
     // Gerät zeigt sie bei verborgenem Fenster der Service Worker (sonst doppelt)
-    if (settings.notifications.desktop) {
+    if (settings.notifications.desktop && !update) {
       const opts = { body, tag: toastId, requireInteraction: !missed };
       if (document.hidden) {
         void pushActiveHere().then((push) => {
@@ -139,6 +145,7 @@ export function CallService() {
         action: missed && callBack ? { label: 'Zurückrufen', onClick: callBack } : { label: 'Telefon', onClick: () => navigate(url) },
       });
     }
+    if (update) return;
     if (!missed && settings.notifications.sound) startRinging(c.key);
     else if (missed && settings.notifications.sound) playBeep();
   });

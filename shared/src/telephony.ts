@@ -190,6 +190,19 @@ export interface ThreeCxIncomingCall {
   /** Über Warteschlange oder Ringgruppe zugestellt (deren Nummer bzw. Name) */
   via: string | null;
   at: string;
+  /**
+   * Alle Kontakte mit dieser Rufnummer, auf die der Benutzer Zugriff hat (Konten, Kontaktquellen,
+   * 3CX-Telefonbuch). Fehlt, solange die Suche noch läuft (wird dann nachgemeldet) und bei internen Anrufen.
+   */
+  matches?: ThreeCxCallerMatch[];
+}
+
+/** Kontakt, dessen Rufnummer zum Anruf passt */
+export interface ThreeCxCallerMatch {
+  name: string;
+  company: string | null;
+  /** Tellr-Kontakt (Konto bzw. Kontaktquelle und Adressbuch) – fehlt bei Treffern aus dem 3CX-Telefonbuch */
+  contact?: { accountId: string; addressBookId: string; id: string };
 }
 
 /** Laufendes Gespräch der eigenen Nebenstelle */

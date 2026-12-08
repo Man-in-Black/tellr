@@ -59,6 +59,7 @@ function Section({ title, children, action }: { title: string; children: ReactNo
 /** Dialog zum Anlegen/Bearbeiten eines Kontakts. */
 export function ContactEditor({
   contact,
+  initial,
   addressBooks,
   defaultBook,
   accountMap,
@@ -66,6 +67,8 @@ export function ContactEditor({
   onSaved,
 }: {
   contact?: Contact;
+  /** Vorbelegung eines neuen Kontakts (z. B. die Nummer eines Anrufers) */
+  initial?: Partial<ContactInput>;
   addressBooks: AddressBook[];
   defaultBook?: BookSelection | null;
   accountMap: Map<string, AccountInfo>;
@@ -73,7 +76,7 @@ export function ContactEditor({
   onSaved?: (c: Contact) => void;
 }) {
   const qc = useQueryClient();
-  const [v, setV] = useState<ContactInput>(() => (contact ? fromContact(contact) : emptyInput()));
+  const [v, setV] = useState<ContactInput>(() => (contact ? fromContact(contact) : { ...emptyInput(), ...initial }));
   const writable = addressBooks.filter((b) => !b.readOnly);
   const [book, setBook] = useState<string>(() => {
     if (contact) return bookKey({ accountId: contact.accountId, id: contact.addressBookId });

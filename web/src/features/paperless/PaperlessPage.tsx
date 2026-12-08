@@ -13,9 +13,11 @@ import { api, apiUrl, errorMessage } from '@/lib/api';
 import { cn, escapeHtml } from '@/lib/utils';
 import { Button, Card, Dropdown, EmptyState, IconButton, Input, Select, Skeleton, Tabs, copyText, useContextMenu, type MenuItem } from '@/components/ui';
 import { openCompose } from '@/features/mail/compose-api';
-import { documentLink, previewUrl, usePaperlessConfig, usePaperlessMeta, usePaperlessSearch, usePaperlessStatus } from './api';
+import { documentLink, paperlessApi, paperlessUrl, previewUrl, usePaperlessConfig, usePaperlessMeta, usePaperlessSearch, usePaperlessStatus } from './api';
+import { InstanceSwitcher, useInstanceFromUrl } from '@/features/service-instances/components';
 import { DocumentRow, formatDate, TagBadges, usePaperlessNames, type PaperlessNames } from './components';
 import { PaperlessSetup } from './PaperlessSettings';
+import { paperlessTexts } from './texts';
 
 const PAGE_SIZE = 25;
 
@@ -28,6 +30,7 @@ const SORTS: { value: PaperlessSort | ''; label: string }[] = [
 ];
 
 export function PaperlessPage() {
+  useInstanceFromUrl('paperless');
   const { data: config, isLoading } = usePaperlessConfig();
   if (isLoading) {
     return (
@@ -85,7 +88,7 @@ function PaperlessBrowser({ baseUrl }: { baseUrl: string | null }) {
     return [
       { label: 'Anzeigen', icon: <Eye />, onClick: () => set({ id: doc.id }, false) },
       ...(baseUrl ? [{ label: 'In Paperless öffnen', icon: <ExternalLink />, onClick: () => window.open(documentLink(baseUrl, doc.id), '_blank', 'noopener,noreferrer') }] : []),
-      { label: 'Herunterladen', icon: <Download />, onClick: () => triggerDownload(apiUrl(`/paperless/documents/${doc.id}/download`)) },
+      { label: 'Herunterladen', icon: <Download />, onClick: () => triggerDownload(paperlessUrl(`/paperless/documents/${doc.id}/download`)) },
       { divider: true, label: '' },
       { label: 'Als Anhang mailen', icon: <Paperclip />, onClick: () => run(() => mailDocAttachment(doc, false)) },
       { label: 'Link mailen (7 Tage gültig)', icon: <Link2 />, onClick: () => run(() => mailDocLink(doc, 7), 'Freigabelink fehlgeschlagen: ') },
@@ -106,7 +109,8 @@ function PaperlessBrowser({ baseUrl }: { baseUrl: string | null }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [input]);
 
-  const { data: status } = usePaperlessStatus(true);
+  const { data: config } = usePaperlessConfig();
+  const { data: status } = usePaperlessStatus(config?.active?.id ?? '', !!config?.active);
   const meta = usePaperlessMeta(true);
   const names = usePaperlessNames(meta.data);
   const search = usePaperlessSearch({ q: q || undefined, sort: sort || undefined, correspondent, documentType, tag, page, pageSize: PAGE_SIZE }, true);
@@ -155,6 +159,10 @@ function PaperlessBrowser({ baseUrl }: { baseUrl: string | null }) {
               <X className="h-4 w-4" />
             </IconButton>
           )}
+        </div>
+
+        <div className="px-5 pb-3">
+          <InstanceSwitcher texts={paperlessTexts} className="w-full" onChange={() => setParams(new URLSearchParams())} />
         </div>
 
         <div className="space-y-5 px-3 pb-6">
@@ -290,13 +298,13 @@ function PaperlessBrowser({ baseUrl }: { baseUrl: string | null }) {
 
 /** Neue Mail mit dem Dokument als Anhang */
 async function mailDocAttachment(d: Pick<PaperlessDocument, 'id' | 'title'>, original: boolean) {
-  const up = await api<UploadInfo>(`/paperless/documents/${d.id}/attach`, { method: 'POST', body: { original } });
+  const up = await paperlessApi<UploadInfo>(`/paperless/documents/${d.id}/attach`, { method: 'POST', body: { original } });
   openCompose({ subject: d.title, attachments: [{ uploadId: up.id, filename: up.filename, contentType: up.contentType }] });
 }
 
 /** Neue Mail mit Freigabelink */
 async function mailDocLink(d: Pick<PaperlessDocument, 'id' | 'title'>, expiresDays: number | null) {
-  const link = await api<PaperlessShareLink>(`/paperless/documents/${d.id}/share`, { method: 'POST', body: { expiresDays } });
+  const link = await paperlessApi<PaperlessShareLink>(`/paperless/documents/${d.id}/share`, { method: 'POST', body: { expiresDays } });
   const until = link.expires ? ` (gültig bis ${formatDate(link.expires)})` : '';
   openCompose({ subject: d.title, html: `<p></p><p>📎 <a href="${escapeHtml(link.url)}">${escapeHtml(d.title)}</a>${escapeHtml(until)}</p>` });
 }
@@ -311,7 +319,7 @@ function triggerDownload(url: string) {
 function DocumentView({ id, names, baseUrl, onClose }: { id: number; names: PaperlessNames; baseUrl: string | null; onClose: () => void }) {
   const doc = useQuery({
     queryKey: ['paperless', 'document', id],
-    queryFn: () => api<PaperlessDocumentDetail>(`/paperless/documents/${id}`),
+    queryFn: () => paperlessApi<PaperlessDocumentDetail>(`/paperless/documents/${id}`),
     retry: false,
   });
   const [tab, setTab] = useState<'preview' | 'text'>('preview');
@@ -414,8 +422,8 @@ function DocumentView({ id, names, baseUrl, onClose }: { id: number; names: Pape
             </Button>
           }
           items={[
-            { label: hasArchive ? 'Archiv-PDF' : 'Datei', icon: <Download />, onClick: () => triggerDownload(apiUrl(`/paperless/documents/${d.id}/download`)) },
-            ...(hasArchive ? [{ label: 'Original', icon: <FileText />, onClick: () => triggerDownload(apiUrl(`/paperless/documents/${d.id}/download`, { original: 1 })) }] : []),
+            { label: hasArchive ? 'Archiv-PDF' : 'Datei', icon: <Download />, onClick: () => triggerDownload(paperlessUrl(`/paperless/documents/${d.id}/download`)) },
+            ...(hasArchive ? [{ label: 'Original', icon: <FileText />, onClick: () => triggerDownload(paperlessUrl(`/paperless/documents/${d.id}/download`, { original: 1 })) }] : []),
           ]}
         />
         {baseUrl && (
@@ -465,7 +473,7 @@ function DocumentView({ id, names, baseUrl, onClose }: { id: number; names: Pape
               </object>
             ) : (
               <div className="flex flex-col items-center gap-3 py-8 text-sm text-muted">
-                <img src={apiUrl(`/paperless/documents/${d.id}/thumb`)} alt="" className="max-h-96 rounded-lg border border-border" />
+                <img src={paperlessUrl(`/paperless/documents/${d.id}/thumb`)} alt="" className="max-h-96 rounded-lg border border-border" />
                 Für dieses Dokument gibt es keine PDF-Fassung – über „Herunterladen“ das Original laden.
               </div>
             )

@@ -405,12 +405,16 @@ Details zur Einrichtung: [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
 
 - **mailcow:** Im Admin-Bereich die mailcow-Instanz mit einem **Read-Write-API-Key** hinterlegen
   (in mailcow: *Konfiguration → Zugang → API*, Tellr-IP freischalten).
-- **Mail-Archiver:** API im Archiver aktivieren (`Api__Enabled=true`), Basis-URL im Admin-Bereich setzen,
-  jeder Benutzer hinterlegt seinen persönlichen API-Schlüssel unter *Einstellungen → Mail-Archiv*.
-- **Paperless-ngx:** Basis-URL unter *Admin → Paperless* setzen (oder `PAPERLESS_URL`), jeder Benutzer hinterlegt
-  seinen API-Token aus Paperless (*Mein Profil → API-Auth-Token*) unter *Einstellungen → Paperless*.
-- **BookStack:** Basis-URL unter *Admin → BookStack* setzen (oder `BOOKSTACK_URL`), jeder Benutzer hinterlegt
-  Token-ID und Secret aus BookStack (*Mein Konto → Zugriff & Sicherheit → API-Token*) unter *Einstellungen → BookStack*.
+- **Mail-Archiver:** API im Archiver aktivieren (`Api__Enabled=true`), unter *Admin → Mail-Archiver* eine oder mehrere
+  Instanzen anlegen und allen, einzelnen Benutzern oder Gruppen zuweisen; jeder Benutzer hinterlegt je Instanz seinen
+  persönlichen API-Schlüssel unter *Einstellungen → Mail-Archiv*.
+- **Paperless-ngx:** Instanzen unter *Admin → Paperless* anlegen und zuweisen (`PAPERLESS_URL` legt beim ersten Start eine
+  Instanz „Standard“ für alle an), jeder Benutzer hinterlegt je Instanz seinen API-Token aus Paperless
+  (*Mein Profil → API-Auth-Token*) unter *Einstellungen → Paperless*.
+- **BookStack:** Instanzen unter *Admin → BookStack* anlegen und zuweisen (oder `BOOKSTACK_URL`), jeder Benutzer hinterlegt
+  je Instanz Token-ID und Secret aus BookStack (*Mein Konto → Zugriff & Sicherheit → API-Token*) unter *Einstellungen → BookStack*.
+- Bei allen drei können Benutzer zusätzlich **eigene Instanzen** verbinden (nur für sie sichtbar); bei mehreren
+  eingerichteten Instanzen wählen sie in den Bereichen und Dialogen, mit welcher sie arbeiten.
 
 ## Team-Chat
 

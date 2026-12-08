@@ -9,7 +9,9 @@ import type { PaperlessUploadResult } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { Badge, Button, Field, Input, Modal, Select, Skeleton } from '@/components/ui';
 import type { AttachmentExtensionProps } from '@/features/mail/extension-types';
-import { trackPaperlessTask, usePaperlessConfig, usePaperlessMeta } from './api';
+import { paperlessApi, trackPaperlessTask, usePaperlessConfig, usePaperlessMeta } from './api';
+import { paperlessTexts } from './texts';
+import { InstanceSwitcher } from '@/features/service-instances/components';
 
 const stripExt = (name: string) => name.replace(/\.[a-z0-9]{1,5}$/i, '');
 
@@ -27,7 +29,7 @@ function SaveDialog({ attachment, msgRef, onClose }: AttachmentExtensionProps & 
   const submit = async () => {
     setSending(true);
     try {
-      const r = await api<PaperlessUploadResult>('/paperless/upload-attachment', {
+      const r = await paperlessApi<PaperlessUploadResult>('/paperless/upload-attachment', {
         method: 'POST',
         body: {
           mail: { accountId: msgRef.accountId, folderId: msgRef.folderId, messageId: msgRef.id, attachmentId: attachment.id },
@@ -72,6 +74,19 @@ function SaveDialog({ attachment, msgRef, onClose }: AttachmentExtensionProps & 
           void submit();
         }}
       >
+        {(config?.ready.length ?? 0) > 1 && (
+          <Field label="Instanz">
+            <InstanceSwitcher
+              texts={paperlessTexts}
+              className="h-9 w-full"
+              onChange={() => {
+                setCorrespondent(null);
+                setDocumentType(null);
+                setTags([]);
+              }}
+            />
+          </Field>
+        )}
         <Field label="Titel" hint="Leer = Paperless vergibt den Titel selbst">
           <Input value={title} onChange={(e) => setTitle(e.target.value)} autoFocus />
         </Field>

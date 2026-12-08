@@ -33,13 +33,16 @@ import { errorMessage } from '@/lib/api';
 import { cn, colorFromString, parseAddressList } from '@/lib/utils';
 import { Avatar, Badge, Button, EmptyState, IconButton, Input, Kbd, Select, Skeleton, Tabs, copyText, useContextMenu, type MenuItem } from '@/components/ui';
 import { ak, emlUrl, fetchArchiverEmail, formatArchiveDate, useArchiverAccounts, useArchiverConfig, useArchiverFolders, useArchiverSearch, useArchiverStatus } from './api';
+import { InstanceSwitcher, useInstanceFromUrl } from '@/features/service-instances/components';
 import { ArchiveMessage, forwardArchived, replyToArchived } from './ArchiveMessage';
 import { ArchiveSetupCard } from './ArchiveSettings';
+import { archiveTexts } from './texts';
 
 type Dir = 'all' | 'incoming' | 'outgoing';
 const PAGE_SIZE = 25;
 
 export function ArchivePage() {
+  useInstanceFromUrl('mailarchiver');
   const { data: config, isLoading } = useArchiverConfig();
 
   if (isLoading) {
@@ -135,7 +138,8 @@ function ArchiveBrowser() {
     sortOrder,
   };
 
-  const { data: status } = useArchiverStatus(true);
+  const { data: config } = useArchiverConfig();
+  const { data: status } = useArchiverStatus(config?.active?.id ?? '', !!config?.active);
   const { data: accounts, error: accError } = useArchiverAccounts(true);
   const search = useArchiverSearch(query, true);
   const result = search.data;
@@ -167,6 +171,10 @@ function ArchiveBrowser() {
               <X className="h-4 w-4" />
             </IconButton>
           )}
+        </div>
+
+        <div className="px-5 pb-3">
+          <InstanceSwitcher texts={archiveTexts} className="w-full" onChange={() => setParams(new URLSearchParams())} />
         </div>
 
         <div className="space-y-5 px-3 pb-6">

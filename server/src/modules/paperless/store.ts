@@ -1,11 +1,10 @@
-/** Konfiguration: Admin-Standard (URL, aktiv) und persönliche API-Tokens der Benutzer. */
-import { delegatedTarget } from '../../core/delegated-target.js';
-import type { PaperlessAdminConfig, PaperlessUserConfig } from '@tellr/shared';
-import { getDb, kv } from '../../core/db.js';
-import { decrypt, encrypt } from '../../core/crypto.js';
+/**
+ * Paperless-Instanzen (Administration: anlegen + Benutzern/Gruppen zuweisen) und persönliche API-Tokens je Instanz –
+ * siehe core/service-instances.ts. Die Tabelle paperless_credentials ist nur noch Quelle der einmaligen Übernahme.
+ */
 import { AppError } from '../../core/errors.js';
-import { sameOrigin } from '../../core/http.js';
-import { PaperlessClient } from './client.js';
+import { serviceInstances } from '../../core/service-instances.js';
+import { normalizePaperlessUrl, PaperlessClient } from './client.js';
 
 export const migrations = [
   {
@@ -36,103 +35,32 @@ export const migrations = [
   },
 ];
 
-interface CredRow {
-  user_id: string;
-  base_url: string | null;
-  /** Adresse, unter der die Zugangsdaten gespeichert wurden (nur dorthin werden sie gesendet) */
-  token_url: string | null;
-  token_enc: string;
-}
-
-export const adminConfig = {
-  get(): PaperlessAdminConfig {
-    const stored = kv.get<Partial<PaperlessAdminConfig>>('paperless', 'admin');
-    const envUrl = process.env.PAPERLESS_URL ?? '';
-    return {
-      enabled: stored?.enabled ?? !!envUrl,
-      baseUrl: stored?.baseUrl ?? envUrl,
-    };
-  },
-  set(cfg: PaperlessAdminConfig) {
-    kv.set('paperless', 'admin', cfg);
-  },
-};
-
-const disabled = () => new AppError(403, 'paperless_disabled', 'Die Paperless-Anbindung ist vom Administrator deaktiviert');
-
-export const credentials = {
-  row(userId: string): CredRow | undefined {
-    return getDb().prepare('SELECT * FROM paperless_credentials WHERE user_id = ?').get(userId) as CredRow | undefined;
-  },
-
-  /** Adresse, an die die Anfragen des Benutzers gehen (eigene oder Admin-URL) */
-  effectiveUrl(r: CredRow | undefined): string {
-    return r?.base_url || adminConfig.get().baseUrl;
-  },
-
-  /** Darf der gespeicherte Token an diese Adresse? Nur an die Origin, unter der er gespeichert wurde. */
-  usableAt(r: CredRow | undefined, url: string): boolean {
-    return !!r && sameOrigin(r.token_url, url);
-  },
-
-  info(userId: string): PaperlessUserConfig {
-    const admin = adminConfig.get();
-    const r = this.row(userId);
-    const token = r ? decrypt(r.token_enc) : null;
-    return {
-      enabled: admin.enabled,
-      // Nach einer Adressänderung (z. B. durch den Admin) gilt der Token als nicht eingerichtet → neu eingeben
-      configured: !!r && this.usableAt(r, this.effectiveUrl(r)),
-      baseUrl: r?.base_url || admin.baseUrl || null,
-      overrideUrl: r?.base_url || null,
-      defaultBaseUrl: admin.baseUrl || null,
-      tokenHint: token ? `${token.slice(0, 4)}…${token.slice(-4)}` : null,
-    };
-  },
-
-  /** tokenUrl: Adresse, gegen die der Token geprüft wurde (an sie ist er ab jetzt gebunden) */
-  save(userId: string, token: string, baseUrl: string | null, tokenUrl: string) {
-    getDb()
-      .prepare(
-        `INSERT INTO paperless_credentials (user_id, base_url, token_enc, token_url) VALUES (?, ?, ?, ?)
-         ON CONFLICT(user_id) DO UPDATE SET base_url = excluded.base_url, token_enc = excluded.token_enc,
-           token_url = excluded.token_url, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
-      )
-      .run(userId, baseUrl, encrypt(token), tokenUrl);
-  },
-
-  /** Einmalig: Bestand ohne Bindung (Admin-URL nur aus der Umgebung) an die aktuelle Admin-URL binden */
-  bindLegacy() {
-    if (kv.get<boolean>('paperless', 'token_url_bound')) return;
-    const url = adminConfig.get().baseUrl;
-    if (url) getDb().prepare('UPDATE paperless_credentials SET token_url = ? WHERE token_url IS NULL AND base_url IS NULL').run(url);
-    kv.set('paperless', 'token_url_bound', true);
-  },
-
-  token(userId: string): string | undefined {
-    const r = this.row(userId);
-    return r ? decrypt(r.token_enc) : undefined;
-  },
-
-  delete(userId: string) {
-    getDb().prepare('DELETE FROM paperless_credentials WHERE user_id = ?').run(userId);
-  },
-
-  /** API-Client des Benutzers (wirft verständliche Fehler, wenn nicht eingerichtet) */
-  client(userId: string): PaperlessClient {
-    const admin = adminConfig.get();
-    if (!admin.enabled) throw disabled();
-    const r = this.row(userId);
-    if (!r) throw new AppError(409, 'paperless_not_configured', 'Bitte zuerst einen Paperless-API-Token hinterlegen (Einstellungen → Paperless)');
-    const url = r.base_url || admin.baseUrl;
-    if (!url) throw new AppError(409, 'paperless_not_configured', 'Keine URL von Paperless konfiguriert');
-    // Token nie an eine andere Adresse senden als die, unter der er gespeichert wurde (z. B. nach Änderung der Admin-URL)
-    if (!this.usableAt(r, url)) {
-      throw new AppError(409, 'paperless_not_configured', 'Die Adresse von Paperless hat sich geändert – bitte den API-Token unter „Einstellungen → Paperless“ erneut eingeben');
+export const paperless = serviceInstances<PaperlessClient>({
+  service: 'paperless',
+  label: 'Paperless',
+  errorPrefix: 'paperless',
+  secretLabel: 'API-Token',
+  settingsPath: 'Einstellungen → Paperless',
+  envUrl: 'PAPERLESS_URL',
+  normalizeUrl: normalizePaperlessUrl,
+  makeClient: (url, secret, _tokenId, restricted) => new PaperlessClient(url, secret, restricted),
+  verify: (c) => c.json('statistics/'),
+  /** Ohne Token: 401/403 bedeutet „API erreichbar“. Nicht /api/ selbst abfragen – neuere Versionen leiten dort auf die API-Doku um. */
+  async probe(url, doFetch) {
+    let res: Response;
+    try {
+      res = await doFetch(`${url}/api/statistics/`, { headers: { Accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
+    } catch (err) {
+      throw new AppError(502, 'paperless_unreachable', `Paperless nicht erreichbar: ${(err as Error).message}`);
     }
-    // Eigene Adresse des Benutzers → eingeschränkt (SSRF-Schutz); Admin-URL darf intern liegen
-    return new PaperlessClient(url, decrypt(r.token_enc), !!r.base_url || delegatedTarget.restricted('paperless'));
+    if (res.status === 401 || res.status === 403) return 'API erreichbar – zum vollständigen Test einen eigenen Token unter „Einstellungen → Paperless“ hinterlegen';
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location') ?? '';
+      throw new AppError(400, 'paperless_redirect', `Weiterleitung (${res.status}${loc ? ` nach ${loc}` : ''}) – vorgeschalteter Login (z. B. SSO-Proxy) oder falsche URL?`);
+    }
+    if (res.status === 404) throw new AppError(400, 'paperless_not_found', 'Unter dieser Adresse wurde keine Paperless-API gefunden (404)');
+    throw new AppError(400, 'paperless_unexpected', `Unerwartete Antwort (${res.status}) – ist die URL korrekt?`);
   },
-
-  disabled,
-};
+  legacy: { table: 'paperless_credentials', secretCol: 'token_enc' },
+  configOrder: 170,
+});

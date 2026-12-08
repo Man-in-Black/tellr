@@ -2,66 +2,77 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import type {
   ArchiverAccount,
-  ArchiverAdminConfig,
   ArchiverEmailDetail,
   ArchiverFolder,
   ArchiverSearchQuery,
   ArchiverSearchResult,
   ArchiverStats,
-  ArchiverUserConfig,
 } from '@tellr/shared';
-import { api, apiUrl } from '@/lib/api';
+import { api } from '@/lib/api';
+import { getInstance, serviceApi, serviceKeys, serviceUrl, useInstanceId, useServiceConfig } from '@/features/service-instances/api';
 import { pathId } from '@/features/mail/api';
 
+/** Schlüssel enthalten die gewählte Instanz – ein Wechsel lädt neu */
+const inst = () => getInstance('mailarchiver') ?? '';
+
 export const ak = {
-  all: ['archive'] as const,
-  config: ['archive', 'config'] as const,
-  adminConfig: ['archive', 'admin-config'] as const,
-  status: ['archive', 'status'] as const,
-  accounts: ['archive', 'accounts'] as const,
-  folders: (id: number) => ['archive', 'folders', id] as const,
-  search: (q: ArchiverSearchQuery) => ['archive', 'search', q] as const,
-  email: (id: number) => ['archive', 'email', id] as const,
+  all: ['mailarchiver'] as const,
+  config: serviceKeys.config('mailarchiver'),
+  status: (instanceId: string) => ['mailarchiver', instanceId, 'status'] as const,
+  accounts: () => ['mailarchiver', inst(), 'accounts'] as const,
+  folders: (id: number) => ['mailarchiver', inst(), 'folders', id] as const,
+  search: (q: ArchiverSearchQuery) => ['mailarchiver', inst(), 'search', q] as const,
+  email: (id: number) => ['mailarchiver', inst(), 'email', id] as const,
 };
 
-export function useArchiverConfig() {
-  return useQuery({ queryKey: ak.config, queryFn: () => api<ArchiverUserConfig>('/mailarchiver/me/config'), staleTime: 60_000 });
-}
+/** Instanzen und Zugang des Benutzers; `configured`/`baseUrl` beziehen sich auf die gewählte Instanz */
+export const useArchiverConfig = () => useServiceConfig('mailarchiver');
 
-export function useArchiverAdminConfig() {
-  return useQuery({ queryKey: ak.adminConfig, queryFn: () => api<ArchiverAdminConfig>('/mailarchiver/admin/config') });
-}
+/** Anfrage bzw. Adresse mit der gewählten Archiv-Instanz */
+export const archiverApi = <T,>(path: string, opts?: Parameters<typeof serviceApi>[2]) => serviceApi<T>('mailarchiver', path, opts);
+const archiverUrl = (path: string, query?: Record<string, string | number | undefined>) => serviceUrl('mailarchiver', path, query);
 
-export function useArchiverStatus(enabled: boolean) {
-  return useQuery({ queryKey: ak.status, queryFn: () => api<ArchiverStats>('/mailarchiver/me/status'), enabled, retry: false, staleTime: 60_000 });
+/** Statistik einer bestimmten Instanz (Einstellungen) */
+export function useArchiverStatus(instanceId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ak.status(instanceId),
+    queryFn: () => api<ArchiverStats>('/mailarchiver/me/status', { query: { instance: instanceId } }),
+    enabled,
+    retry: false,
+    staleTime: 60_000,
+  });
 }
 
 export function useArchiverAccounts(enabled: boolean) {
-  return useQuery({ queryKey: ak.accounts, queryFn: () => api<ArchiverAccount[]>('/mailarchiver/accounts'), enabled, staleTime: 5 * 60_000, retry: false });
+  useInstanceId('mailarchiver');
+  return useQuery({ queryKey: ak.accounts(), queryFn: () => archiverApi<ArchiverAccount[]>('/mailarchiver/accounts'), enabled, staleTime: 5 * 60_000, retry: false });
 }
 
 export function useArchiverFolders(accountId: number | undefined) {
+  useInstanceId('mailarchiver');
   return useQuery({
     queryKey: ak.folders(accountId ?? 0),
-    queryFn: () => api<ArchiverFolder[]>(`/mailarchiver/accounts/${pathId(accountId!)}/folders`),
+    queryFn: () => archiverApi<ArchiverFolder[]>(`/mailarchiver/accounts/${pathId(accountId!)}/folders`),
     enabled: !!accountId,
     staleTime: 5 * 60_000,
   });
 }
 
 export function useArchiverSearch(q: ArchiverSearchQuery, enabled: boolean) {
+  useInstanceId('mailarchiver');
   return useQuery({
     queryKey: ak.search(q),
-    queryFn: () => api<ArchiverSearchResult>('/mailarchiver/emails', { query: q as Record<string, string | number | undefined> }),
+    queryFn: () => archiverApi<ArchiverSearchResult>('/mailarchiver/emails', { query: q as Record<string, string | number | undefined> }),
     enabled,
     placeholderData: keepPreviousData,
     retry: false,
   });
 }
 
-export const fetchArchiverEmail = (id: number) => api<ArchiverEmailDetail>(`/mailarchiver/emails/${pathId(id)}`);
+export const fetchArchiverEmail = (id: number) => archiverApi<ArchiverEmailDetail>(`/mailarchiver/emails/${pathId(id)}`);
 
 export function useArchiverEmail(id: number | undefined) {
+  useInstanceId('mailarchiver');
   return useQuery({
     queryKey: ak.email(id ?? 0),
     queryFn: () => fetchArchiverEmail(id!),
@@ -71,9 +82,9 @@ export function useArchiverEmail(id: number | undefined) {
 }
 
 export const attachmentUrl = (emailId: number, attachmentId: number, inline = false) =>
-  apiUrl(`/mailarchiver/emails/${pathId(emailId)}/attachments/${pathId(attachmentId)}`, inline ? { inline: 1 } : undefined);
+  archiverUrl(`/mailarchiver/emails/${pathId(emailId)}/attachments/${pathId(attachmentId)}`, inline ? { inline: 1 } : undefined);
 
-export const emlUrl = (emailId: number) => apiUrl(`/mailarchiver/emails/${pathId(emailId)}/eml`);
+export const emlUrl = (emailId: number) => archiverUrl(`/mailarchiver/emails/${pathId(emailId)}/eml`);
 
 export function formatArchiveDate(iso: string, long = false): string {
   const d = new Date(iso);

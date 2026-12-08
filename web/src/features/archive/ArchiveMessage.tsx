@@ -18,7 +18,7 @@ import { stripRemoteContent } from '@/features/mail/sanitize';
 import { pathId } from '@/features/mail/api';
 import { stripRemoteResources } from '@/components/editor/remote-content';
 import { Avatar, Badge, Button, EmptyState, IconButton, Skeleton } from '@/components/ui';
-import { attachmentUrl, emlUrl, formatArchiveDate, useArchiverEmail } from './api';
+import { archiverApi, attachmentUrl, emlUrl, formatArchiveDate, useArchiverEmail } from './api';
 
 /** Anhang für den Vorschau-Dialog (Bilder, PDF, Audio/Video, Text) */
 const previewFile = (emailId: number, a: ArchiverAttachment): PreviewFile => ({
@@ -45,7 +45,7 @@ export function replyToArchived(msg: ArchiverEmailDetail) {
 
 /** Weiterleiten: die Originalnachricht als .eml-Anhang */
 export async function forwardArchived(msg: Pick<ArchiverEmailDetail, 'id' | 'subject' | 'sentDate'>) {
-  const up = await api<UploadInfo>(`/mailarchiver/emails/${pathId(msg.id)}/to-upload`, { method: 'POST' });
+  const up = await archiverApi<UploadInfo>(`/mailarchiver/emails/${pathId(msg.id)}/to-upload`, { method: 'POST' });
   openCompose({
     subject: `WG: ${stripPrefix(msg.subject)}`,
     html: `<p></p><p>Weitergeleitete Nachricht aus dem Archiv: „${escapeHtml(msg.subject)}“ vom ${escapeHtml(formatArchiveDate(msg.sentDate, true))}</p>`,

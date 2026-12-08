@@ -3,23 +3,6 @@
  * (oder als Freigabelink einfügen), Mail-Anhänge an Paperless übergeben.
  */
 
-export interface PaperlessAdminConfig {
-  enabled: boolean;
-  /** Standard-URL von Paperless-ngx, z. B. https://paperless.example.com */
-  baseUrl: string;
-}
-
-export interface PaperlessUserConfig {
-  enabled: boolean;
-  configured: boolean;
-  /** Effektive URL (eigene oder Standard) */
-  baseUrl: string | null;
-  /** Eigene URL (überschreibt Standard) */
-  overrideUrl: string | null;
-  defaultBaseUrl: string | null;
-  tokenHint: string | null;
-}
-
 export interface PaperlessStats {
   documents: number;
   /** Dokumente mit Posteingangs-Tag */

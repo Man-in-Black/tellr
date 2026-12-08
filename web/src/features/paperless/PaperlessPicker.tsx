@@ -10,9 +10,11 @@ import { api, errorMessage } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { Button, Checkbox, EmptyState, IconButton, Input, Modal, Select, Skeleton } from '@/components/ui';
 import type { AttachSourceDialogProps } from '@/features/mail/extension-types';
-import { attachName, usePaperlessConfig, usePaperlessMeta, usePaperlessSearch } from './api';
+import { attachName, paperlessApi, usePaperlessConfig, usePaperlessMeta, usePaperlessSearch } from './api';
 import { DocumentRow, usePaperlessNames } from './components';
 import { PaperlessSetup } from './PaperlessSettings';
+import { paperlessTexts } from './texts';
+import { InstanceSwitcher } from '@/features/service-instances/components';
 
 const PAGE_SIZE = 25;
 
@@ -62,7 +64,7 @@ export function PaperlessPicker({ open, onClose, attach, insertLink }: AttachSou
   const doAttach = (docs: PaperlessDocument[]) => {
     for (const doc of docs) {
       attach({ filename: attachName(doc, original), contentType: original ? doc.mimeType ?? undefined : 'application/pdf' }, () =>
-        api<UploadInfo>(`/paperless/documents/${doc.id}/attach`, { method: 'POST', body: { original } }),
+        paperlessApi<UploadInfo>(`/paperless/documents/${doc.id}/attach`, { method: 'POST', body: { original } }),
       );
     }
     onClose();
@@ -72,7 +74,7 @@ export function PaperlessPicker({ open, onClose, attach, insertLink }: AttachSou
     setLinking(true);
     try {
       for (const doc of selected.values()) {
-        const link = await api<PaperlessShareLink>(`/paperless/documents/${doc.id}/share`, { method: 'POST', body: { expiresDays, original } });
+        const link = await paperlessApi<PaperlessShareLink>(`/paperless/documents/${doc.id}/share`, { method: 'POST', body: { expiresDays, original } });
         insertLink(doc.title, link.url);
       }
       onClose();
@@ -142,9 +144,21 @@ export function PaperlessPicker({ open, onClose, attach, insertLink }: AttachSou
       ) : (
         <div className="-mx-5 -mb-5 -mt-1 flex h-[calc(100%+1.5rem)] flex-col">
           <div className="shrink-0 space-y-2 border-b border-border px-4 py-2.5">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
-              <Input autoFocus className="pl-8" placeholder="Volltext durchsuchen" value={search} onChange={(e) => setSearch(e.target.value)} />
+            <div className="flex gap-2">
+              <div className="relative min-w-0 flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+                <Input autoFocus className="pl-8" placeholder="Volltext durchsuchen" value={search} onChange={(e) => setSearch(e.target.value)} />
+              </div>
+              <InstanceSwitcher
+                texts={paperlessTexts}
+                className="h-9 w-44 shrink-0"
+                onChange={() => {
+                  setSelected(new Map());
+                  setCorrespondent(undefined);
+                  setDocumentType(undefined);
+                  setTag(undefined);
+                }}
+              />
             </div>
             <div className="grid gap-2 sm:grid-cols-3">
               {filterSelect('Korrespondent', meta.data?.correspondents, correspondent, setCorrespondent)}

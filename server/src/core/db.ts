@@ -299,6 +299,46 @@ const coreMigrations: { id: string; sql: string; run?: (d: DB) => void }[] = [
       }
     },
   },
+  {
+    // Mehrere Instanzen je Dienst (Paperless, Mail-Archiver, BookStack): von der Administration angelegt und Benutzern
+    // bzw. Gruppen zugewiesen (owner_user_id NULL) oder eigene Instanz eines Benutzers. Zugangsdaten je Benutzer und
+    // Instanz, gebunden an die Adresse, für die sie eingegeben wurden (token_url). Bestand übernimmt core/service-instances.ts.
+    id: 'core-009-service-instances',
+    sql: `
+      CREATE TABLE service_instances (
+        id TEXT PRIMARY KEY,
+        service TEXT NOT NULL,
+        name TEXT NOT NULL,
+        base_url TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        all_users INTEGER NOT NULL DEFAULT 0,
+        owner_user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      );
+      CREATE INDEX service_instances_service ON service_instances(service, owner_user_id);
+      CREATE TABLE service_instance_users (
+        instance_id TEXT NOT NULL REFERENCES service_instances(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        PRIMARY KEY (instance_id, user_id)
+      );
+      CREATE INDEX service_instance_users_user ON service_instance_users(user_id);
+      CREATE TABLE service_instance_groups (
+        instance_id TEXT NOT NULL REFERENCES service_instances(id) ON DELETE CASCADE,
+        group_id TEXT NOT NULL REFERENCES user_groups(id) ON DELETE CASCADE,
+        PRIMARY KEY (instance_id, group_id)
+      );
+      CREATE TABLE service_credentials (
+        instance_id TEXT NOT NULL REFERENCES service_instances(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token_id TEXT,
+        secret_enc TEXT NOT NULL,
+        token_url TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        PRIMARY KEY (instance_id, user_id)
+      );
+      CREATE INDEX service_credentials_user ON service_credentials(user_id);
+    `,
+  },
 ];
 
 /** SHA-256 als Hex (Sitzungs-IDs in der Datenbank) */

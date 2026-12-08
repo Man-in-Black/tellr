@@ -15,7 +15,9 @@ import { Badge, Button, Card, Dropdown, EmptyState, IconButton, Input, Select, S
 import { openCompose } from '@/features/mail/compose-api';
 import { sanitizeFragment, sanitizeWikiHtml } from '@/features/mail/sanitize';
 import { TYPE_LABEL, useBookStackBook, useBookStackBooks, useBookStackConfig, useBookStackPage, useBookStackSearch } from './api';
+import { InstanceSwitcher, useInstanceFromUrl } from '@/features/service-instances/components';
 import { BookStackSetup } from './BookStackSettings';
+import { bookstackTexts } from './texts';
 import './bookstack.css';
 
 // Chat-Dialog erst beim Öffnen nachladen (Chat-Modul kann abgeschaltet sein)
@@ -30,6 +32,7 @@ export function formatDate(iso: string | null | undefined) {
 }
 
 export function BookStackPage() {
+  useInstanceFromUrl('bookstack');
   const { data: config, isLoading } = useBookStackConfig();
   if (isLoading) {
     return (
@@ -121,6 +124,9 @@ function WikiBrowser() {
               <X className="h-4 w-4" />
             </IconButton>
           )}
+        </div>
+        <div className="px-5 pb-3">
+          <InstanceSwitcher texts={bookstackTexts} className="w-full" onChange={() => setParams(new URLSearchParams())} />
         </div>
         <nav className="space-y-0.5 px-3 pb-6">
           {books.isLoading && Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-8 w-full" />)}

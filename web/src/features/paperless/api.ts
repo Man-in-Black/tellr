@@ -2,54 +2,64 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type {
-  PaperlessAdminConfig,
   PaperlessDocument,
   PaperlessMeta,
   PaperlessSearchQuery,
   PaperlessSearchResult,
   PaperlessStats,
   PaperlessTaskStatus,
-  PaperlessUserConfig,
 } from '@tellr/shared';
-import { api, apiUrl, errorMessage } from '@/lib/api';
+import { api, errorMessage } from '@/lib/api';
+import { getInstance, serviceApi, serviceKeys, serviceUrl, useInstanceId, useServiceConfig } from '@/features/service-instances/api';
+
+/** Schlüssel enthalten die gewählte Instanz – ein Wechsel lädt neu */
+const inst = () => getInstance('paperless') ?? '';
 
 export const pk = {
   all: ['paperless'] as const,
-  config: ['paperless', 'config'] as const,
-  adminConfig: ['paperless', 'admin-config'] as const,
-  status: ['paperless', 'status'] as const,
-  meta: ['paperless', 'meta'] as const,
-  search: (q: PaperlessSearchQuery) => ['paperless', 'search', q] as const,
+  config: serviceKeys.config('paperless'),
+  status: (instanceId: string) => ['paperless', instanceId, 'status'] as const,
+  meta: () => ['paperless', inst(), 'meta'] as const,
+  search: (q: PaperlessSearchQuery) => ['paperless', inst(), 'search', q] as const,
+  document: (id: number) => ['paperless', inst(), 'document', id] as const,
 };
 
-export function usePaperlessConfig() {
-  return useQuery({ queryKey: pk.config, queryFn: () => api<PaperlessUserConfig>('/paperless/me/config'), staleTime: 60_000 });
-}
+/** Instanzen und Zugang des Benutzers; `configured`/`baseUrl` beziehen sich auf die gewählte Instanz */
+export const usePaperlessConfig = () => useServiceConfig('paperless');
 
-export function usePaperlessAdminConfig() {
-  return useQuery({ queryKey: pk.adminConfig, queryFn: () => api<PaperlessAdminConfig>('/paperless/admin/config') });
-}
+/** Anfrage bzw. Adresse mit der gewählten Paperless-Instanz */
+export const paperlessApi = <T,>(path: string, opts?: Parameters<typeof serviceApi>[2]) => serviceApi<T>('paperless', path, opts);
+export const paperlessUrl = (path: string, query?: Record<string, string | number | undefined>) => serviceUrl('paperless', path, query);
 
-export function usePaperlessStatus(enabled: boolean) {
-  return useQuery({ queryKey: pk.status, queryFn: () => api<PaperlessStats>('/paperless/me/status'), enabled, retry: false, staleTime: 60_000 });
+/** Statistik einer bestimmten Instanz (Einstellungen) */
+export function usePaperlessStatus(instanceId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: pk.status(instanceId),
+    queryFn: () => api<PaperlessStats>('/paperless/me/status', { query: { instance: instanceId } }),
+    enabled,
+    retry: false,
+    staleTime: 60_000,
+  });
 }
 
 export function usePaperlessMeta(enabled: boolean) {
-  return useQuery({ queryKey: pk.meta, queryFn: () => api<PaperlessMeta>('/paperless/meta'), enabled, retry: false, staleTime: 5 * 60_000 });
+  useInstanceId('paperless');
+  return useQuery({ queryKey: pk.meta(), queryFn: () => paperlessApi<PaperlessMeta>('/paperless/meta'), enabled, retry: false, staleTime: 5 * 60_000 });
 }
 
 export function usePaperlessSearch(q: PaperlessSearchQuery, enabled: boolean) {
+  useInstanceId('paperless');
   return useQuery({
     queryKey: pk.search(q),
-    queryFn: () => api<PaperlessSearchResult>('/paperless/documents', { query: q as Record<string, string | number | undefined> }),
+    queryFn: () => paperlessApi<PaperlessSearchResult>('/paperless/documents', { query: q as Record<string, string | number | undefined> }),
     enabled,
     placeholderData: keepPreviousData,
     retry: false,
   });
 }
 
-export const thumbUrl = (id: number) => apiUrl(`/paperless/documents/${id}/thumb`);
-export const previewUrl = (id: number) => apiUrl(`/paperless/documents/${id}/preview`);
+export const thumbUrl = (id: number) => paperlessUrl(`/paperless/documents/${id}/thumb`);
+export const previewUrl = (id: number) => paperlessUrl(`/paperless/documents/${id}/preview`);
 export const documentLink = (baseUrl: string, id: number) => `${baseUrl}/documents/${id}/details`;
 
 /** Dateiname, unter dem das Dokument angehängt wird (Platzhalter bis zur Antwort des Servers) */
@@ -64,12 +74,14 @@ export function attachName(doc: PaperlessDocument, original: boolean) {
  */
 export async function trackPaperlessTask(taskId: string, name: string, baseUrl: string | null) {
   const id = toast.loading(`„${name}“ wird an Paperless übergeben …`);
+  // Instanz zum Zeitpunkt der Übergabe (die Auswahl kann sich währenddessen ändern)
+  const instance = getInstance('paperless');
   const started = Date.now();
   while (Date.now() - started < 120_000) {
     await new Promise((r) => setTimeout(r, 2000));
     let t: PaperlessTaskStatus;
     try {
-      t = await api<PaperlessTaskStatus>(`/paperless/tasks/${encodeURIComponent(taskId)}`);
+      t = await api<PaperlessTaskStatus>(`/paperless/tasks/${encodeURIComponent(taskId)}`, instance ? { query: { instance } } : {});
     } catch (err) {
       toast.error(`Status unbekannt: ${errorMessage(err)}`, { id });
       return;

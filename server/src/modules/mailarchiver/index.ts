@@ -3,32 +3,27 @@
  * Durchsuchen und Öffnen archivierter E-Mails direkt in Tellr, Anhänge laden,
  * Nachrichten als .eml herunterladen oder weiterleiten.
  *
- * Jeder Benutzer hinterlegt seinen persönlichen API-Schlüssel (ma_…), damit
- * die Sichtbarkeitsregeln des Archivs gelten. Der Admin legt die Standard-URL fest.
- * Vorbelegung per Umgebung: MAILARCHIVER_URL
+ * Die Administration legt Instanzen an und weist sie Benutzern bzw. Gruppen zu; jeder Benutzer hinterlegt je
+ * Instanz seinen persönlichen API-Schlüssel (ma_…), damit die Sichtbarkeitsregeln des Archivs gelten
+ * (core/service-instances.ts). Routen nehmen die Instanz als ?instance=…, ohne Angabe gilt die erste eingerichtete.
+ * MAILARCHIVER_URL wird nur bei der Übernahme des Bestands als Instanz „Standard“ angelegt.
  */
-import { delegatedTarget } from '../../core/delegated-target.js';
-import { assertDelegatedTarget, safeFetch } from '../../core/safe-fetch.js';
 import { z } from 'zod';
 import type {
   ArchiverAccount,
-  ArchiverAdminConfig,
   ArchiverEmailDetail,
   ArchiverFolder,
   ArchiverSearchResult,
   ArchiverStats,
-  ArchiverUserConfig,
 } from '@tellr/shared';
 import { audit } from '../../core/audit.js';
 import { AppError, BadRequestError } from '../../core/errors.js';
 import { emlFilename } from '../../core/mime.js';
 import { defineModule } from '../../core/module.js';
-import { kvSection, userTableSection } from '../../core/config-transfer.js';
 import { uploads } from '../../core/uploads.js';
-import { requirePermission } from '../../routes/admin.js';
 import { parse, sendFile } from '../../routes/util.js';
-import { ArchiverClient, normalizeArchiverUrl } from './client.js';
-import { adminConfig, credentials, migrations } from './store.js';
+import type { ArchiverClient } from './client.js';
+import { archiver, migrations } from './store.js';
 import { timelineSource } from './timeline.js';
 
 type IdParams = { Params: { id: string } };
@@ -63,162 +58,64 @@ async function loadEml(client: ArchiverClient, id: string) {
 
 export default defineModule({
   id: 'mailarchiver',
-  configSections: [
-    kvSection({
-      id: 'mailarchiver.admin',
-      label: 'Mail-Archiv: Anbindung',
-      order: 130,
-      kvScope: 'mailarchiver',
-      key: 'admin',
-      schema: z.object({ enabled: z.boolean(), baseUrl: z.string().max(2000) }),
-      apply: (v) => {
-        const baseUrl = v.baseUrl.trim() ? normalizeArchiverUrl(v.baseUrl) : '';
-        // Import nur durch Super-Admins: geänderte Adresse gilt als von ihnen gesetzt
-        delegatedTarget.record('mailarchiver', { isAdmin: true }, baseUrl, adminConfig.get().baseUrl);
-        adminConfig.set({ enabled: v.enabled, baseUrl });
-      },
-    }),
-    userTableSection({
-      id: 'mailarchiver.credentials',
-      label: 'Mail-Archiv: persönlicher Zugang',
-      order: 130,
-      table: 'mailarchiver_credentials',
-      conflict: ['user_id'],
-      columns: ['base_url', 'token_url'],
-      secretColumns: ['api_key_enc'],
-    }),
-  ],
+  configSections: archiver.configSections,
   name: 'Mail-Archiver',
-  permissions: [{ kind: 'config', description: 'Adresse des Mail-Archivers festlegen, Modul ein-/ausschalten, Verbindung testen' }],
+  permissions: [{ kind: 'config', description: 'Mail-Archiver-Instanzen anlegen und Benutzern/Gruppen zuweisen, Modul ein-/ausschalten, Verbindung testen' }],
   description: 'Archivierte E-Mails aus Mail-Archiver durchsuchen und öffnen',
   migrations,
   /** Bestand einmalig an die aktuelle Admin-URL binden (nur nötig, wenn diese aus der Umgebung stammt), Quelle für den Zeitstrahl */
   init(ctx) {
-    credentials.bindLegacy();
+    archiver.migrateLegacy();
     // Archivierte Mails im Kontakt-Zeitstrahl
     ctx.hooks.timelineSources.push(timelineSource());
   },
   /** Feature-Flag nur, wenn der Admin die Anbindung aktiviert hat */
   get features() {
     try {
-      return adminConfig.get().enabled ? ['mailarchiver'] : [];
+      return archiver.enabled() ? ['mailarchiver'] : [];
     } catch {
       return [];
     }
   },
 
   routes(app) {
-    /* ═════════════════════════════ Admin ═════════════════════════════ */
+    // Instanzen (Administration), persönliche Zugangsdaten je Instanz, eigene Instanzen
+    archiver.routes(app);
 
-    app.get('/admin/config', async (req): Promise<ArchiverAdminConfig> => {
-      requirePermission(req, 'mailarchiver.config');
-      return adminConfig.get();
-    });
-
-    app.put('/admin/config', async (req): Promise<ArchiverAdminConfig> => {
-      requirePermission(req, 'mailarchiver.config');
-      const b = parse(z.object({ enabled: z.boolean(), baseUrl: z.string().max(500).default('') }), req.body);
-      const cfg = { enabled: b.enabled, baseUrl: b.baseUrl.trim() ? normalizeArchiverUrl(b.baseUrl) : '' };
-      await assertDelegatedTarget(req.user, cfg.baseUrl, adminConfig.get().baseUrl);
-      delegatedTarget.record('mailarchiver', req.user, cfg.baseUrl, adminConfig.get().baseUrl);
-      adminConfig.set(cfg);
-      audit.log('mailarchiver.config_updated', { req, details: cfg });
-      return cfg;
-    });
-
-    /** Erreichbarkeit prüfen; mit eigenem Schlüssel des Admins auch die Anmeldung */
-    app.post('/admin/test', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
-      requirePermission(req, 'mailarchiver.config');
-      const b = parse(z.object({ baseUrl: z.string().max(500).optional() }), req.body ?? {});
-      const url = normalizeArchiverUrl(b.baseUrl || adminConfig.get().baseUrl);
-      // Von einer delegierten Rolle gesetzte Adresse beim Testen erneut prüfen (DNS kann sich geändert haben)
-      await assertDelegatedTarget(req.user, url, delegatedTarget.restricted('mailarchiver') ? undefined : adminConfig.get().baseUrl);
-      // Eigenen Schlüssel nur an die Adresse senden, für die er hinterlegt ist
-      const row = credentials.row(req.user.id);
-      const key = credentials.usableAt(row, url) ? credentials.apiKey(req.user.id) : undefined;
-      if (key) {
-        const stats = await new ArchiverClient(url, key, delegatedTarget.testRestricted('mailarchiver', req.user, url, adminConfig.get().baseUrl)).json<ArchiverStats>('stats');
-        return { ok: true, authenticated: true, stats, message: 'Verbindung und eigener API-Schlüssel funktionieren' };
-      }
-      // Ohne Schlüssel: 401 bedeutet "API erreichbar und aktiv"
-      let res: Response;
-      try {
-        // Nicht-Super-Admins bzw. delegiert gesetzte Adresse: über safeFetch (auch nach DNS-Wechsel keine internen Ziele)
-        res = await (delegatedTarget.testRestricted('mailarchiver', req.user, url, adminConfig.get().baseUrl) ? safeFetch : fetch)(`${url}/api/v1/accounts`, { redirect: 'manual', signal: AbortSignal.timeout(10_000) });
-      } catch (err) {
-        throw new AppError(502, 'archiver_unreachable', `Mail-Archiver nicht erreichbar: ${(err as Error).message}`);
-      }
-      if (res.status === 401) return { ok: true, authenticated: false, message: 'API erreichbar – zum vollständigen Test einen eigenen Schlüssel unter „Mail-Archiv“ hinterlegen' };
-      if (res.status >= 300 && res.status < 400) throw new AppError(400, 'archiver_redirect', `Weiterleitung (${res.status}) – vorgeschalteter Login oder falsche URL?`);
-      if (res.status === 404) throw new AppError(400, 'archiver_api_disabled', 'API nicht gefunden – im Mail-Archiver Api__Enabled=true setzen');
-      throw new AppError(400, 'archiver_unexpected', `Unerwartete Antwort (${res.status}) – ist die URL korrekt?`);
-    });
-
-    /* ═════════════════════════════ Eigene Konfiguration ═════════════════════════════ */
-
-    app.get('/me/config', async (req): Promise<ArchiverUserConfig> => credentials.info(req.user.id));
-
-    app.put('/me/config', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req): Promise<ArchiverUserConfig> => {
-      const b = parse(z.object({ apiKey: z.string().max(500).optional(), baseUrl: z.string().max(500).nullable().optional() }), req.body);
-      const admin = adminConfig.get();
-      if (!admin.enabled) throw new AppError(403, 'archiver_disabled', 'Die Mail-Archiver-Anbindung ist vom Administrator deaktiviert');
-      const row = credentials.row(req.user.id);
-      const existingKey = credentials.apiKey(req.user.id);
-      const override = b.baseUrl === undefined ? (row?.base_url ?? null) : b.baseUrl?.trim() ? normalizeArchiverUrl(b.baseUrl) : null;
-      const url = override || admin.baseUrl;
-      if (!url) throw new BadRequestError('Bitte die URL des Mail-Archivers angeben');
-      // Gespeicherten Schlüssel nur an die Adresse senden, unter der er gespeichert wurde – sonst neu eingeben
-      // (auch wenn der Admin die Standard-URL geändert hat)
-      const urlChanged = !!row && row.token_url !== url;
-      if (urlChanged && !b.apiKey?.trim()) throw new BadRequestError('Die Adresse wurde geändert – bitte den API-Schlüssel erneut eingeben');
-      const key = b.apiKey?.trim() || existingKey;
-      if (!key) throw new BadRequestError('API-Schlüssel fehlt');
-      // Schlüssel vor dem Speichern prüfen
-      await new ArchiverClient(url, key, !!override || delegatedTarget.restricted('mailarchiver')).json<ArchiverStats>('stats');
-      credentials.save(req.user.id, key, override, url);
-      audit.log('mailarchiver.credentials_changed', { req, details: { overrideUrl: override, keyChanged: !!b.apiKey?.trim(), urlChanged } });
-      return credentials.info(req.user.id);
-    });
-
-    app.delete('/me/config', async (req) => {
-      credentials.delete(req.user.id);
-      return { ok: true };
-    });
-
-    app.get('/me/status', async (req): Promise<ArchiverStats> => credentials.client(req.user.id).json<ArchiverStats>('stats'));
+    app.get('/me/status', async (req): Promise<ArchiverStats> => archiver.client(req.user.id, archiver.instanceParam(req)).json<ArchiverStats>('stats'));
 
     /* ═════════════════════════════ Archiv durchsuchen ═════════════════════════════ */
 
-    app.get('/accounts', async (req): Promise<ArchiverAccount[]> => credentials.client(req.user.id).json<ArchiverAccount[]>('accounts'));
+    app.get('/accounts', async (req): Promise<ArchiverAccount[]> => archiver.client(req.user.id, archiver.instanceParam(req)).json<ArchiverAccount[]>('accounts'));
 
     app.get<IdParams>('/accounts/:id/folders', async (req): Promise<ArchiverFolder[]> =>
-      credentials.client(req.user.id).json<ArchiverFolder[]>(`accounts/${numericId(req.params.id, 'Konto-ID')}/folders`),
+      archiver.client(req.user.id, archiver.instanceParam(req)).json<ArchiverFolder[]>(`accounts/${numericId(req.params.id, 'Konto-ID')}/folders`),
     );
 
     app.get('/emails', async (req): Promise<ArchiverSearchResult> => {
       const q = parse(searchSchema, req.query);
-      return credentials.client(req.user.id).json<ArchiverSearchResult>('emails', q);
+      return archiver.client(req.user.id, archiver.instanceParam(req)).json<ArchiverSearchResult>('emails', q);
     });
 
     app.get<IdParams>('/emails/:id', async (req): Promise<ArchiverEmailDetail> =>
-      credentials.client(req.user.id).json<ArchiverEmailDetail>(`emails/${numericId(req.params.id)}`),
+      archiver.client(req.user.id, archiver.instanceParam(req)).json<ArchiverEmailDetail>(`emails/${numericId(req.params.id)}`),
     );
 
     app.get<IdParams & { Params: { aid: string }; Querystring: { inline?: string } }>('/emails/:id/attachments/:aid', async (req, reply) => {
-      const file = await credentials.client(req.user.id).binary(`emails/${numericId(req.params.id)}/attachments/${numericId(req.params.aid, 'Anhang-ID')}`);
+      const file = await archiver.client(req.user.id, archiver.instanceParam(req)).binary(`emails/${numericId(req.params.id)}/attachments/${numericId(req.params.aid, 'Anhang-ID')}`);
       return sendFile(reply, { filename: file.filename ?? `anhang-${req.params.aid}`, contentType: file.contentType, data: file.data }, req.query.inline === '1');
     });
 
     app.get<IdParams>('/emails/:id/eml', async (req, reply) => {
       const id = numericId(req.params.id);
-      const file = await loadEml(credentials.client(req.user.id), id);
+      const file = await loadEml(archiver.client(req.user.id, archiver.instanceParam(req)), id);
       return sendFile(reply, { filename: await emlFilename(file.data, `archiv-${id}`), contentType: 'message/rfc822', data: file.data });
     });
 
     /** Nachricht als .eml-Upload bereitstellen (zum Weiterleiten als Anhang) */
     app.post<IdParams>('/emails/:id/to-upload', async (req) => {
       const id = numericId(req.params.id);
-      const file = await loadEml(credentials.client(req.user.id), id);
+      const file = await loadEml(archiver.client(req.user.id, archiver.instanceParam(req)), id);
       return uploads.save(req.user.id, await emlFilename(file.data, `archiv-${id}`), 'message/rfc822', file.data);
     });
   },

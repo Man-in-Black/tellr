@@ -1,17 +1,21 @@
 /** Zentrale Suche: Wiki-Seiten in BookStack (nur mit hinterlegtem Token – sonst blendet die Palette die Gruppe aus) */
 import { BookOpen } from 'lucide-react';
 import type { BookStackSearchResult } from '@tellr/shared';
-import { api } from '@/lib/api';
+import { getInstance } from '@/features/service-instances/api';
 import { markTerms, searchTerms } from '@/lib/search-match';
 import type { SearchProvider } from '@/modules/types';
+import { bookstackApi } from './api';
 
 export const wikiSearch: SearchProvider = {
   id: 'wiki',
   label: 'Wiki',
   order: 60,
   async search(q, { signal }) {
-    const r = await api<BookStackSearchResult>('/bookstack/search', { query: { q, type: 'page', pageSize: 5 }, signal });
+    const r = await bookstackApi<BookStackSearchResult>('/bookstack/search', { query: { q, type: 'page', pageSize: 5 }, signal });
     const terms = searchTerms(q);
+    // Treffer stammen aus der gewählten Instanz – Links öffnen dieselbe
+    const inst = getInstance('bookstack');
+    const withInst = (to: string) => (inst ? `${to}&instance=${encodeURIComponent(inst)}` : to);
     return {
       hits: r.results.map((p) => ({
         id: String(p.id),
@@ -19,7 +23,7 @@ export const wikiSearch: SearchProvider = {
         highlight: markTerms(p.name, terms),
         hint: p.bookName ?? undefined,
         icon: <BookOpen />,
-        to: `/wiki?page=${p.id}${p.bookId ? `&book=${p.bookId}` : ''}`,
+        to: withInst(`/wiki?page=${p.id}${p.bookId ? `&book=${p.bookId}` : ''}`),
       })),
       more: r.results.length ? { label: `Im Wiki nach „${q}“ suchen`, to: `/wiki?q=${encodeURIComponent(q)}` } : undefined,
     };

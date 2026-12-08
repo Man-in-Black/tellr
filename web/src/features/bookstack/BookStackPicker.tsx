@@ -11,6 +11,8 @@ import { Button, Checkbox, EmptyState, Input, Modal, Select, Skeleton } from '@/
 import type { LinkSourceDialogProps } from '@/modules/types';
 import { useBookStackBook, useBookStackBooks, useBookStackConfig, useBookStackSearch } from './api';
 import { BookStackSetup } from './BookStackSettings';
+import { bookstackTexts } from './texts';
+import { InstanceSwitcher } from '@/features/service-instances/components';
 import { ItemRow } from './BookStackPage';
 
 type Picked = { id: number; name: string; url: string };
@@ -101,12 +103,20 @@ export function BookStackPicker({ open, onClose, insertLink }: LinkSourceDialogP
         <BookStackSetup />
       ) : (
         <div className="-mx-5 -mb-5 -mt-1 flex h-[calc(100%+1.5rem)] flex-col">
-          <div className="grid shrink-0 gap-2 border-b border-border px-4 py-2.5 sm:grid-cols-[1fr_14rem]">
+          <div className="flex shrink-0 flex-wrap gap-2 border-b border-border px-4 py-2.5 [&>*]:min-w-0 [&>:first-child]:flex-1">
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
               <Input autoFocus className="pl-8" placeholder="Seiten suchen" value={search} onChange={(e) => setSearch(e.target.value)} />
             </div>
-            <Select value={bookId ?? ''} disabled={!!debounced} onChange={(e) => setBookId(e.target.value ? Number(e.target.value) : undefined)}>
+            <InstanceSwitcher
+              texts={bookstackTexts}
+              className="h-9 w-44"
+              onChange={() => {
+                setBookId(undefined);
+                setSelected(new Map());
+              }}
+            />
+            <Select className="sm:w-56" value={bookId ?? ''} disabled={!!debounced} onChange={(e) => setBookId(e.target.value ? Number(e.target.value) : undefined)}>
               <option value="">Buch wählen …</option>
               {books.data?.map((b) => (
                 <option key={b.id} value={b.id}>

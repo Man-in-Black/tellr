@@ -3,24 +3,6 @@
  * und das Wiki als Quelle für den KI-Chat.
  */
 
-export interface BookStackAdminConfig {
-  enabled: boolean;
-  /** Standard-URL von BookStack, z. B. https://wiki.example.com */
-  baseUrl: string;
-}
-
-export interface BookStackUserConfig {
-  enabled: boolean;
-  configured: boolean;
-  /** Effektive URL (eigene oder Standard) */
-  baseUrl: string | null;
-  /** Eigene URL (überschreibt Standard) */
-  overrideUrl: string | null;
-  defaultBaseUrl: string | null;
-  /** Token-ID (nicht geheim, zur Wiedererkennung) */
-  tokenId: string | null;
-}
-
 export type BookStackItemType = 'page' | 'chapter' | 'book' | 'bookshelf';
 
 /** Suchtreffer oder Eintrag einer Liste */

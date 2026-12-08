@@ -1,11 +1,10 @@
-/** Konfiguration: Admin-Standard (URL, aktiv) und persönliche API-Schlüssel der Benutzer. */
-import { delegatedTarget } from '../../core/delegated-target.js';
-import type { ArchiverAdminConfig, ArchiverUserConfig } from '@tellr/shared';
-import { getDb, kv } from '../../core/db.js';
-import { decrypt, encrypt } from '../../core/crypto.js';
+/**
+ * Mail-Archiver-Instanzen (Administration: anlegen + Benutzern/Gruppen zuweisen) und persönliche API-Schlüssel je
+ * Instanz – siehe core/service-instances.ts. Die Tabelle mailarchiver_credentials ist nur noch Quelle der Übernahme.
+ */
 import { AppError } from '../../core/errors.js';
-import { sameOrigin } from '../../core/http.js';
-import { ArchiverClient } from './client.js';
+import { serviceInstances } from '../../core/service-instances.js';
+import { ArchiverClient, normalizeArchiverUrl } from './client.js';
 
 export const migrations = [
   {
@@ -36,99 +35,30 @@ export const migrations = [
   },
 ];
 
-interface CredRow {
-  user_id: string;
-  base_url: string | null;
-  /** Adresse, unter der die Zugangsdaten gespeichert wurden (nur dorthin werden sie gesendet) */
-  token_url: string | null;
-  api_key_enc: string;
-}
-
-export const adminConfig = {
-  get(): ArchiverAdminConfig {
-    const stored = kv.get<Partial<ArchiverAdminConfig>>('mailarchiver', 'admin');
-    const envUrl = process.env.MAILARCHIVER_URL ?? '';
-    return {
-      enabled: stored?.enabled ?? !!envUrl,
-      baseUrl: stored?.baseUrl ?? envUrl,
-    };
-  },
-  set(cfg: ArchiverAdminConfig) {
-    kv.set('mailarchiver', 'admin', cfg);
-  },
-};
-
-export const credentials = {
-  row(userId: string): CredRow | undefined {
-    return getDb().prepare('SELECT * FROM mailarchiver_credentials WHERE user_id = ?').get(userId) as CredRow | undefined;
-  },
-
-  /** Adresse, an die die Anfragen des Benutzers gehen (eigene oder Admin-URL) */
-  effectiveUrl(r: CredRow | undefined): string {
-    return r?.base_url || adminConfig.get().baseUrl;
-  },
-
-  /** Darf der gespeicherte Schlüssel an diese Adresse? Nur an die Origin, unter der er gespeichert wurde. */
-  usableAt(r: CredRow | undefined, url: string): boolean {
-    return !!r && sameOrigin(r.token_url, url);
-  },
-
-  info(userId: string): ArchiverUserConfig {
-    const admin = adminConfig.get();
-    const r = this.row(userId);
-    const key = r ? decrypt(r.api_key_enc) : null;
-    return {
-      enabled: admin.enabled,
-      // Nach einer Adressänderung (z. B. durch den Admin) gilt der Schlüssel als nicht eingerichtet → neu eingeben
-      configured: !!r && this.usableAt(r, this.effectiveUrl(r)),
-      baseUrl: r?.base_url || admin.baseUrl || null,
-      overrideUrl: r?.base_url || null,
-      defaultBaseUrl: admin.baseUrl || null,
-      keyHint: key ? `${key.slice(0, 6)}…${key.slice(-4)}` : null,
-    };
-  },
-
-  /** tokenUrl: Adresse, gegen die der Schlüssel geprüft wurde (an sie ist er ab jetzt gebunden) */
-  save(userId: string, apiKey: string, baseUrl: string | null, tokenUrl: string) {
-    getDb()
-      .prepare(
-        `INSERT INTO mailarchiver_credentials (user_id, base_url, api_key_enc, token_url) VALUES (?, ?, ?, ?)
-         ON CONFLICT(user_id) DO UPDATE SET base_url = excluded.base_url, api_key_enc = excluded.api_key_enc,
-           token_url = excluded.token_url, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
-      )
-      .run(userId, baseUrl, encrypt(apiKey), tokenUrl);
-  },
-
-  /** Einmalig: Bestand ohne Bindung (Admin-URL nur aus der Umgebung) an die aktuelle Admin-URL binden */
-  bindLegacy() {
-    if (kv.get<boolean>('mailarchiver', 'token_url_bound')) return;
-    const url = adminConfig.get().baseUrl;
-    if (url) getDb().prepare('UPDATE mailarchiver_credentials SET token_url = ? WHERE token_url IS NULL AND base_url IS NULL').run(url);
-    kv.set('mailarchiver', 'token_url_bound', true);
-  },
-
-  apiKey(userId: string): string | undefined {
-    const r = this.row(userId);
-    return r ? decrypt(r.api_key_enc) : undefined;
-  },
-
-  delete(userId: string) {
-    getDb().prepare('DELETE FROM mailarchiver_credentials WHERE user_id = ?').run(userId);
-  },
-
-  /** API-Client des Benutzers (wirft verständliche Fehler, wenn nicht eingerichtet) */
-  client(userId: string): ArchiverClient {
-    const admin = adminConfig.get();
-    if (!admin.enabled) throw new AppError(403, 'archiver_disabled', 'Die Mail-Archiver-Anbindung ist vom Administrator deaktiviert');
-    const r = this.row(userId);
-    if (!r) throw new AppError(409, 'archiver_not_configured', 'Bitte zuerst einen Mail-Archiver-API-Schlüssel hinterlegen');
-    const url = r.base_url || admin.baseUrl;
-    if (!url) throw new AppError(409, 'archiver_not_configured', 'Keine URL des Mail-Archivers konfiguriert');
-    // Schlüssel nie an eine andere Adresse senden als die, unter der er gespeichert wurde (z. B. nach Änderung der Admin-URL)
-    if (!this.usableAt(r, url)) {
-      throw new AppError(409, 'archiver_not_configured', 'Die Adresse des Mail-Archivers hat sich geändert – bitte den API-Schlüssel erneut eingeben');
+export const archiver = serviceInstances<ArchiverClient>({
+  service: 'mailarchiver',
+  label: 'Mail-Archiver',
+  errorPrefix: 'archiver',
+  secretLabel: 'API-Schlüssel',
+  settingsPath: 'Einstellungen → Mail-Archiv',
+  envUrl: 'MAILARCHIVER_URL',
+  normalizeUrl: normalizeArchiverUrl,
+  hint: (s) => `${s.slice(0, 6)}…${s.slice(-4)}`,
+  makeClient: (url, secret, _tokenId, restricted) => new ArchiverClient(url, secret, restricted),
+  verify: (c) => c.json('stats'),
+  /** Ohne Schlüssel: 401 bedeutet „API erreichbar und aktiv“ */
+  async probe(url, doFetch) {
+    let res: Response;
+    try {
+      res = await doFetch(`${url}/api/v1/accounts`, { redirect: 'manual', signal: AbortSignal.timeout(10_000) });
+    } catch (err) {
+      throw new AppError(502, 'archiver_unreachable', `Mail-Archiver nicht erreichbar: ${(err as Error).message}`);
     }
-    // Eigene Adresse des Benutzers → eingeschränkt (SSRF-Schutz); Admin-URL darf intern liegen
-    return new ArchiverClient(url, decrypt(r.api_key_enc), !!r.base_url || delegatedTarget.restricted('mailarchiver'));
+    if (res.status === 401) return 'API erreichbar – zum vollständigen Test einen eigenen Schlüssel unter „Einstellungen → Mail-Archiv“ hinterlegen';
+    if (res.status >= 300 && res.status < 400) throw new AppError(400, 'archiver_redirect', `Weiterleitung (${res.status}) – vorgeschalteter Login oder falsche URL?`);
+    if (res.status === 404) throw new AppError(400, 'archiver_api_disabled', 'API nicht gefunden – im Mail-Archiver Api__Enabled=true setzen');
+    throw new AppError(400, 'archiver_unexpected', `Unerwartete Antwort (${res.status}) – ist die URL korrekt?`);
   },
-};
+  legacy: { table: 'mailarchiver_credentials', secretCol: 'api_key_enc' },
+  configOrder: 130,
+});

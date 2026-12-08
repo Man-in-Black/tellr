@@ -54,6 +54,20 @@ Tellr spricht die [mailcow](https://mailcow.email)-API an und bietet:
 - App-Passwörter werden in Tellr erzeugt und **nur einmal** angezeigt, nicht gespeichert.
 - Alle Admin-Aktionen landen im Audit-Log.
 
+## Mehrere Instanzen (Mail-Archiver, Paperless, BookStack)
+
+- Die Administration (bzw. eine Rolle mit „Anbindung einrichten“) legt beliebig viele Instanzen an und weist sie
+  **allen Benutzern** (ohne Gäste), einzelnen **Benutzern** oder **Gruppen** zu. Delegierte Verwalter sehen und ändern
+  nur Zuweisungen ihres Mandanten.
+- Jeder Benutzer hinterlegt **je Instanz** seinen persönlichen Zugang – es gelten immer seine Rechte im Dienst.
+  Zusätzlich kann er **eigene Instanzen** verbinden, die nur er sieht (Abruf mit SSRF-Schutz, keine internen Ziele).
+- Zugangsdaten gehen nur an die Adresse, für die sie eingegeben wurden: Ändert die Administration die Adresse einer
+  Instanz, müssen die Benutzer ihren Zugang neu eingeben.
+- Sind mehrere Instanzen eingerichtet, wählt man sie in den Bereichen (Paperless, Archiv, Wiki) und Dialogen aus;
+  Zeitstrahl und KI-Wissensquelle fragen alle eingerichteten Instanzen ab.
+- Bestand aus Versionen vor den Instanzen: Die bisherige Adresse wird zur Instanz „Standard“ für alle, gespeicherte
+  Zugänge bleiben erhalten; Zugänge mit eigener Adresse werden zur eigenen Instanz des Benutzers.
+
 ## Mail-Archiver
 
 Anbindung an [Mail-Archiver](https://github.com/s1t5/mail-archiver) über dessen **lesende REST-API**:
@@ -73,10 +87,12 @@ als `.eml` herunterladen, **antworten** und **weiterleiten** (als `.eml`-Anhang)
    Api__RateLimitPerMinute=120
    ```
 
-2. In Tellr: **Admin → Mail-Archiver** – Standard-Adresse eintragen (z. B. `https://archiv.example.com`)
-   und „Archiv-Suche anbieten“ aktivieren. Alternativ `MAILARCHIVER_URL=…` setzen (aktiviert die Anbindung).
-3. Jeder Benutzer erzeugt im Mail-Archiver einen **persönlichen API-Schlüssel** (`ma_…`) und hinterlegt ihn
-   unter **Einstellungen → Mail-Archiv** (oder direkt auf der Seite *Archiv*). So gelten die
+2. In Tellr: **Admin → Mail-Archiver** – „Archiv-Suche anbieten“ einschalten und eine oder mehrere **Instanzen**
+   anlegen (Name + Adresse, z. B. `https://archiv.example.com`). Jede Instanz wird **allen Benutzern**, einzelnen
+   **Benutzern** oder **Gruppen** zugewiesen. Alternativ `MAILARCHIVER_URL=…` setzen (legt beim ersten Start eine
+   Instanz „Standard“ für alle an).
+3. Jeder Benutzer erzeugt im Mail-Archiver einen **persönlichen API-Schlüssel** (`ma_…`) und hinterlegt ihn je
+   zugewiesener Instanz unter **Einstellungen → Mail-Archiv** (oder direkt auf der Seite *Archiv*). So gelten die
    Sichtbarkeitsregeln des Archivs – Administratoren des Archivs sehen alles, Benutzer nur ihre Konten.
 
 Deep-Link für Suchen: `/archive?q=Rechnung&from=2026-01-01`
@@ -100,11 +116,12 @@ Anbindung an [Paperless-ngx](https://docs.paperless-ngx.com) über dessen REST-A
 
 ### Einrichtung
 
-1. In Tellr: **Admin → Paperless** – Standard-Adresse der Paperless-Oberfläche eintragen
-   (z. B. `https://paperless.example.com`, ohne `/api`) und „Paperless anbieten“ aktivieren.
-   Alternativ `PAPERLESS_URL=…` setzen (aktiviert die Anbindung).
-2. Jeder Benutzer erzeugt in Paperless unter **Mein Profil → API-Auth-Token** einen Token und hinterlegt ihn
-   unter **Einstellungen → Paperless** (oder direkt im Auswahldialog des Editors). So gelten die Berechtigungen
+1. In Tellr: **Admin → Paperless** – „Paperless anbieten“ einschalten und eine oder mehrere **Instanzen** anlegen
+   (Name + Adresse der Paperless-Oberfläche, z. B. `https://paperless.example.com`, ohne `/api`). Jede Instanz wird
+   **allen Benutzern**, einzelnen **Benutzern** oder **Gruppen** zugewiesen. Alternativ `PAPERLESS_URL=…` setzen
+   (legt beim ersten Start eine Instanz „Standard“ für alle an).
+2. Jeder Benutzer erzeugt in Paperless unter **Mein Profil → API-Auth-Token** einen Token und hinterlegt ihn je
+   zugewiesener Instanz unter **Einstellungen → Paperless** (oder direkt im Auswahldialog des Editors). So gelten die Berechtigungen
    aus Paperless – jeder sieht nur die Dokumente, die er dort sehen darf.
 
 ### Hinweise
@@ -128,13 +145,15 @@ Anbindung an das Wiki [BookStack](https://www.bookstackapp.com) über dessen RES
 
 ### Einrichtung
 
-1. In Tellr: **Admin → BookStack** – Standard-Adresse der BookStack-Oberfläche eintragen
-   (z. B. `https://wiki.example.com`, ohne `/api`) und „BookStack anbieten“ aktivieren.
-   Alternativ `BOOKSTACK_URL=…` setzen (aktiviert die Anbindung).
+1. In Tellr: **Admin → BookStack** – „BookStack anbieten“ einschalten und eine oder mehrere **Instanzen** anlegen
+   (Name + Adresse der BookStack-Oberfläche, z. B. `https://wiki.example.com`, ohne `/api`). Jede Instanz wird
+   **allen Benutzern**, einzelnen **Benutzern** oder **Gruppen** zugewiesen. Alternativ `BOOKSTACK_URL=…` setzen
+   (legt beim ersten Start eine Instanz „Standard“ für alle an).
 2. In BookStack braucht die Rolle der Benutzer die Berechtigung **„Auf System-API zugreifen“**
    (*Einstellungen → Rollen*).
 3. Jeder Benutzer erstellt in BookStack unter **Mein Konto → Zugriff & Sicherheit → API-Token** einen Token und
-   hinterlegt Token-ID und Secret unter **Einstellungen → BookStack** (oder direkt im Wiki-Bereich). So gelten
+   hinterlegt Token-ID und Secret je zugewiesener Instanz unter **Einstellungen → BookStack** (oder direkt im
+   Wiki-Bereich). Der KI-Chat durchsucht alle eingerichteten BookStack-Instanzen. So gelten
    die Berechtigungen aus BookStack – jeder sieht nur, was er dort sehen darf.
 
 ### Hinweise

@@ -3,15 +3,13 @@
  *  - Dokumente im Editor suchen und anhängen (Archiv-PDF oder Original) oder als Freigabelink einfügen
  *  - Mail-Anhänge an Paperless übergeben (Titel, Korrespondent, Dokumenttyp, Tags optional)
  *
- * Jeder Benutzer hinterlegt seinen persönlichen API-Token, damit die Berechtigungen
- * aus Paperless gelten. Der Admin legt die Standard-URL fest.
- * Vorbelegung per Umgebung: PAPERLESS_URL
+ * Die Administration legt Instanzen an und weist sie Benutzern bzw. Gruppen zu; jeder Benutzer hinterlegt je
+ * Instanz seinen persönlichen API-Token, damit die Berechtigungen aus Paperless gelten (core/service-instances.ts).
+ * Routen nehmen die Instanz als ?instance=…, ohne Angabe gilt die erste eingerichtete.
+ * PAPERLESS_URL wird nur bei der Übernahme des Bestands als Instanz „Standard“ angelegt.
  */
-import { delegatedTarget } from '../../core/delegated-target.js';
-import { assertDelegatedTarget, safeFetch } from '../../core/safe-fetch.js';
 import { z } from 'zod';
 import type {
-  PaperlessAdminConfig,
   PaperlessDocument,
   PaperlessDocumentDetail,
   PaperlessMeta,
@@ -21,17 +19,13 @@ import type {
   PaperlessStats,
   PaperlessTaskStatus,
   PaperlessUploadResult,
-  PaperlessUserConfig,
 } from '@tellr/shared';
 import { audit } from '../../core/audit.js';
 import { AppError, BadRequestError } from '../../core/errors.js';
 import { defineModule } from '../../core/module.js';
-import { kvSection, userTableSection } from '../../core/config-transfer.js';
 import { uploads } from '../../core/uploads.js';
-import { requirePermission } from '../../routes/admin.js';
 import { parse, sendFile } from '../../routes/util.js';
-import { normalizePaperlessUrl, PaperlessClient } from './client.js';
-import { adminConfig, credentials, migrations } from './store.js';
+import { paperless, migrations } from './store.js';
 import { timelineSource } from './timeline.js';
 
 type IdParams = { Params: { id: string } };
@@ -145,138 +139,35 @@ const searchSchema = z.object({
 
 export default defineModule({
   id: 'paperless',
-  configSections: [
-    kvSection({
-      id: 'paperless.admin',
-      label: 'Paperless: Anbindung',
-      order: 170,
-      kvScope: 'paperless',
-      key: 'admin',
-      schema: z.object({ enabled: z.boolean(), baseUrl: z.string().max(2000) }),
-      apply: (v) => {
-        const baseUrl = v.baseUrl.trim() ? normalizePaperlessUrl(v.baseUrl) : '';
-        // Import nur durch Super-Admins: geänderte Adresse gilt als von ihnen gesetzt
-        delegatedTarget.record('paperless', { isAdmin: true }, baseUrl, adminConfig.get().baseUrl);
-        adminConfig.set({ enabled: v.enabled, baseUrl });
-      },
-    }),
-    userTableSection({
-      id: 'paperless.credentials',
-      label: 'Paperless: persönlicher Zugang',
-      order: 170,
-      table: 'paperless_credentials',
-      conflict: ['user_id'],
-      columns: ['base_url', 'token_url'],
-      secretColumns: ['token_enc'],
-    }),
-  ],
+  configSections: paperless.configSections,
   name: 'Paperless-ngx',
-  permissions: [{ kind: 'config', description: 'Adresse von Paperless-ngx festlegen, Modul ein-/ausschalten, Verbindung testen' }],
+  permissions: [{ kind: 'config', description: 'Paperless-Instanzen anlegen und Benutzern/Gruppen zuweisen, Modul ein-/ausschalten, Verbindung testen' }],
   description: 'Dokumente aus Paperless-ngx anhängen und Mail-Anhänge an Paperless übergeben',
   migrations,
   /** Bestand einmalig an die aktuelle Admin-URL binden (nur nötig, wenn diese aus der Umgebung stammt), Quelle für den Zeitstrahl */
   init(ctx) {
-    credentials.bindLegacy();
+    paperless.migrateLegacy();
     ctx.hooks.timelineSources.push(timelineSource());
   },
   /** Feature-Flag nur, wenn der Admin die Anbindung aktiviert hat */
   get features() {
     try {
-      return adminConfig.get().enabled ? ['paperless'] : [];
+      return paperless.enabled() ? ['paperless'] : [];
     } catch {
       return [];
     }
   },
 
   routes(app, ctx) {
-    /* ═════════════════════════════ Admin ═════════════════════════════ */
+    // Instanzen (Administration), persönliche Zugangsdaten je Instanz, eigene Instanzen
+    paperless.routes(app);
 
-    app.get('/admin/config', async (req): Promise<PaperlessAdminConfig> => {
-      requirePermission(req, 'paperless.config');
-      return adminConfig.get();
-    });
-
-    app.put('/admin/config', async (req): Promise<PaperlessAdminConfig> => {
-      requirePermission(req, 'paperless.config');
-      const b = parse(z.object({ enabled: z.boolean(), baseUrl: z.string().max(500).default('') }), req.body);
-      const cfg = { enabled: b.enabled, baseUrl: b.baseUrl.trim() ? normalizePaperlessUrl(b.baseUrl) : '' };
-      await assertDelegatedTarget(req.user, cfg.baseUrl, adminConfig.get().baseUrl);
-      delegatedTarget.record('paperless', req.user, cfg.baseUrl, adminConfig.get().baseUrl);
-      adminConfig.set(cfg);
-      audit.log('paperless.config_updated', { req, details: cfg });
-      return cfg;
-    });
-
-    /** Erreichbarkeit prüfen; mit eigenem Token des Admins auch die Anmeldung */
-    app.post('/admin/test', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
-      requirePermission(req, 'paperless.config');
-      const b = parse(z.object({ baseUrl: z.string().max(500).optional() }), req.body ?? {});
-      const url = normalizePaperlessUrl(b.baseUrl || adminConfig.get().baseUrl);
-      // Von einer delegierten Rolle gesetzte Adresse beim Testen erneut prüfen (DNS kann sich geändert haben)
-      await assertDelegatedTarget(req.user, url, delegatedTarget.restricted('paperless') ? undefined : adminConfig.get().baseUrl);
-      // Eigenen Token nur an die Adresse senden, für die er hinterlegt ist
-      const row = credentials.row(req.user.id);
-      const token = credentials.usableAt(row, url) ? credentials.token(req.user.id) : undefined;
-      if (token) {
-        const stats = mapStats(await new PaperlessClient(url, token, delegatedTarget.testRestricted('paperless', req.user, url, adminConfig.get().baseUrl)).json<RawStats>('statistics/'));
-        return { ok: true, authenticated: true, stats, message: 'Verbindung und eigener API-Token funktionieren' };
-      }
-      // Ohne Token: 401/403 bedeutet "API erreichbar". Nicht /api/ selbst abfragen –
-      // neuere Versionen leiten dort auf die API-Doku (schema/view/) um.
-      let res: Response;
-      try {
-        // Nicht-Super-Admins bzw. delegiert gesetzte Adresse: über safeFetch (auch nach DNS-Wechsel keine internen Ziele)
-        res = await (delegatedTarget.testRestricted('paperless', req.user, url, adminConfig.get().baseUrl) ? safeFetch : fetch)(`${url}/api/statistics/`, { headers: { Accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
-      } catch (err) {
-        throw new AppError(502, 'paperless_unreachable', `Paperless nicht erreichbar: ${(err as Error).message}`);
-      }
-      if (res.status === 401 || res.status === 403) {
-        return { ok: true, authenticated: false, message: 'API erreichbar – zum vollständigen Test einen eigenen Token unter „Einstellungen → Paperless“ hinterlegen' };
-      }
-      if (res.status >= 300 && res.status < 400) {
-        const loc = res.headers.get('location') ?? '';
-        throw new AppError(400, 'paperless_redirect', `Weiterleitung (${res.status}${loc ? ` nach ${loc}` : ''}) – vorgeschalteter Login (z. B. SSO-Proxy) oder falsche URL?`);
-      }
-      if (res.status === 404) throw new AppError(400, 'paperless_not_found', 'Unter dieser Adresse wurde keine Paperless-API gefunden (404)');
-      throw new AppError(400, 'paperless_unexpected', `Unerwartete Antwort (${res.status}) – ist die URL korrekt?`);
-    });
-
-    /* ═════════════════════════════ Eigene Konfiguration ═════════════════════════════ */
-
-    app.get('/me/config', async (req): Promise<PaperlessUserConfig> => credentials.info(req.user.id));
-
-    app.put('/me/config', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req): Promise<PaperlessUserConfig> => {
-      const b = parse(z.object({ token: z.string().max(500).optional(), baseUrl: z.string().max(500).nullable().optional() }), req.body);
-      const admin = adminConfig.get();
-      if (!admin.enabled) throw credentials.disabled();
-      const row = credentials.row(req.user.id);
-      const override = b.baseUrl === undefined ? (row?.base_url ?? null) : b.baseUrl?.trim() ? normalizePaperlessUrl(b.baseUrl) : null;
-      const url = override || admin.baseUrl;
-      if (!url) throw new BadRequestError('Bitte die URL von Paperless angeben');
-      // Gespeicherten Token nur an die Adresse senden, unter der er gespeichert wurde – sonst neu eingeben
-      // (auch wenn der Admin die Standard-URL geändert hat)
-      const urlChanged = !!row && row.token_url !== url;
-      if (urlChanged && !b.token?.trim()) throw new BadRequestError('Die Adresse wurde geändert – bitte den API-Token erneut eingeben');
-      const token = b.token?.trim() || credentials.token(req.user.id);
-      if (!token) throw new BadRequestError('API-Token fehlt');
-      // Token vor dem Speichern prüfen
-      await new PaperlessClient(url, token, !!override || delegatedTarget.restricted('paperless')).json<RawStats>('statistics/');
-      credentials.save(req.user.id, token, override, url);
-      audit.log('paperless.credentials_changed', { req, details: { overrideUrl: override, tokenChanged: !!b.token?.trim(), urlChanged } });
-      return credentials.info(req.user.id);
-    });
-
-    app.delete('/me/config', async (req) => {
-      credentials.delete(req.user.id);
-      return { ok: true };
-    });
-
-    app.get('/me/status', async (req): Promise<PaperlessStats> => mapStats(await credentials.client(req.user.id).json<RawStats>('statistics/')));
+    app.get('/me/status', async (req): Promise<PaperlessStats> => mapStats(await paperless.client(req.user.id, paperless.instanceParam(req)).json<RawStats>('statistics/')));
 
     /* ═════════════════════════════ Dokumente ═════════════════════════════ */
 
     app.get('/meta', async (req): Promise<PaperlessMeta> => {
-      const c = credentials.client(req.user.id);
+      const c = paperless.client(req.user.id, paperless.instanceParam(req));
       const [correspondents, documentTypes, tags] = await Promise.all([
         c.all<RawNamed>('correspondents/'),
         c.all<RawNamed>('document_types/'),
@@ -293,7 +184,7 @@ export default defineModule({
     app.get('/documents', async (req): Promise<PaperlessSearchResult> => {
       const q = parse(searchSchema, req.query);
       const text = q.q?.trim();
-      const r = await credentials.client(req.user.id).json<{ count: number; results: RawDoc[] }>('documents/', {
+      const r = await paperless.client(req.user.id, paperless.instanceParam(req)).json<{ count: number; results: RawDoc[] }>('documents/', {
         // Volltextsuche (Inhalt, Titel, Korrespondent …); ohne Suchtext neueste zuerst
         query: text || undefined,
         ordering: q.sort ? ORDERING[q.sort] : text ? undefined : '-created',
@@ -308,7 +199,7 @@ export default defineModule({
     });
 
     app.get<IdParams>('/documents/:id', async (req): Promise<PaperlessDocumentDetail> => {
-      const d = await credentials.client(req.user.id).json<RawDoc>(`documents/${numericId(req.params.id)}/`);
+      const d = await paperless.client(req.user.id, paperless.instanceParam(req)).json<RawDoc>(`documents/${numericId(req.params.id)}/`);
       const content = d.content?.trim() || null;
       return {
         ...mapDoc(d),
@@ -322,20 +213,20 @@ export default defineModule({
     app.get<IdParams & { Querystring: { original?: string } }>('/documents/:id/download', async (req, reply) => {
       const id = numericId(req.params.id);
       const original = req.query.original === '1';
-      const file = await credentials.client(req.user.id).binary(`documents/${id}/download/`, original ? { original: 'true' } : undefined);
+      const file = await paperless.client(req.user.id, paperless.instanceParam(req)).binary(`documents/${id}/download/`, original ? { original: 'true' } : undefined);
       return sendFile(reply, { filename: file.filename ?? fallbackName(id, original), contentType: file.contentType, data: file.data });
     });
 
     app.get<IdParams>('/documents/:id/thumb', async (req, reply) => {
       const id = numericId(req.params.id);
-      const file = await credentials.client(req.user.id).binary(`documents/${id}/thumb/`);
+      const file = await paperless.client(req.user.id, paperless.instanceParam(req)).binary(`documents/${id}/thumb/`);
       return sendFile(reply, { filename: `vorschau-${id}`, contentType: file.contentType, data: file.data }, true);
     });
 
     /** Archiv-PDF (bzw. Original, falls keins existiert) zum Ansehen im Browser */
     app.get<IdParams>('/documents/:id/preview', async (req, reply) => {
       const id = numericId(req.params.id);
-      const file = await credentials.client(req.user.id).binary(`documents/${id}/preview/`);
+      const file = await paperless.client(req.user.id, paperless.instanceParam(req)).binary(`documents/${id}/preview/`);
       return sendFile(reply, { filename: file.filename ?? fallbackName(id, false), contentType: file.contentType, data: file.data }, true);
     });
 
@@ -343,7 +234,7 @@ export default defineModule({
     app.post<IdParams>('/documents/:id/attach', async (req) => {
       const id = numericId(req.params.id);
       const b = parse(z.object({ original: z.boolean().default(false) }), req.body ?? {});
-      const file = await credentials.client(req.user.id).binary(`documents/${id}/download/`, b.original ? { original: 'true' } : undefined);
+      const file = await paperless.client(req.user.id, paperless.instanceParam(req)).binary(`documents/${id}/download/`, b.original ? { original: 'true' } : undefined);
       return uploads.save(req.user.id, file.filename ?? fallbackName(id, b.original), file.contentType, file.data);
     });
 
@@ -351,7 +242,7 @@ export default defineModule({
     app.post<IdParams>('/documents/:id/share', async (req): Promise<PaperlessShareLink> => {
       const id = numericId(req.params.id);
       const b = parse(z.object({ expiresDays: z.number().int().min(1).max(3650).nullable().default(30), original: z.boolean().default(false) }), req.body ?? {});
-      const c = credentials.client(req.user.id);
+      const c = paperless.client(req.user.id, paperless.instanceParam(req));
       const expires = b.expiresDays ? new Date(Date.now() + b.expiresDays * 86_400_000).toISOString() : null;
       const link = await c.post<{ slug: string; expiration?: string | null }>('share_links/', {
         document: Number(id),
@@ -375,7 +266,7 @@ export default defineModule({
         }),
         req.body,
       );
-      const c = credentials.client(req.user.id);
+      const c = paperless.client(req.user.id, paperless.instanceParam(req));
       const file = await ctx.accounts
         .require(req.user.id, b.mail.accountId, 'mail')
         .getAttachment(b.mail.folderId, b.mail.messageId, b.mail.attachmentId);
@@ -396,7 +287,7 @@ export default defineModule({
 
     app.get<IdParams>('/tasks/:id', async (req): Promise<PaperlessTaskStatus> => {
       if (!/^[\w-]{1,100}$/.test(req.params.id)) throw new BadRequestError('Ungültige Aufgaben-ID');
-      const r = await credentials.client(req.user.id).json<RawTask[] | { results?: RawTask[] }>('tasks/', { task_id: req.params.id });
+      const r = await paperless.client(req.user.id, paperless.instanceParam(req)).json<RawTask[] | { results?: RawTask[] }>('tasks/', { task_id: req.params.id });
       const list = Array.isArray(r) ? r : (r.results ?? []);
       return mapTask(list[0]);
     });

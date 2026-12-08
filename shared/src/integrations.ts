@@ -187,23 +187,6 @@ export interface MailcowProvisionResult {
 
 /* ═════════════════════════════ Mail-Archiver ═════════════════════════════ */
 
-export interface ArchiverAdminConfig {
-  enabled: boolean;
-  /** Standard-URL des Mail-Archivers, z. B. https://archiv.example.com */
-  baseUrl: string;
-}
-
-export interface ArchiverUserConfig {
-  enabled: boolean;
-  configured: boolean;
-  /** Effektive URL (eigene oder Standard) */
-  baseUrl: string | null;
-  /** Eigene URL (überschreibt Standard) */
-  overrideUrl: string | null;
-  defaultBaseUrl: string | null;
-  keyHint: string | null;
-}
-
 export interface ArchiverStats {
   emails: number;
   accounts: number;

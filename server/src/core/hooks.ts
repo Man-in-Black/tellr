@@ -1,4 +1,4 @@
-import type { AddressSuggestion, Capability, Contact, MessageDetail, MessageSummary, OutgoingMessage, TimelineItem, TimelineItemType, TimelineMode } from '@tellr/shared';
+import type { AddressSuggestion, CalendarEvent, Capability, Contact, MessageDetail, MessageSummary, OutgoingMessage, TimelineItem, TimelineItemType, TimelineMode } from '@tellr/shared';
 import type { BinaryContent, MailProvider, TasksProvider } from './providers.js';
 
 export interface MessageViewContext {
@@ -202,6 +202,51 @@ export interface ReviewSource {
   ): Promise<ReviewSection | null>;
 }
 
+/** Anfrage an eine Briefing-Quelle: Teilnehmende eines Termins (ohne eigene Adressen) */
+export interface BriefingQuery {
+  /** Adressen der externen Teilnehmenden (klein geschrieben) */
+  emails: string[];
+  /** Domains dieser Adressen (ohne Freemailer und eigene Domain) */
+  domains: string[];
+  /** Termin-Titel */
+  title: string;
+  signal: AbortSignal;
+}
+
+/** Ein Abschnitt Hintergrundwissen für ein Besprechungs-Briefing */
+export interface BriefingSection {
+  /** Überschrift, z. B. „Kundendaten: Muster GmbH“ */
+  title: string;
+  /** Inhalt als Klartext (wird gekürzt) */
+  text: string;
+  /** Link: intern („/…“) oder extern (http/https) */
+  url?: string;
+  date?: string;
+}
+
+/**
+ * Zusätzliche Quelle für das KI-Briefing vor einem Termin – für Wissen, das nicht in den Zeitstrahl
+ * passt (z. B. Kundenzustand aus einer Kundenverwaltung). Mails, Notizen … kommen schon über den Zeitstrahl
+ * und die Wissensquellen. Nur Daten des angefragten Benutzers liefern.
+ */
+export interface BriefingSource {
+  id: string;
+  label: string;
+  available?(userId: string): boolean;
+  fetch(userId: string, query: BriefingQuery): Promise<BriefingSection[]>;
+}
+
+/**
+ * Beobachter der anstehenden Termine: Die Terminerinnerungen (Modul notifications) laden regelmäßig die
+ * Termine der nächsten Stunden je Benutzer und reichen sie hier weiter – z. B. für Briefings im Vorfeld.
+ */
+export interface UpcomingEventWatcher {
+  id: string;
+  /** Braucht dieser Beobachter die Termine des Benutzers? (sonst werden sie seinetwegen nicht geladen) */
+  wants(userId: string): boolean;
+  onEvents(userId: string, events: CalendarEvent[]): Promise<void>;
+}
+
 /**
  * Anfrage an eine Zeitstrahl-Quelle: Person (Adressen, Nummern) oder Firma (Domain). Die Angaben sind
  * bereits normalisiert und aus den Kontakten des Benutzers ergänzt (Adressen klein geschrieben).
@@ -294,6 +339,10 @@ export class Hooks {
   /** Vorschläge für den Tagesabschluss der Zeiterfassung */
   readonly timeSuggestionSources: TimeSuggestionSource[] = [];
   readonly reviewSources: ReviewSource[] = [];
+  /** Zusatzwissen für das KI-Briefing vor Terminen */
+  readonly briefingSources: BriefingSource[] = [];
+  /** Anstehende Termine je Benutzer (aus den Terminerinnerungen) */
+  readonly upcomingEventWatchers: UpcomingEventWatcher[] = [];
   /** Wird vom Suchmodul gesetzt, wenn ein Index verfügbar ist */
   searchIndex: SearchIndexHook | null = null;
 

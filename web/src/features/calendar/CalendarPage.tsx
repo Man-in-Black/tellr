@@ -72,6 +72,7 @@ import {
   type AccountError,
 } from './api';
 import { EventDetails } from './EventDetails';
+import { briefingEventOf, openBriefing } from '@/features/ai/briefing';
 import { useEventActions } from './event-actions';
 import { eventMeta, renderEventContent } from './EventContent';
 import { EventEditor, type EditorInit } from './EventEditor';
@@ -328,10 +329,16 @@ export default function CalendarPage() {
     const pooled = qc
       .getQueryData<CalendarEvent[]>(SEARCH_POOL_KEY)
       ?.find((e) => e.id === eventId && e.accountId === acc && e.calendarId === cal && (!params.get('date') || e.start === params.get('date')));
-    if (pooled) setDetail(pooled);
+    // ?briefing=1 (Erinnerung vor dem Termin): KI-Briefing gleich mit öffnen
+    const withBriefing = params.get('briefing') === '1';
+    const show = (e: CalendarEvent) => {
+      setDetail(e);
+      if (withBriefing) openBriefing(briefingEventOf(e));
+    };
+    if (pooled) show(pooled);
     else
       getEvent(acc, cal, eventId)
-        .then((e) => setDetail({ ...e, accountId: acc }))
+        .then((e) => show({ ...e, accountId: acc }))
         .catch((err) => toast.error(errorMessage(err)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params, calLoading]);

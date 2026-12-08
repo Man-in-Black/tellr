@@ -126,6 +126,30 @@ export function AiSettings() {
         </div>
       </div>
 
+      <div className="rounded-lg border border-border bg-surface p-4">
+        <div className="text-sm font-medium">Besprechungs-Briefings</div>
+        <p className="mb-3 text-xs text-muted">
+          Vor Terminen mit externen Teilnehmenden fasst die KI zusammen, was es zu ihnen gibt: Mails, Chats, Notizen,
+          Aufgaben, Anrufe, Dokumente und frühere Termine. Das Briefing liegt beim Termin bereit, lässt sich dort aktualisieren und im KI-Chat befragen.
+        </p>
+        <div className="flex flex-col gap-3">
+          <Checkbox
+            checked={settings.ai.briefingAuto ?? true}
+            onChange={(v) => save({ briefingAuto: v })}
+            label="Briefing etwa eine Stunde vor Beginn automatisch erstellen"
+          />
+          <Field label="Erinnern" hint="Meldung mit Link zum Briefing (bzw. „Mit KI vorbereiten“) – auch als Push, wenn Tellr nicht offen ist.">
+            <Select value={String(settings.ai.briefingRemindMinutes ?? 15)} onChange={(e) => save({ briefingRemindMinutes: Number(e.target.value) })}>
+              <option value="0">Nicht erinnern</option>
+              <option value="5">5 Minuten vorher</option>
+              <option value="10">10 Minuten vorher</option>
+              <option value="15">15 Minuten vorher</option>
+              <option value="30">30 Minuten vorher</option>
+            </Select>
+          </Field>
+        </div>
+      </div>
+
       <Field label="Standardsprache für Entwürfe und Zusammenfassungen">
         <Input
           list="tellr-ai-langs-settings"

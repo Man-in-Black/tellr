@@ -259,10 +259,22 @@ async function loadUpcoming(userId: string): Promise<CalendarEvent[]> {
 async function remindUser(userId: string, now: number) {
   const ctx = ctxRef!;
   const settings = users.getSettings(userId);
-  if (!settings.notifications.calendarReminders) return;
   const online = ctx.bus.hasListeners(userId);
-  if (!online && !pushStore.hasSubscriptions(userId)) return;
+  const remind = settings.notifications.calendarReminders && (online || pushStore.hasSubscriptions(userId));
+  // Andere Module (z. B. KI-Briefings im Vorfeld) bekommen dieselben Termine – auch ohne Erinnerungen
+  const watchers = ctx.hooks.upcomingEventWatchers.filter((w) => {
+    try {
+      return !userInactive(userId) && w.wants(userId);
+    } catch {
+      return false;
+    }
+  });
+  if (!remind && !watchers.length) return;
   const events = await loadUpcoming(userId);
+  for (const w of watchers) {
+    void w.onEvents(userId, events).catch((err) => ctx.log.debug({ err, userId, watcher: w.id }, 'Terminbeobachter fehlgeschlagen'));
+  }
+  if (!remind) return;
   for (const ev of events) {
     if (ev.allDay || ev.status === 'cancelled' || ev.myResponse === 'declined') continue;
     if (ev.reminderMinutes === null) continue;

@@ -45,7 +45,7 @@ import {
 import { linkTarget, SourceIcon, SourceLink, useKnowledgeSources } from './sources';
 import { ReviewDialog } from './ReviewDialog';
 
-const SUGGESTIONS: Record<'search' | 'global' | 'message' | 'conversation' | 'meeting', string[]> = {
+const SUGGESTIONS: Record<'search' | 'global' | 'message' | 'conversation' | 'meeting' | 'briefing', string[]> = {
   search: [
     'Welche wichtigen Mails habe ich diese Woche bekommen?',
     'Was ist der letzte Stand zum Thema Angebot?',
@@ -61,10 +61,11 @@ const SUGGESTIONS: Record<'search' | 'global' | 'message' | 'conversation' | 'me
   message: ['Fasse die Mail kurz zusammen.', 'Was wird von mir erwartet?', 'Gibt es Fristen oder Termine?', 'Entwirf eine freundliche Antwort.'],
   conversation: ['Fasse den Verlauf zusammen.', 'Welche Punkte sind noch offen?', 'Wer hat was zugesagt?', 'Entwirf eine Antwort auf die letzte Nachricht.'],
   meeting: ['Was wurde vereinbart?', 'Welche Aufgaben habe ich übernommen?', 'Entwirf eine Folge-Mail an die Teilnehmer.', 'Was ist noch offen?'],
+  briefing: ['Was sollte ich unbedingt ansprechen?', 'Welche Aufgaben sind noch offen?', 'Was wurde zuletzt per Mail besprochen?', 'Wer nimmt teil und in welcher Rolle?'],
 };
 
-const CONTEXT_ICON = { message: Mail, conversation: MessagesSquare, meeting: Mic } as const;
-const CONTEXT_LABEL = { message: 'E-Mail', conversation: 'Unterhaltung', meeting: 'Gespräch' } as const;
+const CONTEXT_ICON = { message: Mail, conversation: MessagesSquare, meeting: Mic, briefing: Sparkles } as const;
+const CONTEXT_LABEL = { message: 'E-Mail', conversation: 'Unterhaltung', meeting: 'Gespräch', briefing: 'Termin' } as const;
 
 export default function AiChatPanel() {
   const { session, model, loading } = useAiChat();
@@ -315,7 +316,7 @@ export default function AiChatPanel() {
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={onKeyDown}
             rows={1}
-            placeholder={kind === 'global' ? (searching ? 'Frag etwas zu deinem Postfach …' : 'Frag die KI …') : kind === 'message' ? 'Frag etwas zu dieser Mail …' : kind === 'meeting' ? 'Frag etwas zu diesem Gespräch …' : 'Frag etwas zu dieser Unterhaltung …'}
+            placeholder={kind === 'global' ? (searching ? 'Frag etwas zu deinem Postfach …' : 'Frag die KI …') : kind === 'message' ? 'Frag etwas zu dieser Mail …' : kind === 'meeting' ? 'Frag etwas zu diesem Gespräch …' : kind === 'briefing' ? 'Frag etwas zum Termin …' : 'Frag etwas zu dieser Unterhaltung …'}
             className="max-h-[180px] min-h-[24px] flex-1 resize-none bg-transparent text-sm leading-6 outline-none placeholder:text-subtle"
           />
           {busy ? (
@@ -413,6 +414,8 @@ function EmptyChat({
             ? 'Die geöffnete Mail ist der Kontext für deine Fragen.'
             : kind === 'meeting'
               ? 'Zusammenfassung, Aufgaben und Transkript des Gesprächs sind der Kontext für deine Fragen.'
+              : kind === 'briefing'
+                ? 'Das Briefing und das dafür gesammelte Material (Mails, Chats, Notizen, Aufgaben) sind der Kontext für deine Fragen.'
               : 'Der ganze Verlauf ist der Kontext für deine Fragen.'}
       </p>
       <div className="mt-4 flex w-full flex-col gap-1.5">

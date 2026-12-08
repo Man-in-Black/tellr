@@ -22,6 +22,7 @@ import { BACKGROUND_MAX, buildReplyContext } from './reply-context.js';
 import { chatStore, migrations as chatMigrations } from './store.js';
 import { accessMigrations, defaultModelFor, modelAccess, resolveModel } from './access.js';
 import { modelAccessRoutes, modelAccessConfigSections } from './access-routes.js';
+import { briefingDetail, briefingInfo, briefingMigrations, briefingStore, chatContextOf, generateBriefing, registerBriefingWatcher } from './briefing.js';
 
 let pruneTimer: NodeJS.Timeout | null = null;
 
@@ -72,7 +73,7 @@ const chatSchema = z.object({
     .min(1)
     .max(100)
     .refine((m) => m[m.length - 1]!.role === 'user', 'Die letzte Nachricht muss vom Benutzer sein'),
-  context: z.object({ kind: z.enum(['message', 'conversation', 'meeting']), title: z.string().max(500), text: z.string().max(100_000) }).optional(),
+  context: z.object({ kind: z.enum(['message', 'conversation', 'meeting', 'briefing']), title: z.string().max(500), text: z.string().max(100_000) }).optional(),
   searchMailbox: z.boolean().optional(),
   searchKnowledge: z.boolean().optional(),
   knowledgeSources: sourceIds.optional(),
@@ -105,7 +106,7 @@ const storedChatSchema = z.object({
   title: z.string().trim().min(1).max(200),
   titleManual: z.boolean().optional(),
   contextKey: z.string().max(4000).nullish(),
-  context: z.object({ kind: z.enum(['message', 'conversation', 'meeting']), title: z.string().max(500), text: z.string().max(100_000) }).nullish(),
+  context: z.object({ kind: z.enum(['message', 'conversation', 'meeting', 'briefing']), title: z.string().max(500), text: z.string().max(100_000) }).nullish(),
   replyRef: z.object({ accountId: z.string().max(500), folderId: z.string().max(2000), id: z.string().max(2000) }).nullish(),
   searchMailbox: z.boolean(),
   searchKnowledge: z.boolean().optional(),
@@ -129,6 +130,22 @@ const storedChatSchema = z.object({
 
 const CHAT_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
+const briefingRefSchema = z.object({
+  accountId: z.string().min(1).max(500),
+  calendarId: z.string().min(1).max(2000),
+  eventId: z.string().min(1).max(2000),
+  start: z.string().min(1).max(60),
+});
+
+const briefingEventSchema = briefingRefSchema.extend({
+  title: z.string().max(500).default(''),
+  end: z.string().max(60),
+  location: z.string().max(1000).nullish(),
+  description: z.string().max(20_000).nullish(),
+  organizer: z.object({ name: z.string().max(300).optional(), address: z.string().max(320) }).nullish(),
+  attendees: z.array(z.object({ name: z.string().max(300).optional(), address: z.string().max(320), type: z.enum(['required', 'optional', 'resource']).optional() })).max(300).default([]),
+});
+
 /**
  * KI-Aufrufe binden das (gemeinsame) Modell für Sekunden bis Minuten: höchstens 30 je Minute und Benutzer.
  * Je Benutzer statt je Netz – die Authentifizierung (globaler onRequest-Hook) läuft vor dem Rate-Limit-Hook der Route.
@@ -146,6 +163,8 @@ function pruneChats(log: FastifyBaseLogger) {
       if (days > 0) removed += chatStore.pruneUser(userId, days);
     }
     if (removed) log.info({ removed }, 'Alte KI-Chats entfernt');
+    const briefings = briefingStore.prune();
+    if (briefings) log.info({ removed: briefings }, 'Alte Besprechungs-Briefings entfernt');
   } catch (err) {
     log.warn({ err }, 'KI-Chats aufräumen fehlgeschlagen');
   }
@@ -161,13 +180,15 @@ export default defineModule({
   get features() {
     return config.ai.enabled ? ['ai'] : [];
   },
-  migrations: [...chatMigrations, ...accessMigrations],
+  migrations: [...chatMigrations, ...accessMigrations, ...briefingMigrations],
   configSections: modelAccessConfigSections,
 
   init(ctx) {
     const log = ctx.log.child({ module: 'ai' });
     // Kalender und Aufgaben aller Konten als Wissensquellen, dazu Beiträge zum Wochenrückblick
     registerCoreSources(ctx);
+    // Briefings vor Terminen im Vorfeld erstellen und daran erinnern (Termine aus den Terminerinnerungen)
+    registerBriefingWatcher(ctx);
     setTimeout(() => pruneChats(log), 90_000).unref();
     pruneTimer = setInterval(() => pruneChats(log), 24 * 3600_000);
     pruneTimer.unref();
@@ -246,6 +267,38 @@ export default defineModule({
       } finally {
         res.end();
       }
+    });
+
+    /* ───────────── Besprechungs-Briefings ───────────── */
+
+    /** Briefing zu einem Termin (null = noch keins) */
+    app.get('/briefings/by-event', async (req) => {
+      const q = parse(briefingRefSchema, req.query);
+      const row = briefingStore.byEvent(req.user.id, q);
+      return row ? briefingDetail(row) : null;
+    });
+
+    /** Briefing samt Material für den KI-Chat („Fragen stellen“) */
+    app.get<{ Params: { id: string } }>('/briefings/:id/chat-context', async (req) => {
+      const row = briefingStore.get(req.user.id, req.params.id);
+      if (!row) throw new NotFoundError('Briefing');
+      return { title: row.title, text: chatContextOf(row) };
+    });
+
+    /** Briefing erstellen bzw. aktualisieren (läuft im Hintergrund, Fortschritt per Ereignis „ai.briefing“) */
+    app.post('/briefings', { config: aiRateLimit('briefing') }, async (req) => {
+      requireEnabled();
+      const body = parse(z.object({ event: briefingEventSchema, timeZone: timeZoneSchema }), req.body);
+      // Modell vorab prüfen, damit „kein Modell freigegeben“ sofort als Fehler zurückkommt
+      await resolveModel(req.user.id);
+      const info = generateBriefing(ctx, req.user.id, { ...body.event, title: body.event.title || '(Ohne Titel)' }, { auto: false, timeZone: body.timeZone });
+      return info;
+    });
+
+    app.delete<{ Params: { id: string } }>('/briefings/:id', async (req) => {
+      const row = briefingStore.get(req.user.id, req.params.id);
+      if (row) briefingStore.remove(req.user.id, row.id);
+      return { ok: true, info: row ? briefingInfo(row) : null };
     });
 
     /* ───────────── Gespeicherte Chats ───────────── */

@@ -5,6 +5,7 @@ import { AiComposerButton } from './AiComposerButton';
 import { AiConversationActions } from './AiConversationActions';
 import { AiMessageActions } from './AiMessageActions';
 import { AiSettings } from './AiSettings';
+import { BriefingService } from './briefing';
 import { AI_PANEL_ID } from './chat-store';
 import { ModelAccessSection } from './ModelAccessSection';
 
@@ -17,6 +18,8 @@ const mod: WebModule = {
   composerToolbar: [AiComposerButton],
   messageActions: [AiMessageActions],
   conversationActions: [AiConversationActions],
+  // Briefing-Dialog, Aktualisierung per Server-Ereignis und Erinnerung vor Terminen
+  services: [BriefingService],
   sidePanels: [
     {
       id: AI_PANEL_ID,
@@ -44,6 +47,7 @@ const mod: WebModule = {
         points: [
           'Die Standardsprache für Entwürfe und Zusammenfassungen wählen.',
           'Antwortvorschläge: ob frühere eigene Antworten und Wissensquellen (z. B. das Wiki) einbezogen werden.',
+          'Besprechungs-Briefings: vor Terminen mit externen Teilnehmenden automatisch erstellen und daran erinnern.',
           'Wie lange KI-Chats aufbewahrt werden; das Modell lässt du am besten auf der Vorgabe.',
         ],
       },

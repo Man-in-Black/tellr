@@ -109,6 +109,8 @@ export type WebhookEvent = Exclude<
   | 'mail.snooze'
   | 'mail.followup'
   | 'office.shared'
+  | 'ai.briefing'
+  | 'ai.briefing.reminder'
 >;
 
 export const WEBHOOK_EVENTS: WebhookEvent[] = ['mail.new', 'mail.changed', 'mail.triage', 'calendar.reminder', 'calendar.changed', 'account.status', 'send.status', 'chat.message', 'teaminbox.changed'];

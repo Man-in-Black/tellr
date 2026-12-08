@@ -24,6 +24,7 @@ import { useExtensions } from '@/modules/context';
 import { getEvent } from './api';
 import { useEventActions } from './event-actions';
 import { MeetingPrep } from '@/features/timeline/MeetingPrep';
+import { BriefingCard } from '@/features/ai/briefing';
 import { mapsSearchUrl } from './LocationInput';
 import { describeRRule } from './rrule';
 import { isOccurrence, isRecurring as isRecurringEvent, type SplitContext } from './series';
@@ -186,6 +187,10 @@ export function EventDetails({
           </Row>
         )}
 
+        {/* Vorbereitung prominent direkt unter Zeit und „Teilnehmen“: KI-Briefing und Verlauf je Person */}
+        <BriefingCard event={event} />
+        <MeetingPrep event={event} defaultOpen={prepare} />
+
         {event.location && (
           <Row icon={<MapPin />}>
             <Linkified text={event.location} />
@@ -235,8 +240,6 @@ export function EventDetails({
             </ul>
           </Row>
         )}
-
-        <MeetingPrep event={event} defaultOpen={prepare} />
 
         {description && (
           <div className="whitespace-pre-wrap break-words rounded-lg bg-surface-2 p-3 text-sm">

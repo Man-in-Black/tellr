@@ -18,6 +18,8 @@ const TYPE_SET: Record<ServerEvent['type'], true> = {
   hello: true,
   ping: true,
   'mail.new': true,
+  'ai.briefing': true,
+  'ai.briefing.reminder': true,
   'mail.changed': true,
   'mail.triage': true,
   'calendar.reminder': true,

@@ -174,6 +174,10 @@ export interface UserSettings {
     replyPastReplies?: boolean;
     /** „Antwort vorschlagen“: standardmäßig einbezogene Wissensquellen (IDs aus GET /api/ai/knowledge-sources) */
     replySources?: string[];
+    /** Briefings vor Terminen mit externen Teilnehmenden automatisch erstellen (Standard: an) */
+    briefingAuto?: boolean;
+    /** So viele Minuten vor Beginn an das Briefing erinnern (0 = nie, Standard 15) */
+    briefingRemindMinutes?: number;
   };
   /** Freier Bereich für Modul-Einstellungen */
   modules?: Record<string, unknown>;
@@ -235,6 +239,10 @@ export type ServerEvent =
   /** KI-Triage abgeschlossen bzw. korrigiert (triage null = Einordnung entfernt) */
   | { type: 'mail.triage'; accountId: string; items: { id: string; folderId: string; triage: TriageInfo | null }[] }
   | { type: 'calendar.reminder'; event: CalendarEvent; minutesBefore: number }
+  /** KI-Briefing zu einem Termin erstellt, aktualisiert oder fehlgeschlagen */
+  | { type: 'ai.briefing'; briefing: MeetingBriefingInfo }
+  /** Erinnerung vor einem Termin mit (oder ohne) fertigem Briefing */
+  | { type: 'ai.briefing.reminder'; briefing: MeetingBriefingInfo | null; event: MeetingBriefingEvent; minutesBefore: number }
   | { type: 'calendar.changed'; accountId: string }
   | { type: 'account.status'; accountId: string; status: 'ok' | 'error' | 'reauth'; message?: string | null }
   | { type: 'send.status'; jobId: string; status: 'sent' | 'failed' | 'scheduled' | 'cancelled'; error?: string | null; subject?: string }
@@ -323,7 +331,8 @@ export interface AiChatTurn {
 
 /** Angehängter Kontext eines KI-Chats: eine einzelne Mail, ein ganzer Verlauf oder ein aufgezeichnetes Gespräch (als Text) */
 export interface AiChatContext {
-  kind: 'message' | 'conversation' | 'meeting';
+  /** meeting = aufgezeichnetes Gespräch, briefing = Besprechungs-Briefing vor einem Termin */
+  kind: 'message' | 'conversation' | 'meeting' | 'briefing';
   /** Anzeigename, z. B. der Betreff */
   title: string;
   text: string;
@@ -416,6 +425,53 @@ export interface AiReplyContextResult {
 }
 
 /** Eine Seite einer Wissensquelle (z. B. Wiki), die als Quelle in die Antwort eingeflossen ist */
+/** Termin, zu dem ein Briefing gehört (Schlüssel: Konto, Kalender, Termin-ID, Beginn) */
+export interface MeetingBriefingRef {
+  accountId: string;
+  calendarId: string;
+  eventId: string;
+  start: string;
+}
+
+/** Angaben zum Termin, aus denen ein Briefing entsteht */
+export interface MeetingBriefingEvent extends MeetingBriefingRef {
+  title: string;
+  end: string;
+  location?: string | null;
+  /** Beschreibung als Klartext */
+  description?: string | null;
+  organizer?: { name?: string; address: string } | null;
+  attendees: { name?: string; address: string; type?: 'required' | 'optional' | 'resource' }[];
+}
+
+export type MeetingBriefingStatus = 'running' | 'ready' | 'failed';
+
+/** Briefing ohne Inhalt (Ereignisse, Listen) */
+export interface MeetingBriefingInfo extends MeetingBriefingRef {
+  id: string;
+  title: string;
+  status: MeetingBriefingStatus;
+  /** Gibt es schon einen fertigen Text (auch während einer Aktualisierung bzw. nach einem Fehler)? */
+  hasContent: boolean;
+  /** Automatisch im Vorfeld erstellt (sonst von Hand) */
+  auto: boolean;
+  error?: string | null;
+  /** Zeitpunkt des letzten fertigen Textes */
+  generatedAt?: string | null;
+  updatedAt: string;
+}
+
+export interface MeetingBriefing extends MeetingBriefingInfo {
+  /** Briefing als Markdown; [n] verweist auf `sources` */
+  content: string | null;
+  sources: AiKnowledgeSource[];
+  /** Quellen, die nicht erreichbar waren */
+  failed: string[];
+  /** Externe Teilnehmende, zu denen gesucht wurde */
+  people: { name?: string; address: string }[];
+  model?: string | null;
+}
+
 export interface AiKnowledgeSource {
   /** Nummer, unter der die KI die Quelle zitiert ([n]) */
   n: number;

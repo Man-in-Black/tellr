@@ -44,7 +44,14 @@ export function usePrepAvailable(event: CalendarEvent, now: number): boolean {
 export function MeetingPrep({ event, defaultOpen }: { event: CalendarEvent; defaultOpen?: boolean }) {
   const enabled = useFeature('timeline');
   const externals = useExternalAttendees(event);
-  const [open, setOpen] = useState(!!defaultOpen);
+  // Bald anstehend (nächste 24 Stunden bzw. läuft gerade): gleich aufgeklappt
+  const soon = (() => {
+    const start = itemDate(event.start).getTime();
+    const end = itemDate(event.end).getTime();
+    const now = Date.now();
+    return start - now < 24 * 3600_000 && end > now;
+  })();
+  const [open, setOpen] = useState(!!defaultOpen || soon);
   const ref = useRef<HTMLElement>(null);
   // Aus „Vorbereiten“ geöffnet: Abschnitt in den sichtbaren Bereich holen
   useEffect(() => {
@@ -56,10 +63,10 @@ export function MeetingPrep({ event, defaultOpen }: { event: CalendarEvent; defa
   if (!enabled || event.busyOnly || !externals.length) return null;
   const people = externals.slice(0, MAX_PEOPLE);
   return (
-    <section ref={ref} className="rounded-lg border border-border">
-      <button type="button" onClick={() => setOpen(!open)} className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm font-medium hover:bg-hover">
-        <ClipboardList className="h-4 w-4 text-muted" />
-        <span className="flex-1">Vorbereitung</span>
+    <section ref={ref} className="rounded-xl border border-border bg-surface-2/40">
+      <button type="button" onClick={() => setOpen(!open)} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm font-semibold hover:bg-hover">
+        <ClipboardList className="h-4 w-4 text-primary" />
+        <span className="flex-1">Vorbereitung: Verlauf je Person</span>
         <span className="text-xs font-normal text-muted">
           {externals.length} extern{externals.length === 1 ? '' : 'e'}
         </span>

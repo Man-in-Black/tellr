@@ -2,9 +2,9 @@ import { memo, useState, type ReactNode } from 'react';
 import { format } from 'date-fns';
 import { de } from 'date-fns/locale';
 import { toast } from 'sonner';
-import { Check, CheckCheck, Copy, CornerDownRight, Download, File as FileIcon, Flag, ListPlus, MessageSquareText, MoreHorizontal, Pencil, Phone, PhoneOff, Reply, SmilePlus, Trash2 } from 'lucide-react';
+import { Check, CheckCheck, Copy, CornerDownRight, Download, File as FileIcon, Flag, Image as ImageIcon, ListPlus, MessageSquareText, MoreHorizontal, Pencil, Phone, PhoneOff, Reply, SmilePlus, Trash2 } from 'lucide-react';
 import { CHAT_QUICK_REACTIONS, type ChatAttachment, type ChatCapabilities, type ChatCard, type ChatMessage, type ChatUser, type Task } from '@tellr/shared';
-import { Modal, useContextMenu, type MenuItem } from '@/components/ui';
+import { Modal, copyImage, useContextMenu, type MenuItem } from '@/components/ui';
 import { ZoomableImage } from '@/components/ZoomableImage';
 import { GuestBadge } from '@/components/GuestBadge';
 import { useSettings } from '@/lib/queries';
@@ -164,6 +164,20 @@ function MessageItemImpl(p: MessageItemProps) {
 
   // Rechtsklick: dieselben Aktionen wie im „…“-Menü
   const contextItems = (): MenuItem[] => menuItems.map((it) => (it.divider ? { divider: true, label: '' } : it));
+  const imageItems = (a: ChatAttachment): MenuItem[] => [
+    { label: 'Bild kopieren', icon: <ImageIcon />, onClick: () => void copyImage(fileUrl(a.id, true)) },
+    {
+      label: 'Bild herunterladen',
+      icon: <Download />,
+      onClick: () => {
+        const link = document.createElement('a');
+        link.href = fileUrl(a.id);
+        link.download = a.filename;
+        link.click();
+      },
+    },
+    { divider: true, label: '' },
+  ];
 
   // Eigene Blase (Primärfarbe) – Umfragen sind immer neutrale Karten
   const primaryBubble = mine && !emojiOnly && !poll;
@@ -244,7 +258,15 @@ function MessageItemImpl(p: MessageItemProps) {
             {images.length > 0 && (
               <div className={cn('my-1 grid gap-1', images.length > 1 ? 'grid-cols-2' : 'grid-cols-1')}>
                 {images.map((a) => (
-                  <button key={a.id} type="button" onClick={() => setLightbox(a)} className="block overflow-hidden rounded-lg bg-black/5" title={a.filename}>
+                  <button
+                    key={a.id}
+                    type="button"
+                    onClick={() => setLightbox(a)}
+                    // Rechtsklick aufs Bild: Bildaktionen vor den Nachrichtenaktionen
+                    onContextMenu={(e) => ctx.open(e, () => [...imageItems(a), ...(m.deleted ? [] : contextItems())])}
+                    className="block overflow-hidden rounded-lg bg-black/5"
+                    title={a.filename}
+                  >
                     <img
                       src={fileUrl(a.id, true)}
                       alt={a.filename}
@@ -509,9 +531,14 @@ function MessageItemImpl(p: MessageItemProps) {
         <Modal open onClose={() => setLightbox(null)} title={lightbox.filename} size="xl">
           <div className="flex flex-col items-center gap-3">
             <ZoomableImage src={fileUrl(lightbox.id, true)} alt={lightbox.filename} className="h-[70vh] w-full rounded-lg" imgClassName="rounded-lg" />
-            <a href={fileUrl(lightbox.id)} download={lightbox.filename} className="inline-flex items-center gap-1.5 text-sm text-primary hover:underline">
-              <Download className="h-4 w-4" /> Herunterladen{lightbox.size > 0 && ` (${formatSize(lightbox.size)})`}
-            </a>
+            <div className="flex items-center gap-4">
+              <button type="button" onClick={() => void copyImage(fileUrl(lightbox.id, true))} className="inline-flex items-center gap-1.5 text-sm text-primary hover:underline">
+                <Copy className="h-4 w-4" /> Kopieren
+              </button>
+              <a href={fileUrl(lightbox.id)} download={lightbox.filename} className="inline-flex items-center gap-1.5 text-sm text-primary hover:underline">
+                <Download className="h-4 w-4" /> Herunterladen{lightbox.size > 0 && ` (${formatSize(lightbox.size)})`}
+              </a>
+            </div>
           </div>
         </Modal>
       )}

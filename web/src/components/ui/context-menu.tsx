@@ -106,6 +106,34 @@ export function useContextMenu() {
   return { open, close, menu };
 }
 
+/** Bild in PNG umwandeln – die Zwischenablage nimmt browserübergreifend nur image/png an */
+async function toPng(blob: Blob): Promise<Blob> {
+  if (blob.type === 'image/png') return blob;
+  const bmp = await createImageBitmap(blob);
+  const canvas = document.createElement('canvas');
+  canvas.width = bmp.width;
+  canvas.height = bmp.height;
+  canvas.getContext('2d')?.drawImage(bmp, 0, 0);
+  bmp.close();
+  return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG'))), 'image/png'));
+}
+
+/** Bild (gleiche Herkunft) in die Zwischenablage kopieren und kurz bestätigen */
+export async function copyImage(src: string, what = 'Bild kopiert') {
+  try {
+    if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) throw new Error('Clipboard');
+    // Promise direkt übergeben: Safari verlangt den write()-Aufruf noch innerhalb der Klick-Geste
+    const png = fetch(src, { credentials: 'same-origin' }).then((res) => {
+      if (!res.ok) throw new Error(String(res.status));
+      return res.blob().then(toPng);
+    });
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+    toast.success(what);
+  } catch {
+    toast.error('Bild konnte nicht kopiert werden');
+  }
+}
+
 /** Text in die Zwischenablage kopieren und kurz bestätigen */
 export async function copyText(text: string, what = 'In die Zwischenablage kopiert') {
   try {

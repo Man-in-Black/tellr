@@ -29,8 +29,11 @@ interface Discovery {
 /** Fehler im SSO-Ablauf – `code` landet als ?sso_error=… auf der Login-Seite */
 export class SsoError extends Error {
   constructor(
-    /** link_denied: Verknüpfung per E-Mail abgelehnt (Gastkonto, selbst eingetragene Adresse) → Administration */
-    public readonly code: 'state' | 'denied' | 'no_email' | 'not_allowed' | 'no_account' | 'disabled' | 'link_denied' | 'failed',
+    /**
+     * link_denied: Verknüpfung per E-Mail abgelehnt (Gastkonto, selbst eingetragene Adresse) → Administration
+     * sso_taken: (Verknüpfen im Profil) die SSO-Identität gehört schon zu einem anderen Tellr-Konto → Administration
+     */
+    public readonly code: 'state' | 'denied' | 'no_email' | 'not_allowed' | 'no_account' | 'disabled' | 'link_denied' | 'sso_taken' | 'failed',
     message: string,
   ) {
     super(message);
@@ -104,6 +107,8 @@ interface PendingSso {
   v: string;
   /** Ablauf (ms seit Epoch) */
   e: number;
+  /** Nur beim Verknüpfen aus dem Profil: ID des angemeldeten Benutzers, dem die Identität zugeordnet wird */
+  l?: string;
 }
 
 /**
@@ -116,12 +121,13 @@ interface PendingSso {
  * (es sind seine eigenen Werte, httpOnly hält sie von Skripten fern). Einmaligkeit sichert der Anbieter, der jeden
  * Authorization Code nur einmal einlöst; das Cookie wird nach dem Rücksprung gelöscht.
  */
-export async function startSso(): Promise<{ url: string; cookie: string }> {
+export async function startSso(opts: { linkUserId?: string } = {}): Promise<{ url: string; cookie: string }> {
   const d = await discovery();
   const state = randomId(24);
   const nonce = randomId(24);
   const pkce = createPkce();
   const pendingSso: PendingSso = { s: state, n: nonce, v: pkce.verifier, e: Date.now() + SSO_PENDING_TTL_MS };
+  if (opts.linkUserId) pendingSso.l = opts.linkUserId;
   const url = new URL(client(d).buildAuthorizeUrl({ state, redirectUri: config.ssoRedirectUri, codeChallenge: pkce.challenge }));
   url.searchParams.set('nonce', nonce);
   return { url: url.toString(), cookie: Buffer.from(JSON.stringify(pendingSso)).toString('base64url') };
@@ -133,10 +139,16 @@ function readPending(cookie: string | undefined): PendingSso | null {
   try {
     const p = JSON.parse(Buffer.from(cookie, 'base64url').toString('utf8')) as Partial<PendingSso>;
     if (typeof p.s !== 'string' || typeof p.n !== 'string' || typeof p.v !== 'string' || typeof p.e !== 'number') return null;
+    if (p.l !== undefined && typeof p.l !== 'string') return null;
     return p as PendingSso;
   } catch {
     return null;
   }
+}
+
+/** Gehört der (auf Signatur geprüfte) Cookie-Wert zu einer Verknüpfung aus dem Profil? (nur für die Fehler-Rückleitung) */
+export function pendingIsLink(cookie: string | undefined): boolean {
+  return !!readPending(cookie)?.l;
 }
 
 export interface SsoIdentity {
@@ -145,6 +157,8 @@ export interface SsoIdentity {
   name: string;
   groups: string[] | null;
   emailVerified: boolean | null;
+  /** Nur beim Verknüpfen aus dem Profil: Benutzer, der die Verknüpfung begonnen hat (aus dem signierten Cookie) */
+  linkUserId?: string;
 }
 
 /** Tauscht den Code ein und liefert die geprüfte Identität (cookie: Wert des signierten SSO-Cookies, Signatur geprüft) */
@@ -194,6 +208,7 @@ export async function finishSso(p: { code: string; state: string; cookie?: strin
     name,
     groups,
     emailVerified: typeof claims.email_verified === 'boolean' ? claims.email_verified : null,
+    linkUserId: pendingSso.l,
   };
 }
 
@@ -280,17 +295,50 @@ export async function resolveSsoUser(
     }
   }
   if (row.disabled) throw new SsoError('disabled', 'Benutzerkonto deaktiviert');
+  return { row: syncAdminGroup(row, wantAdmin), created, linked, released };
+}
 
-  // Gastkonten (z. B. von der Administration herabgestuft) erhalten über die Admin-Gruppe nie Adminrechte –
-  // die Herabstufung soll nicht durch die nächste SSO-Anmeldung wieder aufgehoben werden
+/**
+ * Gleicht Admin-Rechte mit der Admin-Gruppe ab (wantAdmin null = keine Admin-Gruppe bzw. keine Gruppen geliefert).
+ * Gastkonten (z. B. von der Administration herabgestuft) erhalten über die Admin-Gruppe nie Adminrechte –
+ * die Herabstufung soll nicht durch die nächste SSO-Anmeldung wieder aufgehoben werden.
+ */
+function syncAdminGroup(row: UserRow, wantAdmin: boolean | null): UserRow {
   if (wantAdmin !== null && !!row.is_admin !== wantAdmin && !(wantAdmin && row.is_guest)) {
     // Den letzten aktiven Administrator nicht entziehen (sonst sperrt man sich aus)
     if (wantAdmin || users.adminCount() > 1) {
       users.setAdmin(row.id, wantAdmin);
-      row = users.require(row.id);
+      return users.require(row.id);
     }
   }
-  return { row, created, linked, released };
+  return row;
+}
+
+/**
+ * Verknüpft die Identität mit dem angemeldeten Benutzer, der das im Profil begonnen hat – unabhängig von der
+ * E-Mail-Adresse (z. B. andere Domain beim Anbieter). Der Benutzer hat beim Start sein Passwort bestätigt und
+ * beim Anbieter gezeigt, dass ihm die Identität gehört. Abgelehnt wird, wenn die Identität schon an einem anderen
+ * Konto hängt (Übertragen nur über die Administration) oder das Konto bereits mit einer anderen Identität verknüpft ist.
+ */
+export function linkSsoToUser(userId: string, identity: SsoIdentity): UserRow {
+  const s = config.sso;
+  if (s.allowedGroup && !inGroup(identity.groups, s.allowedGroup)) {
+    throw new SsoError('not_allowed', `Nicht in der Gruppe „${s.allowedGroup}“`);
+  }
+  const row = users.require(userId);
+  if (row.disabled) throw new SsoError('disabled', 'Benutzerkonto deaktiviert');
+  // Gäste haben kein Konto beim Anbieter (siehe passwordLoginAllowed)
+  if (row.is_guest) throw new SsoError('link_denied', 'Gastkonten lassen sich nicht mit SSO verknüpfen');
+  const other = users.bySsoSubject(identity.subject);
+  if (other && other.id !== row.id) {
+    throw new SsoError('sso_taken', 'Diese SSO-Identität ist bereits mit einem anderen Tellr-Konto verknüpft');
+  }
+  if (row.sso_subject && row.sso_subject !== identity.subject) {
+    throw new SsoError('failed', 'Das Tellr-Konto ist bereits mit einer anderen SSO-Identität verknüpft');
+  }
+  users.linkSso(row.id, identity.subject);
+  const wantAdmin = s.adminGroup && identity.groups ? inGroup(identity.groups, s.adminGroup) : null;
+  return syncAdminGroup(users.require(row.id), wantAdmin);
 }
 
 /** Abmelde-Adresse beim Anbieter (nur wenn eingeschaltet und angeboten) */

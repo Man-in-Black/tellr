@@ -249,6 +249,23 @@ export const users = {
     getDb().prepare('UPDATE users SET sso_subject = ? WHERE id = ?').run(subject, id);
   },
 
+  /**
+   * SSO-Kennung von einem Konto auf ein anderes übertragen (Administration), z. B. wenn die erste SSO-Anmeldung
+   * wegen abweichender E-Mail ein zweites Konto angelegt hat. In einer Transaktion: Quelle verliert die Kennung
+   * (und wird auf Wunsch deaktiviert), Ziel erhält sie – nur wenn die Quelle sie noch hat und das Ziel keine hat.
+   */
+  transferSso(fromId: string, toId: string, disableSource: boolean): string {
+    const db = getDb();
+    return db.transaction(() => {
+      const from = db.prepare('SELECT sso_subject FROM users WHERE id = ?').get(fromId) as { sso_subject: string | null } | undefined;
+      if (!from?.sso_subject) throw new AppError(409, 'not_linked', 'Das Quellkonto ist nicht (mehr) mit SSO verknüpft');
+      db.prepare(`UPDATE users SET sso_subject = NULL${disableSource ? ', disabled = 1' : ''} WHERE id = ?`).run(fromId);
+      const n = db.prepare('UPDATE users SET sso_subject = ? WHERE id = ? AND sso_subject IS NULL AND is_guest = 0').run(from.sso_subject, toId).changes;
+      if (!n) throw new AppError(409, 'already_linked', 'Das Zielkonto ist bereits mit SSO verknüpft oder ein Gastkonto');
+      return from.sso_subject;
+    })();
+  },
+
   /** Darf das Konto seine Adresse an einen bestätigten SSO-Inhaber abgeben? (Vorprüfung; verbindlich in createSso) */
   emailReleasable(id: string): boolean {
     return !!getDb().prepare(`SELECT 1 FROM users WHERE id = ? AND ${RELEASABLE_SQL}`).get(id);

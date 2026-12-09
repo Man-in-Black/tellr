@@ -11,7 +11,7 @@ import type { ModuleContext } from '../core/module.js';
 import { placesAvailable } from '../core/places.js';
 import { policies } from '../core/policies.js';
 import { roles } from '../core/roles.js';
-import { finishSso, passwordLoginAllowed, resolveSsoUser, SSO_COOKIE, SsoError, ssoInfo, ssoLogoutUrl, ssoReady, startSso } from '../core/sso.js';
+import { finishSso, linkSsoToUser, passwordLoginAllowed, pendingIsLink, resolveSsoUser, SSO_COOKIE, SsoError, ssoInfo, ssoLogoutUrl, ssoReady, startSso } from '../core/sso.js';
 import { generateRecoveryCodes, generateSecret, otpauthUrl, verifyTotp } from '../core/totp.js';
 import { apiTokens } from '../core/tokens.js';
 import { webhooks } from '../core/webhooks.js';
@@ -236,10 +236,20 @@ export async function authRoutes(app: FastifyInstance, ctx: ModuleContext) {
 
   /* ═════════════════════════════ SSO (OIDC) ═════════════════════════════ */
 
-  const ssoFail = (reply: FastifyReply, code: string) => {
+  const ssoFail = (reply: FastifyReply, code: string, link = false) => {
     reply.clearCookie(SSO_COOKIE, { path: '/api/auth/sso' });
-    return reply.redirect(`/?sso_error=${encodeURIComponent(code)}`);
+    // Verknüpfen aus dem Profil: zurück zu Sicherheit (dort angemeldet), sonst auf die Login-Seite
+    return reply.redirect(link ? `/settings/security?sso_link_error=${encodeURIComponent(code)}` : `/?sso_error=${encodeURIComponent(code)}`);
   };
+  const setSsoCookie = (reply: FastifyReply, cookie: string) =>
+    reply.setCookie(SSO_COOKIE, cookie, {
+      path: '/api/auth/sso',
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: config.secureCookies,
+      maxAge: 600,
+      signed: true,
+    });
 
   /** Leitet zum Anbieter weiter */
   app.get('/api/auth/sso/start', { config: { public: true, rateLimit: { max: 20, timeWindow: '1 minute', keyGenerator: byNet } } }, async (req, reply) => {
@@ -247,14 +257,7 @@ export async function authRoutes(app: FastifyInstance, ctx: ModuleContext) {
     try {
       // Zwischenstand (state, nonce, PKCE-Verifier, Ablauf) liegt zustandslos im signierten Cookie (siehe startSso)
       const { url, cookie } = await startSso();
-      reply.setCookie(SSO_COOKIE, cookie, {
-        path: '/api/auth/sso',
-        httpOnly: true,
-        sameSite: 'lax',
-        secure: config.secureCookies,
-        maxAge: 600,
-        signed: true,
-      });
+      setSsoCookie(reply, cookie);
       return reply.redirect(url);
     } catch (err) {
       req.log.error({ err }, 'SSO: Anbieter nicht erreichbar');
@@ -262,19 +265,55 @@ export async function authRoutes(app: FastifyInstance, ctx: ModuleContext) {
     }
   });
 
+  /**
+   * Angemeldetes Konto nachträglich mit SSO verknüpfen – auch wenn die E-Mail beim Anbieter anders lautet (sonst
+   * legte die erste SSO-Anmeldung ein leeres zweites Konto an). Verlangt das aktuelle Passwort: eine übernommene
+   * Sitzung allein darf keine fremde SSO-Identität dauerhaft ans Konto hängen. Liefert die Adresse beim Anbieter;
+   * die Rückkehr läuft über /api/auth/sso/callback (Benutzer-ID im signierten Cookie, dort gegen die Sitzung geprüft).
+   */
+  // Limit wie bei den übrigen Passwortprüfungen in der Sitzung (reauthLimit steht weiter unten)
+  app.post('/api/auth/sso/link', { config: { rateLimit: { max: 10, timeWindow: '1 minute', keyGenerator: byNet } } }, async (req, reply) => {
+    if (!ssoReady()) throw new AppError(409, 'sso_unavailable', 'Die Anmeldung per SSO ist nicht eingerichtet');
+    if (req.auth.type !== 'session') throw new AppError(403, 'forbidden', 'Nur in einer angemeldeten Sitzung möglich');
+    if (req.user.ssoLinked) throw new BadRequestError('Dein Konto ist bereits mit SSO verknüpft');
+    if (req.user.isGuest) throw new AppError(403, 'forbidden', 'Gastkonten lassen sich nicht mit SSO verknüpfen');
+    const body = parse(z.object({ password: z.string().max(1024).optional() }), req.body ?? {});
+    await confirmCurrentPassword(req, body.password);
+    try {
+      const { url, cookie } = await startSso({ linkUserId: req.user.id });
+      setSsoCookie(reply, cookie);
+      audit.log('auth.sso_link_started', { req });
+      return { url };
+    } catch (err) {
+      req.log.error({ err }, 'SSO: Anbieter nicht erreichbar');
+      throw new AppError(502, 'sso_unreachable', 'Der Anmeldedienst ist gerade nicht erreichbar');
+    }
+  });
+
   /** Rückkehr vom Anbieter */
   app.get('/api/auth/sso/callback', { config: { public: true, rateLimit: { max: 20, timeWindow: '1 minute', keyGenerator: byNet } } }, async (req, reply) => {
     const q = req.query as Record<string, string | undefined>;
-    if (!ssoReady()) return ssoFail(reply, 'unavailable');
-    if (q.error) {
-      audit.log('auth.sso_failed', { req, actorId: null, details: { reason: clip(q.error, 100), description: clip(q.error_description, 200) } });
-      return ssoFail(reply, q.error === 'access_denied' ? 'denied' : 'failed');
-    }
-    if (!q.code || !q.state) return ssoFail(reply, 'state');
     const raw = req.cookies[SSO_COOKIE];
     const unsigned = raw ? req.unsignCookie(raw) : undefined;
+    const pending = unsigned?.valid ? (unsigned.value ?? undefined) : undefined;
+    const link = pendingIsLink(pending);
+    if (!ssoReady()) return ssoFail(reply, 'unavailable', link);
+    if (q.error) {
+      audit.log('auth.sso_failed', { req, actorId: null, details: { reason: clip(q.error, 100), description: clip(q.error_description, 200), link } });
+      return ssoFail(reply, q.error === 'access_denied' ? 'denied' : 'failed', link);
+    }
+    if (!q.code || !q.state) return ssoFail(reply, 'state', link);
     try {
-      const identity = await finishSso({ code: q.code, state: q.state, cookie: unsigned?.valid ? (unsigned.value ?? undefined) : undefined });
+      const identity = await finishSso({ code: q.code, state: q.state, cookie: pending });
+      if (identity.linkUserId) {
+        // Verknüpfen aus dem Profil: nur in derselben, noch gültigen Sitzung des Benutzers, der es begonnen hat
+        const current = sessions.resolveWithId(req);
+        if (!current || current.user.id !== identity.linkUserId) throw new SsoError('state', 'Sitzung beendet oder anderer Benutzer angemeldet');
+        const row = linkSsoToUser(identity.linkUserId, identity);
+        reply.clearCookie(SSO_COOKIE, { path: '/api/auth/sso' });
+        audit.log('auth.sso_linked', { req, actorId: row.id, details: { manual: true, email: clip(identity.email, 254), emailVerified: identity.emailVerified } });
+        return reply.redirect('/settings/security?sso_link=ok');
+      }
       const { row, created, linked, released } = await resolveSsoUser(identity);
       if (released) {
         // Adresse war von einem anderen Konto selbst eingetragen (unbestätigt) – an den bestätigten SSO-Inhaber übergeben
@@ -289,8 +328,8 @@ export async function authRoutes(app: FastifyInstance, ctx: ModuleContext) {
     } catch (err) {
       const code = err instanceof SsoError ? err.code : 'failed';
       if (!(err instanceof SsoError) || code === 'failed') req.log.warn({ err }, 'SSO-Anmeldung fehlgeschlagen');
-      audit.log('auth.sso_failed', { req, actorId: null, details: { reason: code, message: (err as Error).message?.slice(0, 200) } });
-      return ssoFail(reply, code);
+      audit.log('auth.sso_failed', { req, actorId: null, details: { reason: code, message: (err as Error).message?.slice(0, 200), link } });
+      return ssoFail(reply, code, link);
     }
   });
 

@@ -456,6 +456,34 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
     return { ok: true, tokensRevoked, webhooksDeactivated };
   });
 
+  /**
+   * SSO-Verknüpfung eines anderen Kontos übernehmen (nur Super-Admins, wie Lösen): Hat die erste SSO-Anmeldung wegen
+   * abweichender E-Mail beim Anbieter ein zweites Konto angelegt, bekommt das eigentliche Konto die Identität – die
+   * nächste SSO-Anmeldung landet dort. Die Quelle wird standardmäßig deaktiviert (Daten bleiben, Löschen von Hand);
+   * ihre Sitzungen, API-Tokens und Webhooks enden in jedem Fall, das Ziel behält seine.
+   */
+  app.post<{ Params: { id: string } }>('/api/admin/users/:id/take-sso', async (req) => {
+    const body = parse(z.object({ fromUserId: z.string().min(1).max(100), disableSource: z.boolean().default(true) }), req.body);
+    const target = users.require(req.params.id);
+    const source = users.require(body.fromUserId);
+    if (target.id === source.id) throw new BadRequestError('Quell- und Zielkonto sind identisch');
+    if (target.is_guest) throw new BadRequestError('Gastkonten lassen sich nicht mit SSO verknüpfen');
+    if (target.sso_subject) throw new BadRequestError('Das Zielkonto ist bereits mit SSO verknüpft – vorher lösen');
+    if (!source.sso_subject) throw new BadRequestError('Das Quellkonto ist nicht mit SSO verknüpft');
+    // Eigenes Konto nicht deaktivieren (sonst sperrt man sich aus)
+    const disableSource = body.disableSource && source.id !== req.user.id;
+    users.transferSso(source.id, target.id, disableSource);
+    sessions.revokeAll(source.id, source.id === req.user.id && req.auth.type === 'session' ? req.auth.sessionId : undefined);
+    const tokensRevoked = apiTokens.deleteAllForUser(source.id);
+    const webhooksDeactivated = webhooks.deactivateAllForUser(source.id);
+    audit.log('admin.sso_transferred', {
+      req,
+      userId: target.id,
+      details: { fromUserId: source.id, fromEmail: source.email, sourceDisabled: disableSource, tokensRevoked, webhooksDeactivated },
+    });
+    return { ok: true, sourceDisabled: disableSource };
+  });
+
   app.post<{ Params: { id: string } }>('/api/admin/users/:id/logout', async (req) => {
     requireManageable(req, req.params.id);
     sessions.revokeAll(req.params.id);

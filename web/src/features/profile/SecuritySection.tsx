@@ -1,7 +1,7 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Fingerprint, KeyRound, LockKeyhole, LogOut, Monitor, ShieldCheck, ShieldOff, Smartphone, Tablet, Terminal } from 'lucide-react';
+import { Fingerprint, KeyRound, Link2, LockKeyhole, LogOut, Monitor, ShieldCheck, ShieldOff, Smartphone, Tablet, Terminal } from 'lucide-react';
 import type { SessionInfo, TwoFactorStatus } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { qk, useAppInfo } from '@/lib/queries';
@@ -19,6 +19,7 @@ export function SecuritySection() {
   const { data: app } = useAppInfo();
   // SSO-Benutzer melden sich beim Anbieter an – Passwort und 2FA gibt es dann nur noch für Administratoren (Notzugang)
   const ssoOnly = !!app?.user?.ssoLinked && !!app.sso && !app.sso.passwordLogin && !app.user.isAdmin;
+  useSsoLinkResult();
   return (
     <div className="space-y-5">
       <PageHeader
@@ -37,10 +38,88 @@ export function SecuritySection() {
           }
         />
       )}
+      {app?.sso && app.user && !app.user.ssoLinked && !app.user.isGuest && <SsoLinkCard label={app.sso.label} />}
       {!ssoOnly && <TwoFactorCard />}
       {!ssoOnly && <PasswordCard />}
       <SessionsCard />
     </div>
+  );
+}
+
+/* ───────────────────────────── SSO verknüpfen ───────────────────────────── */
+
+const SSO_LINK_ERRORS: Record<string, string> = {
+  state: 'Die Verknüpfung ist abgelaufen oder wurde in einer anderen Sitzung begonnen – bitte erneut versuchen.',
+  denied: 'Die Anmeldung wurde beim Anmeldedienst abgebrochen.',
+  not_allowed: 'Dein Konto beim Anmeldedienst ist für Tellr nicht freigeschaltet.',
+  sso_taken:
+    'Dieses Konto beim Anmeldedienst ist schon mit einem anderen Tellr-Konto verknüpft (z. B. bei einer früheren SSO-Anmeldung angelegt). Bitte wende dich an die Administration.',
+  link_denied: 'Dieses Konto lässt sich nicht mit SSO verknüpfen.',
+  disabled: 'Dieses Benutzerkonto ist deaktiviert.',
+  unavailable: 'Die Anmeldung per SSO ist nicht eingerichtet.',
+};
+
+/** Ergebnis der Rückleitung (?sso_link=ok bzw. ?sso_link_error=…) einmalig melden und aus der Adresse entfernen */
+function useSsoLinkResult() {
+  const qc = useQueryClient();
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const ok = url.searchParams.get('sso_link');
+    const code = url.searchParams.get('sso_link_error');
+    if (!ok && !code) return;
+    if (ok) {
+      toast.success('Dein Konto ist jetzt mit SSO verknüpft. Künftig meldest du dich über den Anmeldedienst an.');
+      qc.invalidateQueries({ queryKey: qk.app });
+    } else if (code) {
+      // Object.hasOwn: Werte wie „constructor“ aus der Adresse nicht als Eintrag lesen
+      toast.error(Object.hasOwn(SSO_LINK_ERRORS, code) ? SSO_LINK_ERRORS[code]! : 'Die Verknüpfung mit SSO ist fehlgeschlagen.', { duration: 15_000 });
+    }
+    url.searchParams.delete('sso_link');
+    url.searchParams.delete('sso_link_error');
+    window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+  }, [qc]);
+}
+
+/**
+ * Bestehendes Konto mit dem Anmeldedienst verknüpfen – auch wenn die E-Mail-Adresse dort anders lautet. Ohne das
+ * legt die erste SSO-Anmeldung mit abweichender Adresse ein neues, leeres Konto an.
+ */
+function SsoLinkCard({ label }: { label: string }) {
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      const res = await api<{ url: string }>('/auth/sso/link', { method: 'POST', body: { password } });
+      window.location.assign(res.url);
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card
+      icon={<Fingerprint />}
+      title="Mit SSO verknüpfen"
+      description="Verbinde dein Tellr-Konto mit dem Anmeldedienst deiner Organisation. Danach landest du bei „Mit SSO anmelden“ immer in diesem Konto – mit allen Einstellungen, auch wenn deine E-Mail-Adresse dort anders lautet."
+    >
+      <form onSubmit={submit} className="grid max-w-md gap-3">
+        <Field label="Aktuelles Passwort zur Bestätigung">
+          <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" />
+        </Field>
+        {error && <div className="rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger">{error}</div>}
+        <div>
+          <Button type="submit" variant="primary" loading={busy} icon={<Link2 className="h-4 w-4" />}>
+            {/anmelden$/i.test(label) ? label.replace(/anmelden$/i, 'verknüpfen') : 'Mit SSO verknüpfen'}
+          </Button>
+        </div>
+      </form>
+    </Card>
   );
 }
 

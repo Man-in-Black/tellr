@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import {
   Eye,
   KeyRound,
+  Link2,
   LockOpen,
   LogOut,
   MailCheck,
@@ -126,6 +127,7 @@ export function UsersSection() {
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<AdminUser | null>(null);
   const [pwUser, setPwUser] = useState<AdminUser | null>(null);
+  const [takeSsoUser, setTakeSsoUser] = useState<AdminUser | null>(null);
   const [details, setDetails] = useState<AdminUser | null>(null);
 
   useEffect(() => {
@@ -184,6 +186,13 @@ export function UsersSection() {
           if (await confirm(<>Zwei-Faktor-Authentifizierung für <b>{u.name}</b> zurücksetzen? Der Benutzer kann sich danach nur mit Passwort anmelden (bzw. muss 2FA neu einrichten, falls vorgeschrieben).</>, { danger: true }))
             action.mutate({ path: `/admin/users/${u.id}/reset-2fa` }, { onSuccess: () => toast.success('2FA zurückgesetzt') });
         },
+      },
+      {
+        label: 'SSO-Verknüpfung übernehmen',
+        icon: <Link2 />,
+        // Nur ohne eigene Verknüpfung und wenn es überhaupt ein anderes verknüpftes Konto gibt
+        disabled: u.ssoLinked || u.isGuest || !(users ?? []).some((o) => o.id !== u.id && o.ssoLinked),
+        onClick: () => setTakeSsoUser(u),
       },
       {
         label: 'SSO-Verknüpfung lösen',
@@ -257,7 +266,7 @@ export function UsersSection() {
         },
       },
     ];
-    return superAdmin ? items : items.filter((i) => i.label !== 'SSO-Verknüpfung lösen' && i.label !== 'Löschen');
+    return superAdmin ? items : items.filter((i) => i.label !== 'SSO-Verknüpfung lösen' && i.label !== 'SSO-Verknüpfung übernehmen' && i.label !== 'Löschen');
   };
 
   return (
@@ -406,6 +415,7 @@ export function UsersSection() {
         <EditUserDialog user={editing} scope={scope} superAdmin={superAdmin} isSelf={editing.id === app?.user?.id} onClose={() => setEditing(null)} onSaved={refresh} />
       )}
       {pwUser && <PasswordDialog user={pwUser} onClose={() => setPwUser(null)} onSaved={refresh} />}
+      {takeSsoUser && <TakeSsoDialog user={takeSsoUser} users={users ?? []} selfId={app?.user?.id} onClose={() => setTakeSsoUser(null)} onSaved={refresh} />}
       <UserDrawer user={details} superAdmin={superAdmin} tenantName={multiTenant && details?.tenantId ? tenantName.get(details.tenantId) : undefined} onClose={() => setDetails(null)} />
       {dialog}
     </div>
@@ -730,6 +740,66 @@ function PasswordDialog({ user, onClose, onSaved }: { user: AdminUser; onClose: 
           <PasswordField value={password} onChange={setPassword} />
         </Field>
         <Switch checked={mustChange} onChange={setMustChange} label="Bei nächster Anmeldung ändern lassen" />
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * SSO-Verknüpfung eines anderen Kontos übernehmen – typischer Fall: die erste SSO-Anmeldung hat wegen einer anderen
+ * E-Mail-Adresse beim Anbieter ein zweites, leeres Konto angelegt. Das ausgewählte Konto gibt die Identität ab.
+ */
+function TakeSsoDialog({ user, users, selfId, onClose, onSaved }: { user: AdminUser; users: AdminUser[]; selfId?: string; onClose: () => void; onSaved: () => void }) {
+  const candidates = useMemo(() => {
+    const local = user.email.split('@')[0]!.toLowerCase();
+    // Wahrscheinlichste Quelle zuerst: gleicher Name bzw. gleicher Teil vor dem @
+    const score = (o: AdminUser) => (o.name.toLowerCase() === user.name.toLowerCase() ? 2 : 0) + (o.email.split('@')[0]!.toLowerCase() === local ? 1 : 0);
+    return users.filter((o) => o.id !== user.id && o.ssoLinked).sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
+  }, [user, users]);
+  const [fromId, setFromId] = useState(candidates[0]?.id ?? '');
+  const [disableSource, setDisableSource] = useState(true);
+  const from = candidates.find((c) => c.id === fromId);
+  const m = useMutation({
+    mutationFn: () => api<{ ok: boolean; sourceDisabled: boolean }>(`/admin/users/${user.id}/take-sso`, { method: 'POST', body: { fromUserId: fromId, disableSource } }),
+    onSuccess: (res) => {
+      toast.success(res.sourceDisabled ? 'SSO-Verknüpfung übernommen, das andere Konto ist deaktiviert' : 'SSO-Verknüpfung übernommen');
+      onSaved();
+      onClose();
+    },
+    onError: (err) => toast.error(errorMessage(err)),
+  });
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`SSO-Verknüpfung für ${user.name} übernehmen`}
+      footer={
+        <>
+          <Button onClick={onClose}>Abbrechen</Button>
+          <Button variant="primary" loading={m.isPending} disabled={!from} onClick={() => m.mutate()}>
+            Übernehmen
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <p className="text-sm text-muted">
+          Die SSO-Identität des ausgewählten Kontos wird auf <b className="text-fg">{user.email}</b> übertragen. Wer sich danach per SSO anmeldet, landet in diesem Konto. Das
+          ausgewählte Konto verliert die Verknüpfung; seine Sitzungen, API-Tokens und Webhooks werden beendet.
+        </p>
+        <Field label="Verknüpfung übernehmen von">
+          <Select value={fromId} onChange={(e) => setFromId(e.target.value)}>
+            {candidates.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name} – {c.email}
+                {c.disabled ? ' (deaktiviert)' : ''}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        {from && from.id !== selfId && (
+          <Switch checked={disableSource} onChange={setDisableSource} label="Ausgewähltes Konto danach deaktivieren (Daten bleiben erhalten)" />
+        )}
       </div>
     </Modal>
   );

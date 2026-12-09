@@ -616,9 +616,12 @@ export function registerBriefingWatcher(ctx: ModuleContext) {
       const s = users.getSettings(userId).ai;
       const auto = s.briefingAuto !== false;
       const remindMin = s.briefingRemindMinutes ?? 15;
+      // Abgewählte Kalender: weder automatisch erstellen noch erinnern (von Hand bleibt es möglich)
+      const hidden = new Set(Array.isArray(s.briefingHiddenCalendars) ? s.briefingHiddenCalendars : []);
       const now = Date.now();
       for (const e of events) {
         if (!qualifies(e, now)) continue;
+        if (hidden.has(`${e.accountId}|${e.calendarId}`)) continue;
         const start = Date.parse(e.start);
         const ev = briefingEventOf(e);
         if (!externalPeople(ctx, userId, ev).length) continue;

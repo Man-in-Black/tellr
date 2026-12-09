@@ -181,6 +181,11 @@ export interface UserSettings {
     briefingAuto?: boolean;
     /** So viele Minuten vor Beginn an das Briefing erinnern (0 = nie, Standard 15) */
     briefingRemindMinutes?: number;
+    /**
+     * Kalender (Schlüssel `accountId|calendarId`), für die es KEIN automatisches Briefing und keine Erinnerung gibt.
+     * Ausschlussliste wie `homeHiddenCalendars`: neue Kalender sind automatisch dabei. Von Hand geht es überall.
+     */
+    briefingHiddenCalendars?: string[];
   };
   /** Freier Bereich für Modul-Einstellungen */
   modules?: Record<string, unknown>;

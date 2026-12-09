@@ -1,14 +1,17 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { CheckCircle2, RefreshCw, XCircle } from 'lucide-react';
 import type { AiStatus } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
-import { useSettings, useUpdateSettings } from '@/lib/queries';
+import { useAccountMap, useSettings, useUpdateSettings } from '@/lib/queries';
 import { Button, Checkbox, Field, Input, Select, Spinner } from '@/components/ui';
 import { AI_LANGUAGES } from './InstructionDialog';
 import { groupModels, modelLabel } from './models';
 import { SourceIcon, useKnowledgeSources } from './sources';
 import { AiServerSettings } from './AiServerSettings';
+import { calKeyOf, useCalendars } from '@/features/calendar/api';
+import { CalendarPicker } from '@/features/calendar/CalendarPicker';
 
 /** Einstellungsseite "KI-Assistent" */
 export function AiSettings() {
@@ -21,6 +24,11 @@ export function AiSettings() {
   });
   const knowledge = useKnowledgeSources();
   const replySources = settings.ai.replySources ?? [];
+  const accounts = useAccountMap();
+  const calendars = useCalendars().data?.calendars ?? [];
+  const [pickingCalendars, setPickingCalendars] = useState(false);
+  const briefingHidden = settings.ai.briefingHiddenCalendars ?? [];
+  const briefingCalCount = calendars.filter((c) => !briefingHidden.includes(calKeyOf(c))).length;
 
   const save = (patch: Partial<typeof settings.ai>) =>
     update.mutate({ ai: { ...settings.ai, ...patch } }, { onSuccess: () => toast.success('Gespeichert'), onError: (e) => toast.error(errorMessage(e)) });
@@ -154,7 +162,31 @@ export function AiSettings() {
               <option value="30">30 Minuten vorher</option>
             </Select>
           </Field>
+          {calendars.length > 0 && (
+            <Field label="Kalender" hint="Automatisches Briefing und Erinnerung nur für Termine aus diesen Kalendern. Von Hand lässt sich jeder Termin vorbereiten.">
+              <div className="flex items-center gap-3">
+                <span className={briefingCalCount ? 'text-sm' : 'text-sm text-warning'}>
+                  {briefingCalCount === calendars.length ? 'Alle Kalender' : `${briefingCalCount} von ${calendars.length} Kalendern`}
+                </span>
+                <Button size="sm" onClick={() => setPickingCalendars(true)}>
+                  Auswählen …
+                </Button>
+              </div>
+            </Field>
+          )}
         </div>
+        <CalendarPicker
+          open={pickingCalendars}
+          onClose={() => setPickingCalendars(false)}
+          calendars={calendars}
+          accounts={accounts}
+          title="Kalender für Briefings"
+          description="Für Termine aus welchen Kalendern soll die KI automatisch ein Briefing erstellen und daran erinnern? Neue Kalender sind automatisch dabei."
+          emptyHint="Ohne ausgewählten Kalender gibt es keine automatischen Briefings und keine Erinnerungen mehr."
+          hidden={briefingHidden}
+          toPatch={(next) => ({ ai: { ...settings.ai, briefingHiddenCalendars: next } })}
+          onSaved={() => toast.success('Gespeichert')}
+        />
       </div>
 
       <Field label="Standardsprache für Entwürfe und Zusammenfassungen">

@@ -26,6 +26,9 @@ import type {
   OutOfOfficeSettings,
   Paged,
   PersonAvailability,
+  ServerMailRule,
+  ServerMailRuleInput,
+  ServerRuleMailbox,
   ShareLink,
   StorageItem,
   Task,
@@ -154,6 +157,17 @@ export interface MailProvider {
 
   getOutOfOffice?(): Promise<OutOfOfficeSettings>;
   setOutOfOffice?(settings: OutOfOfficeSettings): Promise<void>;
+
+  /**
+   * Optional: Posteingangsregeln, die beim Anbieter im Postfach liegen (Exchange) – je Postfach
+   * (eigenes = 'me', freigegebene per Adresse). Bearbeiten lässt nicht darstellbare Teile unverändert.
+   */
+  listServerRules?(): Promise<ServerRuleMailbox[]>;
+  saveServerRule?(mailboxId: string, ruleId: string | null, input: ServerMailRuleInput): Promise<ServerMailRule>;
+  setServerRuleEnabled?(mailboxId: string, ruleId: string, enabled: boolean): Promise<void>;
+  /** Neue Reihenfolge (IDs von oben nach unten) */
+  reorderServerRules?(mailboxId: string, ids: string[]): Promise<void>;
+  deleteServerRule?(mailboxId: string, ruleId: string): Promise<void>;
 
   /** Ressourcen freigeben (Verbindungen schließen) */
   dispose?(): Promise<void>;

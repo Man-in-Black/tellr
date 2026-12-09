@@ -1,6 +1,6 @@
 /**
  * Einstellungsseite „Regeln“: eigene Mailregeln anlegen, sortieren, ein-/ausschalten und auf den
- * Posteingang anwenden.
+ * Posteingang anwenden – darunter die Regeln, die bei Microsoft im Postfach liegen (ServerRules.tsx).
  */
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -13,6 +13,7 @@ import { useAccountMap } from '@/lib/queries';
 import { Button, EmptyState, IconButton, Spinner, Switch, useConfirm } from '@/components/ui';
 import { applyRules, deleteRule, fetchRules, reorderRules, setRuleEnabled, toolKeys } from './api';
 import { RuleEditorDialog } from './RuleEditor';
+import { ServerRulesSection } from './ServerRules';
 
 function useRuleSummary() {
   const accounts = useAccountMap();
@@ -155,6 +156,8 @@ export function RulesSettings() {
           })}
         </div>
       )}
+
+      <ServerRulesSection />
 
       <RuleEditorDialog open={editing !== null} rule={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />
       {dialog}

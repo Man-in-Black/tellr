@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { FolderRole, MessageSummary, OutgoingMessage, Paged, ThreadResult } from '@tellr/shared';
+import { SERVER_RULE_LIMITS, type FolderRole, type MessageSummary, type OutgoingMessage, type Paged, type ThreadResult } from '@tellr/shared';
 import { BadRequestError } from '../core/errors.js';
 import type { AccountRecord, ModuleContext } from '../core/module.js';
 import type { MailProvider } from '../core/providers.js';
@@ -86,6 +86,55 @@ const sendRateLimit = {
 interface UnifiedState {
   [accountId: string]: { c?: string; s: number; d?: boolean };
 }
+
+
+/* Posteingangsregeln im Postfach: Werte wie in SERVER_RULE_LIMITS, Adressen grob geprüft */
+const ruleText = z.string().trim().min(1).max(SERVER_RULE_LIMITS.value);
+const ruleAddress = ruleText.regex(/^[^\s@]+@[^\s@]+$/, 'Ungültige E-Mail-Adresse');
+const ruleList = (item: z.ZodType<string>) => z.array(item).max(SERVER_RULE_LIMITS.values).optional();
+const ruleImportance = z.enum(['low', 'normal', 'high']).optional();
+
+const serverRulePredicates = z.object({
+  fromAddresses: ruleList(ruleAddress),
+  senderContains: ruleList(ruleText),
+  sentToAddresses: ruleList(ruleAddress),
+  recipientContains: ruleList(ruleText),
+  subjectContains: ruleList(ruleText),
+  bodyContains: ruleList(ruleText),
+  bodyOrSubjectContains: ruleList(ruleText),
+  headerContains: ruleList(ruleText),
+  hasAttachments: z.boolean().optional(),
+  sentToMe: z.boolean().optional(),
+  sentOnlyToMe: z.boolean().optional(),
+  sentCcMe: z.boolean().optional(),
+  sentToOrCcMe: z.boolean().optional(),
+  notSentToMe: z.boolean().optional(),
+  importance: ruleImportance,
+});
+
+const serverRuleSchema = z
+  .object({
+    name: z.string().trim().min(1, 'Name fehlt').max(SERVER_RULE_LIMITS.name),
+    enabled: z.boolean().default(true),
+    conditions: serverRulePredicates.default({}),
+    exceptions: serverRulePredicates.default({}),
+    actions: z.object({
+      moveToFolder: z.string().min(1).max(2000).optional(),
+      copyToFolder: z.string().min(1).max(2000).optional(),
+      delete: z.boolean().optional(),
+      markAsRead: z.boolean().optional(),
+      markImportance: ruleImportance,
+      assignCategories: ruleList(ruleText),
+      forwardTo: ruleList(ruleAddress),
+      forwardAsAttachmentTo: ruleList(ruleAddress),
+      redirectTo: ruleList(ruleAddress),
+      stopProcessingRules: z.boolean().optional(),
+    }),
+  })
+  .refine(
+    (r) => Object.entries(r.actions).some(([k, v]) => k !== 'stopProcessingRules' && v !== undefined && v !== false && !(Array.isArray(v) && !v.length)),
+    { path: ['actions'], message: 'Mindestens eine Aktion' },
+  );
 
 export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
   const { accounts } = ctx;
@@ -531,6 +580,45 @@ export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
     const m = mail(req.user.id, req.params.accountId);
     if (!m.setOutOfOffice) throw new BadRequestError('Abwesenheitsnotiz wird nicht unterstützt');
     await m.setOutOfOffice(body);
+    return { ok: true };
+  });
+
+  /* ───────────── Posteingangsregeln im Postfach (Exchange) ───────────── */
+
+  type RuleBoxParams = { Params: { accountId: string; mailbox: string } };
+  type RuleParams = { Params: { accountId: string; mailbox: string; ruleId: string } };
+
+  const rulesOf = (userId: string, accountId: string) => {
+    const m = mail(userId, accountId);
+    if (!m.listServerRules || !m.saveServerRule || !m.setServerRuleEnabled || !m.reorderServerRules || !m.deleteServerRule)
+      throw new BadRequestError('Postfachregeln werden für dieses Konto nicht unterstützt');
+    return m as Required<Pick<MailProvider, 'listServerRules' | 'saveServerRule' | 'setServerRuleEnabled' | 'reorderServerRules' | 'deleteServerRule'>>;
+  };
+
+  app.get<AccParams>('/api/mail/accounts/:accountId/server-rules', async (req) => rulesOf(req.user.id, req.params.accountId).listServerRules());
+
+  app.post<RuleBoxParams>('/api/mail/accounts/:accountId/server-rules/:mailbox', async (req) =>
+    rulesOf(req.user.id, req.params.accountId).saveServerRule(req.params.mailbox, null, parse(serverRuleSchema, req.body)),
+  );
+
+  app.put<RuleParams>('/api/mail/accounts/:accountId/server-rules/:mailbox/:ruleId', async (req) =>
+    rulesOf(req.user.id, req.params.accountId).saveServerRule(req.params.mailbox, req.params.ruleId, parse(serverRuleSchema, req.body)),
+  );
+
+  app.patch<RuleParams>('/api/mail/accounts/:accountId/server-rules/:mailbox/:ruleId', async (req) => {
+    const body = parse(z.object({ enabled: z.boolean() }), req.body);
+    await rulesOf(req.user.id, req.params.accountId).setServerRuleEnabled(req.params.mailbox, req.params.ruleId, body.enabled);
+    return { ok: true };
+  });
+
+  app.post<RuleBoxParams>('/api/mail/accounts/:accountId/server-rules/:mailbox/reorder', async (req) => {
+    const body = parse(z.object({ ids: z.array(z.string().min(1).max(1000)).max(500) }), req.body);
+    await rulesOf(req.user.id, req.params.accountId).reorderServerRules(req.params.mailbox, body.ids);
+    return { ok: true };
+  });
+
+  app.delete<RuleParams>('/api/mail/accounts/:accountId/server-rules/:mailbox/:ruleId', async (req) => {
+    await rulesOf(req.user.id, req.params.accountId).deleteServerRule(req.params.mailbox, req.params.ruleId);
     return { ok: true };
   });
 }

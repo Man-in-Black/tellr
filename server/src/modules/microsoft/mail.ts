@@ -20,10 +20,13 @@ import type {
   OutOfOfficeSettings,
   Paged,
   AttachmentInfo,
+  ServerMailRule,
+  ServerMailRuleInput,
+  ServerRuleMailbox,
   SmimeKind,
   ThreadQuery,
 } from '@tellr/shared';
-import { AppError, BadRequestError, NotSupportedError } from '../../core/errors.js';
+import { AppError, BadRequestError, NotFoundError, NotSupportedError } from '../../core/errors.js';
 import { apiFetch } from '../../core/http.js';
 import { referencedCids } from '../../core/mime.js';
 import type { AccountContext } from '../../core/module.js';
@@ -41,6 +44,7 @@ import {
   toGraphUtc,
   type GraphClient,
 } from './graph.js';
+import { GraphRules, serverRuleError } from './rules.js';
 
 /* ───────────────────────────── Graph-Typen (Ausschnitt) ───────────────────────────── */
 
@@ -991,6 +995,52 @@ export class GraphMailProvider implements MailProvider {
         },
       },
     });
+  }
+
+  /* ───────────── Posteingangsregeln im Postfach ───────────── */
+
+  private get rules() {
+    return new GraphRules(this.graph);
+  }
+
+  /** 'me' oder eingetragenes freigegebenes Postfach, sonst 404 */
+  private ruleMailbox(mailboxId: string): string {
+    const mb = mailboxId === 'me' ? 'me' : mailboxId.trim().toLowerCase();
+    if (mb !== 'me' && !this.sharedMailboxes().includes(mb)) throw new NotFoundError('Postfach');
+    return mb;
+  }
+
+  async listServerRules(): Promise<ServerRuleMailbox[]> {
+    const me = await this.getMe();
+    const myAddress = me.mail || me.userPrincipalName || this.ctx.account.email;
+    const boxes = [
+      { id: 'me', name: me.displayName || myAddress, address: myAddress, shared: false },
+      ...(await Promise.all(this.sharedMailboxes().map(async (a) => ({ id: a, name: await this.sharedName(a), address: a, shared: true })))),
+    ];
+    return mapLimit(boxes, 4, async (box): Promise<ServerRuleMailbox> => {
+      try {
+        return { ...box, rules: await this.rules.list(box.id) };
+      } catch (err) {
+        this.ctx.log.warn({ err, mailbox: box.id }, 'Postfachregeln nicht abrufbar');
+        return { ...box, rules: [], error: serverRuleError(err) };
+      }
+    });
+  }
+
+  saveServerRule(mailboxId: string, ruleId: string | null, input: ServerMailRuleInput): Promise<ServerMailRule> {
+    return this.rules.save(this.ruleMailbox(mailboxId), ruleId, input);
+  }
+
+  setServerRuleEnabled(mailboxId: string, ruleId: string, enabled: boolean): Promise<void> {
+    return this.rules.setEnabled(this.ruleMailbox(mailboxId), ruleId, enabled);
+  }
+
+  reorderServerRules(mailboxId: string, ids: string[]): Promise<void> {
+    return this.rules.reorder(this.ruleMailbox(mailboxId), ids);
+  }
+
+  deleteServerRule(mailboxId: string, ruleId: string): Promise<void> {
+    return this.rules.remove(this.ruleMailbox(mailboxId), ruleId);
   }
 
   async dispose(): Promise<void> {

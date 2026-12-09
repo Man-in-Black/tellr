@@ -15,6 +15,9 @@ import type {
   MailRuleInput,
   MessageSummary,
   NewsletterScan,
+  ServerMailRule,
+  ServerMailRuleInput,
+  ServerRuleMailbox,
   SnoozedItem,
   SnoozeTarget,
   UnsubscribeResult,
@@ -196,3 +199,26 @@ export const unsubscribeSender = (accountId: string, address: string, confirmTar
   api<UnsubscribeResult>('/mailtools/newsletter/unsubscribe', { method: 'POST', body: { accountId, address, ...(confirmTarget ? { confirmTarget } : {}) } });
 export const markSender = (accountId: string, address: string, unsubscribed: boolean) =>
   api('/mailtools/newsletter/mark', { method: 'POST', body: { accountId, address, unsubscribed } });
+
+/* ───────────────── Posteingangsregeln im Postfach (Exchange) ───────────────── */
+
+export const serverRuleKeys = {
+  all: ['mailtools', 'server-rules'] as const,
+  account: (accountId: string) => ['mailtools', 'server-rules', accountId] as const,
+};
+
+const serverRulesPath = (accountId: string, mailboxId?: string, ruleId?: string) =>
+  `/mail/accounts/${pathId(accountId)}/server-rules${mailboxId ? `/${pathId(mailboxId)}` : ''}${ruleId ? `/${pathId(ruleId)}` : ''}`;
+
+export const fetchServerRules = (accountId: string) => api<ServerRuleMailbox[]>(serverRulesPath(accountId));
+
+export const saveServerRule = (accountId: string, mailboxId: string, ruleId: string | null, input: ServerMailRuleInput) =>
+  api<ServerMailRule>(serverRulesPath(accountId, mailboxId, ruleId ?? undefined), { method: ruleId ? 'PUT' : 'POST', body: input });
+
+export const setServerRuleEnabled = (accountId: string, mailboxId: string, ruleId: string, enabled: boolean) =>
+  api(serverRulesPath(accountId, mailboxId, ruleId), { method: 'PATCH', body: { enabled } });
+
+export const reorderServerRules = (accountId: string, mailboxId: string, ids: string[]) =>
+  api(`${serverRulesPath(accountId, mailboxId)}/reorder`, { method: 'POST', body: { ids } });
+
+export const deleteServerRule = (accountId: string, mailboxId: string, ruleId: string) => api(serverRulesPath(accountId, mailboxId, ruleId), { method: 'DELETE' });

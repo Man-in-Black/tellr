@@ -207,6 +207,126 @@ export interface OutOfOfficeSettings {
   end?: string | null;
 }
 
+/* ───────────── Posteingangsregeln im Postfach (Exchange / Microsoft 365) ───────────── */
+
+export type ServerRuleImportance = 'low' | 'normal' | 'high';
+
+/** Textlisten unter den Bedingungen – einer der Werte genügt */
+export type ServerRuleListField =
+  | 'fromAddresses'
+  | 'senderContains'
+  | 'sentToAddresses'
+  | 'recipientContains'
+  | 'subjectContains'
+  | 'bodyContains'
+  | 'bodyOrSubjectContains'
+  | 'headerContains';
+
+/** Ja/Nein-Bedingungen */
+export type ServerRuleFlagField = 'hasAttachments' | 'sentToMe' | 'sentOnlyToMe' | 'sentCcMe' | 'sentToOrCcMe' | 'notSentToMe';
+
+/**
+ * Bedingungen bzw. Ausnahmen einer Postfachregel (Feldnamen wie Microsoft Graph). Innerhalb eines Feldes genügt
+ * einer der Werte, alle gesetzten Felder müssen zutreffen.
+ */
+export type ServerRulePredicates = { [K in ServerRuleListField]?: string[] } & { [K in ServerRuleFlagField]?: boolean } & {
+  importance?: ServerRuleImportance;
+};
+
+export type ServerRuleRecipientAction = 'forwardTo' | 'forwardAsAttachmentTo' | 'redirectTo';
+
+export interface ServerRuleActions {
+  /** Tellr-Ordner-ID (Ordner im selben Postfach) */
+  moveToFolder?: string;
+  copyToFolder?: string;
+  /** In „Gelöschte Elemente“ verschieben */
+  delete?: boolean;
+  markAsRead?: boolean;
+  markImportance?: ServerRuleImportance;
+  assignCategories?: string[];
+  forwardTo?: string[];
+  forwardAsAttachmentTo?: string[];
+  redirectTo?: string[];
+  stopProcessingRules?: boolean;
+}
+
+export type ServerRuleActionType = Exclude<keyof ServerRuleActions, 'stopProcessingRules'>;
+
+export interface ServerMailRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  /** Reihenfolge beim Anbieter (kleiner = früher) */
+  sequence: number;
+  conditions: ServerRulePredicates;
+  exceptions: ServerRulePredicates;
+  actions: ServerRuleActions;
+  /** Teile, die Tellr nicht bearbeiten kann (Beschreibung) – sie bleiben beim Speichern unverändert erhalten */
+  other: string[];
+  /** Vom Anbieter gesperrt (z. B. nur im Outlook-Client ausführbare Regel) */
+  readOnly: boolean;
+  /** Der Anbieter meldet einen Fehler in der Regel (z. B. Zielordner gelöscht) */
+  hasError: boolean;
+}
+
+export interface ServerMailRuleInput {
+  name: string;
+  enabled: boolean;
+  conditions: ServerRulePredicates;
+  exceptions: ServerRulePredicates;
+  actions: ServerRuleActions;
+}
+
+export interface ServerRuleMailbox {
+  /** 'me' oder Adresse des freigegebenen Postfachs */
+  id: string;
+  name: string;
+  address: string;
+  shared: boolean;
+  rules: ServerMailRule[];
+  /** Regeln nicht abrufbar (z. B. keine Berechtigung beim Anbieter) */
+  error?: string;
+}
+
+export const SERVER_RULE_LIST_LABELS: Record<ServerRuleListField, string> = {
+  fromAddresses: 'Absender ist',
+  senderContains: 'Absender enthält',
+  sentToAddresses: 'Gesendet an',
+  recipientContains: 'Empfänger enthält',
+  subjectContains: 'Betreff enthält',
+  bodyContains: 'Text enthält',
+  bodyOrSubjectContains: 'Betreff oder Text enthält',
+  headerContains: 'Kopfzeilen enthalten',
+};
+
+export const SERVER_RULE_FLAG_LABELS: Record<ServerRuleFlagField, string> = {
+  hasAttachments: 'Hat Anhang',
+  sentToMe: 'An mich gesendet',
+  sentOnlyToMe: 'Nur an mich gesendet',
+  sentCcMe: 'Ich stehe in Cc',
+  sentToOrCcMe: 'Ich stehe in An oder Cc',
+  notSentToMe: 'Nicht an mich gesendet',
+};
+
+export const SERVER_RULE_IMPORTANCE_LABELS: Record<ServerRuleImportance, string> = { low: 'niedrig', normal: 'normal', high: 'hoch' };
+
+export const SERVER_RULE_ACTION_LABELS: Record<ServerRuleActionType, string> = {
+  moveToFolder: 'In Ordner verschieben',
+  copyToFolder: 'In Ordner kopieren',
+  delete: 'Löschen',
+  markAsRead: 'Als gelesen markieren',
+  markImportance: 'Wichtigkeit setzen',
+  assignCategories: 'Kategorien zuweisen',
+  forwardTo: 'Weiterleiten an',
+  forwardAsAttachmentTo: 'Als Anlage weiterleiten an',
+  redirectTo: 'Umleiten an',
+};
+
+/** Felder mit E-Mail-Adressen (statt freiem Text) */
+export const SERVER_RULE_ADDRESS_FIELDS: readonly string[] = ['fromAddresses', 'sentToAddresses', 'forwardTo', 'forwardAsAttachmentTo', 'redirectTo'];
+
+export const SERVER_RULE_LIMITS = { values: 50, value: 255, name: 255 } as const;
+
 export interface SendResult {
   status: 'sent' | 'scheduled';
   /** Job-ID bei verzögertem Versand (Undo / Später senden) */

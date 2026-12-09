@@ -8,6 +8,7 @@ import {
   Clock,
   ExternalLink,
   HelpCircle,
+  Lock,
   MapPin,
   Pencil,
   Repeat,
@@ -139,6 +140,12 @@ export function EventDetails({
               <Badge>
                 <Repeat className="h-3 w-3" />
                 {event.isException ? 'Serie · einzeln geändert' : 'Serientermin'}
+              </Badge>
+            )}
+            {event.isPrivate && (
+              <Badge>
+                <Lock className="h-3 w-3" />
+                Privat
               </Badge>
             )}
             {event.showAs && event.showAs !== 'busy' && !event.busyOnly && <Badge>{SHOW_AS_LABELS[event.showAs]}</Badge>}

@@ -53,6 +53,8 @@ export interface CalendarEvent {
   onlineMeetingProvider?: string;
   status?: 'confirmed' | 'tentative' | 'cancelled';
   showAs?: ShowAs;
+  /** Privater Termin (Outlook „Privat“, Google „Privat“, iCalendar CLASS:PRIVATE/CONFIDENTIAL) – andere sehen nur „Gebucht“ */
+  isPrivate?: boolean;
   reminderMinutes?: number | null;
   myResponse?: AttendeeStatus;
   isOrganizer?: boolean;
@@ -124,6 +126,8 @@ export interface EventInput {
   /** Teams- bzw. Google-Meet-Besprechung erzeugen */
   onlineMeeting?: boolean;
   showAs?: ShowAs;
+  /** Als privat kennzeichnen (false = normal) */
+  isPrivate?: boolean;
 }
 
 export type EventResponse = 'accept' | 'tentative' | 'decline';

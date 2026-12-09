@@ -224,6 +224,7 @@ function seriesContent(master: CalendarEvent): Omit<EventInput, 'start' | 'end'>
     attendees: master.attendees ?? [],
     reminderMinutes: master.reminderMinutes ?? null,
     showAs: master.showAs,
+    isPrivate: !!master.isPrivate,
     onlineMeeting: !!master.onlineMeetingUrl,
   };
 }

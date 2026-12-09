@@ -45,6 +45,7 @@ interface GEvent {
   recurringEventId?: string;
   originalStartTime?: { date?: string; dateTime?: string; timeZone?: string };
   transparency?: 'opaque' | 'transparent';
+  visibility?: 'default' | 'public' | 'private' | 'confidential';
   eventType?: string;
   extendedProperties?: { private?: Record<string, string>; shared?: Record<string, string> };
   attendees?: GAttendee[];
@@ -169,6 +170,7 @@ export class GoogleCalendarProvider implements CalendarProvider {
       onlineMeetingProvider: e.hangoutLink || video ? (e.conferenceData?.conferenceSolution?.name ?? 'Google Meet') : undefined,
       status: e.status,
       showAs: googleShowAs(e),
+      isPrivate: e.visibility === 'private' || e.visibility === 'confidential' || undefined,
       reminderMinutes: override ? override.minutes : e.reminders?.useDefault ? (defaultReminder ?? null) : null,
       myResponse: self?.responseStatus ? STATUS_MAP[self.responseStatus] : undefined,
       isOrganizer: e.organizer?.self ?? !e.attendees?.length,
@@ -260,6 +262,7 @@ export class GoogleCalendarProvider implements CalendarProvider {
         body.extendedProperties = { private: { [SHOW_AS_PROP]: extra } };
       }
     }
+    if (input.isPrivate !== undefined) body.visibility = input.isPrivate ? 'private' : 'default';
     if (input.onlineMeeting && !existing?.hangoutLink && !existing?.conferenceData) {
       body.conferenceData = {
         createRequest: { requestId: crypto.randomUUID(), conferenceSolutionKey: { type: 'hangoutsMeet' } },

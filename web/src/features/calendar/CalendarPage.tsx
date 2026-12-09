@@ -229,6 +229,7 @@ export default function CalendarPage() {
           ev.showAs === 'tentative' || ev.myResponse === 'tentative' ? 'is-tentative' : '',
           ev.showAs === 'free' ? 'is-free' : '',
           ev.showAs === 'oof' ? 'is-oof' : '',
+          ev.isPrivate ? 'is-private' : '',
           ev.myResponse === 'needsAction' && !ev.isOrganizer ? 'is-pending' : '',
           isRecurring(ev) ? (ev.isException ? 'is-recurring is-exception' : 'is-recurring') : '',
         ].filter(Boolean),

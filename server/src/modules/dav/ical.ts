@@ -510,6 +510,7 @@ function mapEvent(
             : status === 'TENTATIVE' || busyStatus === 'TENTATIVE'
               ? 'tentative'
               : 'busy',
+    isPrivate: ['PRIVATE', 'CONFIDENTIAL'].includes(String(vevent.getFirstPropertyValue('class') ?? '').toUpperCase()) || undefined,
     reminderMinutes: reminderOf(vevent),
     myResponse: me?.status,
     isOrganizer: !organizerAddr || own.includes(organizerAddr.toLowerCase()),
@@ -800,6 +801,11 @@ function applyEventInput(vevent: Component, input: Partial<EventInput>, opts: { 
     const cdo = { oof: 'OOF', workingElsewhere: 'WORKINGELSEWHERE' }[input.showAs as string];
     if (cdo) vevent.updatePropertyWithValue('x-microsoft-cdo-busystatus', cdo);
     else vevent.removeAllProperties('x-microsoft-cdo-busystatus');
+  }
+
+  if (input.isPrivate !== undefined) {
+    if (input.isPrivate) vevent.updatePropertyWithValue('class', 'PRIVATE');
+    else vevent.removeAllProperties('class');
   }
 
   const now = ICAL.Time.fromJSDate(new Date(), true);

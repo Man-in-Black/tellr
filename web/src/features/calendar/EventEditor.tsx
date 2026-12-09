@@ -48,6 +48,7 @@ interface FormState {
   reminder: string;
   recurrence: RecurrenceState;
   showAs: ShowAs;
+  isPrivate: boolean;
   onlineMeeting: boolean;
 }
 
@@ -88,6 +89,7 @@ function initialState(init: EditorInit, defaultKey: string): FormState {
     reminder: ev?.reminderMinutes === null || ev?.reminderMinutes === undefined ? (ev ? '' : '15') : String(ev.reminderMinutes),
     recurrence: parseRRule(ev?.recurrence),
     showAs: ev?.showAs ?? 'busy',
+    isPrivate: !!ev?.isPrivate,
     onlineMeeting: !!ev?.onlineMeetingUrl,
   };
 }
@@ -112,6 +114,8 @@ function toInput(s: FormState, original?: CalendarEvent): EventInput {
     recurrence: buildRRule(s.recurrence, start),
     reminderMinutes: s.reminder === '' ? null : Number(s.reminder),
     showAs: s.showAs,
+    // Nur bei Änderung senden – sonst würde z. B. Outlooks „Vertraulich“ beim Speichern zu „Privat“
+    isPrivate: !original || s.isPrivate !== !!original.isPrivate ? s.isPrivate : undefined,
     onlineMeeting: s.onlineMeeting,
   };
 }
@@ -392,7 +396,10 @@ export function EventEditor({
         </Field>
 
         <div className="space-y-2">
-          <Checkbox checked={s.allDay} onChange={(v) => set('allDay', v)} label="Ganztägig" />
+          <div className="flex flex-wrap gap-x-6 gap-y-2">
+            <Checkbox checked={s.allDay} onChange={(v) => set('allDay', v)} label="Ganztägig" />
+            <Checkbox checked={s.isPrivate} onChange={(v) => set('isPrivate', v)} label="Privat (andere sehen nur „Gebucht“)" />
+          </div>
           <div className="grid grid-cols-[auto_1fr_auto] items-center gap-2 sm:grid-cols-[auto_1fr_auto_auto_1fr_auto]">
             <span className="text-xs text-muted">Beginn</span>
             <Input type="date" value={s.startDate} onChange={(e) => shiftStart(e.target.value, s.startTime)} required />

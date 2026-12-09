@@ -37,6 +37,7 @@ interface GEvent {
   onlineMeetingProvider?: string;
   onlineMeetingUrl?: string | null;
   showAs?: string;
+  sensitivity?: 'normal' | 'personal' | 'private' | 'confidential';
   isReminderOn?: boolean;
   reminderMinutesBeforeStart?: number;
   responseStatus?: { response?: string };
@@ -79,6 +80,7 @@ const EVENT_SELECT = [
   'onlineMeetingProvider',
   'onlineMeetingUrl',
   'showAs',
+  'sensitivity',
   'isReminderOn',
   'reminderMinutesBeforeStart',
   'responseStatus',
@@ -242,6 +244,7 @@ export class GraphCalendarProvider implements CalendarProvider {
           : undefined,
       status: e.isCancelled ? 'cancelled' : showAs === 'tentative' ? 'tentative' : 'confirmed',
       showAs,
+      isPrivate: e.sensitivity === 'private' || e.sensitivity === 'confidential' || undefined,
       reminderMinutes: e.isReminderOn ? (e.reminderMinutesBeforeStart ?? 15) : null,
       myResponse: RESPONSE_MAP[e.responseStatus?.response ?? 'none'] ?? 'none',
       isOrganizer: !!e.isOrganizer,
@@ -297,6 +300,7 @@ export class GraphCalendarProvider implements CalendarProvider {
       if (input.reminderMinutes !== null) body.reminderMinutesBeforeStart = input.reminderMinutes;
     }
     if (input.showAs !== undefined) body.showAs = input.showAs;
+    if (input.isPrivate !== undefined) body.sensitivity = input.isPrivate ? 'private' : 'normal';
     // onlineMeeting wird in create/updateEvent behandelt (requestTeams)
     if (input.recurrence !== undefined) {
       if (!input.recurrence) {

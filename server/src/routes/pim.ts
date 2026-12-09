@@ -67,6 +67,7 @@ const eventInput = z.object({
   reminderMinutes: z.number().nullable().optional(),
   onlineMeeting: z.boolean().optional(),
   showAs: z.enum(['free', 'busy', 'tentative', 'oof', 'workingElsewhere']).optional(),
+  isPrivate: z.boolean().optional(),
 });
 
 /**

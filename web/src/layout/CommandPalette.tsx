@@ -33,6 +33,8 @@ interface Command {
   /** Hervorgehobener Label-Text (Suchtreffer) */
   highlight?: string;
   hint?: string;
+  /** Hinweis als zweite Zeile unter dem Label statt rechts daneben (lange Herkunftsangaben bei Suchtreffern) */
+  hintBelow?: boolean;
   icon?: ReactNode;
   keywords?: string;
   run: () => void;
@@ -182,6 +184,7 @@ export function CommandPalette() {
           label: h.label,
           highlight: h.highlight,
           hint: h.hint,
+          hintBelow: true,
           icon: h.icon,
           run: h.run ?? (() => h.to && navigate(h.to)),
         });
@@ -263,8 +266,17 @@ export function CommandPalette() {
                   <span className={cn('flex h-7 w-7 items-center justify-center rounded-md [&_svg]:h-4 [&_svg]:w-4', i === active ? 'bg-surface text-primary' : 'bg-surface-2 text-muted')}>
                     {c.icon ?? <ArrowRight />}
                   </span>
-                  <span className="min-w-0 flex-1 truncate">{c.highlight ? <Highlighted text={c.highlight} /> : c.label}</span>
-                  {c.hint && <span className="text-xs text-subtle">{c.hint}</span>}
+                  {c.hintBelow && c.hint ? (
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate">{c.highlight ? <Highlighted text={c.highlight} /> : c.label}</span>
+                      <span className="truncate text-xs text-subtle">{c.hint}</span>
+                    </span>
+                  ) : (
+                    <>
+                      <span className="min-w-0 flex-1 truncate">{c.highlight ? <Highlighted text={c.highlight} /> : c.label}</span>
+                      {c.hint && <span className="shrink-0 text-xs text-subtle">{c.hint}</span>}
+                    </>
+                  )}
                   {i === active && <CornerDownLeft className="h-3.5 w-3.5 text-primary" />}
                 </button>
               </div>

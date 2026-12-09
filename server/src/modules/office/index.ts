@@ -5,6 +5,7 @@
  *  - POST /api/office/open: Datei aus einem eigenen Konto öffnen → Tellr-Kennung des Dokuments
  *  - GET  /api/office/files/:id/session: Zugriffstoken + Editor-Adresse für die Editor-Seite
  *  - PUT  /api/office/files/:id/grants: Besitzer gibt das Dokument Kolleginnen und Kollegen (gleicher Mandant) frei
+ *  - POST /api/office/files/:id/close: Besitzer beendet die Bearbeitung → bei allen anderen schließt das Dokument mit Hinweis
  *  - /api/office/wopi/files/:id[/contents]: WOPI-Aufrufe von Collabora (eigene Token-Prüfung, kein Login)
  *
  * Gelesen und geschrieben wird immer über das Konto des Besitzers. Wer eine Freigabe hat, bearbeitet also die Datei
@@ -35,6 +36,13 @@ import { MAX_GRANTS, migrations, officeStore, type OfficeFile } from './store.js
 import { discovery, extOf, issueToken, mimeOf, officeAvailable, requireOffice, sameTime, verifyToken } from './wopi.js';
 
 let ctxRef: ModuleContext | null = null;
+
+/**
+ * Wer außer dem Besitzer das Dokument seit dessen letztem Beenden geöffnet hat (Sitzung abgeholt). Beendet der
+ * Besitzer die Bearbeitung, bekommen genau diese Personen „office.closed“ – deren Editor schließt sich dann ebenfalls.
+ * Nur im Speicher: Nach einem Neustart fehlt der Hinweis für vorher geöffnete Dokumente.
+ */
+const openers = new Map<string, Set<string>>();
 
 const moduleActive = (id: string) => !!ctxRef?.registry.modules.some((m) => m.id === id);
 
@@ -162,6 +170,11 @@ export default defineModule({
       const wopiSrc = `${s.wopiBase}/api/office/wopi/files/${encodeURIComponent(file.id)}`;
       const sep = /[?&]$/.test(urlsrc) ? '' : urlsrc.includes('?') ? '&' : '?';
       const { token, expires } = issueToken(file.id, req.user.id);
+      if (file.owner_id !== req.user.id) {
+        const set = openers.get(file.id) ?? new Set<string>();
+        set.add(req.user.id);
+        openers.set(file.id, set);
+      }
       return {
         fileId: file.id,
         name: file.name,
@@ -174,6 +187,20 @@ export default defineModule({
         grants: officeStore.grants(file.id).map(participant),
         linkAccess: !!file.link_access,
       };
+    });
+
+    /**
+     * Besitzer beendet die Bearbeitung: Alle anderen, die das Dokument offen haben, bekommen einen Hinweis und ihr
+     * Editor schließt sich (Collabora speichert, sobald die letzte Person die Sitzung verlässt). Die Freigaben selbst
+     * bleiben bestehen – wer möchte, kann das Dokument später erneut öffnen.
+     */
+    app.post<{ Params: { fileId: string } }>('/files/:fileId/close', async (req) => {
+      requireOffice();
+      const file = requireOwner(req.user.id, req.params.fileId);
+      const ids = [...(openers.get(file.id) ?? [])].filter((id) => id !== file.owner_id);
+      openers.delete(file.id);
+      for (const id of ids) ctx.bus.publish(id, { type: 'office.closed', fileId: file.id, name: file.name, byName: req.user.name });
+      return { notified: ids.length };
     });
 
     /** Zuletzt geöffnete eigene und mir freigegebene Dokumente (Auswahl im Anruf) */

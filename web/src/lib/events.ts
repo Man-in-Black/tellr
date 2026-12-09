@@ -49,6 +49,7 @@ const TYPE_SET: Record<ServerEvent['type'], true> = {
   'mail.snooze': true,
   'mail.followup': true,
   'office.shared': true,
+  'office.closed': true,
 };
 const TYPES = Object.keys(TYPE_SET) as ServerEvent['type'][];
 

@@ -109,6 +109,7 @@ export type WebhookEvent = Exclude<
   | 'mail.snooze'
   | 'mail.followup'
   | 'office.shared'
+  | 'office.closed'
   | 'ai.briefing'
   | 'ai.briefing.reminder'
 >;

@@ -294,7 +294,9 @@ export type ServerEvent =
   /** Nachfassen geändert; due = eben fällig gewordene (keine Antwort erhalten) */
   | { type: 'mail.followup'; due?: FollowUp[] }
   /** Office-Editor: jemand hat ein Dokument zum gemeinsamen Bearbeiten freigegeben */
-  | { type: 'office.shared'; fileId: string; name: string; byName: string };
+  | { type: 'office.shared'; fileId: string; name: string; byName: string }
+  /** Office-Editor: der Besitzer hat die Bearbeitung beendet – das Dokument schließt sich auch bei den anderen */
+  | { type: 'office.closed'; fileId: string; name: string; byName: string };
 
 /* ───────────────────────────── KI ───────────────────────────── */
 

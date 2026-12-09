@@ -12,6 +12,9 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { FileText } from 'lucide-react';
+import type { OfficeSession } from '@tellr/shared';
+import { Button, Modal } from '@/components/ui';
+import { api } from '@/lib/api';
 import { useServerEvent } from '@/lib/events';
 import { cn } from '@/lib/utils';
 import { setDockItems } from '@/layout/dock-store';
@@ -41,6 +44,8 @@ export function OfficeHost() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const call = useActiveCall();
+  /** Vom Besitzer geschlossene Dokumente, die hier offen waren (Pop-up) */
+  const [closedByOwner, setClosedByOwner] = useState<{ name: string; byName: string }[]>([]);
 
   // Hinweis, wenn jemand ein Dokument persönlich freigibt
   useServerEvent('office.shared', (e) => {
@@ -50,17 +55,31 @@ export function OfficeHost() {
     });
   });
 
+  // Besitzer hat die Bearbeitung beendet: hier ebenfalls schließen und Bescheid geben
+  useServerEvent('office.closed', (e) => {
+    if (!officeDocs.get(e.fileId)) return;
+    officeDocs.close(e.fileId);
+    setClosedByOwner((list) => [...list, { name: e.name, byName: e.byName }]);
+  });
+
   // Im Anruf geöffnete fremde Dokumente enden mit dem Anruf (der Zugriff gilt nur während der Teilnahme)
   const callId = call?.callId ?? null;
   useEffect(() => {
     for (const d of officeDocs.list()) if (d.callId && d.callId !== callId) officeDocs.close(d.fileId);
   }, [callId, docs]);
 
-  // Geschlossene Dokumente: Sitzung verwerfen (nächstes Öffnen holt ein frisches Token)
+  // Geschlossene Dokumente: Sitzung verwerfen (nächstes Öffnen holt ein frisches Token). Hat der Besitzer beendet,
+  // schließt das Dokument auch bei allen anderen, die es gerade offen haben.
   const prev = useRef<string[]>([]);
   useEffect(() => {
     const ids = docs.map((d) => d.fileId);
-    for (const id of prev.current) if (!ids.includes(id)) qc.removeQueries({ queryKey: officeKeys.session(id) });
+    for (const id of prev.current) {
+      if (ids.includes(id)) continue;
+      if (qc.getQueryData<OfficeSession>(officeKeys.session(id))?.isOwner) {
+        void api(`/office/files/${encodeURIComponent(id)}/close`, { method: 'POST' }).catch(() => undefined);
+      }
+      qc.removeQueries({ queryKey: officeKeys.session(id) });
+    }
     prev.current = ids;
   }, [docs, qc]);
 
@@ -87,6 +106,20 @@ export function OfficeHost() {
       {docs.map((d) => (
         <DocFrame key={d.fileId} doc={d} />
       ))}
+      {closedByOwner[0] && (
+        <Modal
+          open
+          onClose={() => setClosedByOwner((list) => list.slice(1))}
+          title="Dokument geschlossen"
+          size="sm"
+          footer={<Button onClick={() => setClosedByOwner((list) => list.slice(1))}>OK</Button>}
+        >
+          <p className="text-sm">Das Dokument wurde vom ursprünglichen Bearbeiter geschlossen.</p>
+          <p className="mt-2 text-sm text-muted">
+            {closedByOwner[0].byName} hat die Bearbeitung von „{closedByOwner[0].name}“ beendet.
+          </p>
+        </Modal>
+      )}
     </>
   );
 }

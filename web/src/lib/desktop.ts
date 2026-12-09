@@ -21,6 +21,8 @@ export interface TellrDesktop {
   onNavigate?(cb: (url: string) => void): void;
   /** Wie fremde Links geöffnet werden; enforced = Vorgabe des Administrators, „Auswahl merken“ entfällt (ab App 1.1.0) */
   setLinkMode?(mode: LinkOpenMode, opts: { enforced: boolean }): void;
+  /** Link gezielt öffnen – Rechtsklick-Menü; 'default' = nach Einstellung (ab App 1.2.0) */
+  openLink?(url: string, how: 'sandbox' | 'browser' | 'default'): void;
   /** Im Nachfragedialog der App wurde „Auswahl merken“ angehakt (ab App 1.1.0) */
   onLinkModeChosen?(cb: (mode: string) => void): void;
 }

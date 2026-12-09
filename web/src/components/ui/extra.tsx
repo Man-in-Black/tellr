@@ -4,6 +4,7 @@
  */
 import { useEffect, useRef, useState, type ReactNode, type ThHTMLAttributes, type TdHTMLAttributes } from 'react';
 import { createPortal } from 'react-dom';
+import { usePortalRoot } from '@/lib/portal-root';
 import { Check, Copy, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
@@ -234,12 +235,13 @@ export function CodeBox({ value, className, multiline }: { value: string; classN
 
 /** Seitenleiste als Schublade von links – für schmale Bildschirme */
 export function SidebarSheet({ open, onClose, children, className }: { open: boolean; onClose: () => void; children: ReactNode; className?: string }) {
+  const { root, win } = usePortalRoot();
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+    win.addEventListener('keydown', onKey);
+    return () => win.removeEventListener('keydown', onKey);
+  }, [open, onClose, win]);
   // Nach links wischen schließt die Schublade (sie folgt dabei dem Finger)
   const panel = useRef<HTMLElement>(null);
   const drag = useRef<{ x: number; y: number; dx: number; axis: 'x' | 'y' | null } | null>(null);
@@ -287,7 +289,7 @@ export function SidebarSheet({ open, onClose, children, className }: { open: boo
         {children}
       </aside>
     </div>,
-    document.body,
+    root,
   );
 }
 
@@ -310,12 +312,13 @@ export function Drawer({
   footer?: ReactNode;
   width?: string;
 }) {
+  const { root, win } = usePortalRoot();
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+    win.addEventListener('keydown', onKey);
+    return () => win.removeEventListener('keydown', onKey);
+  }, [open, onClose, win]);
   if (!open) return null;
   return createPortal(
     <div className="fixed inset-0 z-50 flex animate-fade-in justify-end bg-slate-950/30 backdrop-blur-[2px]" onMouseDown={onClose}>
@@ -336,6 +339,6 @@ export function Drawer({
         {footer && <footer className="flex justify-end gap-2 border-t border-border px-5 py-3">{footer}</footer>}
       </aside>
     </div>,
-    document.body,
+    root,
   );
 }

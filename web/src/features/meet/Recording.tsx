@@ -12,6 +12,7 @@ import { Circle, Mic, Square, Video } from 'lucide-react';
 import type { MeetRecordingMode, MeetRoomMetadata, MeetRoomRecording } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { usePortalRoot } from '@/lib/portal-root';
 
 function readRecording(room: Room): MeetRoomRecording | null {
   let meta: MeetRoomMetadata = {};
@@ -89,19 +90,21 @@ export function RecordButton({ callId }: { callId: string }) {
   const [busy, setBusy] = useState(false);
   const box = useRef<HTMLDivElement>(null);
 
+  // Im eigenen Fenster des Anrufs auf dessen Klicks und Tasten hören
+  const { win } = usePortalRoot();
   useEffect(() => {
     if (!open) return;
     const onDown = (e: PointerEvent) => {
       if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
-    window.addEventListener('pointerdown', onDown);
-    window.addEventListener('keydown', onKey);
+    win.addEventListener('pointerdown', onDown);
+    win.addEventListener('keydown', onKey);
     return () => {
-      window.removeEventListener('pointerdown', onDown);
-      window.removeEventListener('keydown', onKey);
+      win.removeEventListener('pointerdown', onDown);
+      win.removeEventListener('keydown', onKey);
     };
-  }, [open]);
+  }, [open, win]);
 
   const start = async (mode: MeetRecordingMode) => {
     setOpen(false);

@@ -476,6 +476,7 @@ function SearchCard({ draft, field, saved }: { draft: Record<string, Value>; fie
   });
   const enabled = field('enabled');
   const indexBodies = field('indexBodies');
+  const indexAttachments = field('indexAttachments');
   const includeTrash = field('includeTrash');
   const maxAge = field('maxAgeDays');
   const interval = field('syncIntervalMin');
@@ -510,6 +511,12 @@ function SearchCard({ draft, field, saved }: { draft: Record<string, Value>; fie
       </div>
       <SettingRow label={<Label text="Nachrichtentext indizieren" {...indexBodies} />} hint="Aus = nur Betreff, Absender, Empfänger, Vorschau und Anhangnamen (weniger Speicher).">
         <Switch checked={!!draft.indexBodies} onChange={(v) => indexBodies.onChange(v)} />
+      </SettingRow>
+      <SettingRow
+        label={<Label text="Inhalt von Anhängen indizieren" {...indexAttachments} />}
+        hint="PDF, Word, Excel, PowerPoint, OpenDocument und Textdateien bis 10 MB je Anhang. Lädt dafür einmalig die Anhänge aller indizierten Nachrichten (läuft nach dem Nachrichtentext im Hintergrund)."
+      >
+        <Switch checked={!!draft.indexBodies && !!draft.indexAttachments} disabled={!draft.indexBodies} onChange={(v) => indexAttachments.onChange(v)} />
       </SettingRow>
       <SettingRow label={<Label text="Papierkorb und Spam einbeziehen" {...includeTrash} />}>
         <Switch checked={!!draft.includeTrash} onChange={(v) => includeTrash.onChange(v)} />

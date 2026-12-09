@@ -5,6 +5,7 @@
  *  - Neue Nachrichten: Kopf jedes Ordners im Intervall + sofort bei "mail.new"
  *  - Änderungen durch Tellr (Flags, Verschieben, Löschen): sofort über "mail.mutated"
  *  - Abgleich alle 12 h: gelöschte/verschobene Nachrichten und Flags von anderen Clients
+ *  - Anhänge: nach dem Nachrichtentext deren Inhalt (PDF, Office, Text – extract.ts), je Nachricht einmal
  *
  * Sicherheit: Jedes Dokument trägt die userId; jede Suche filtert serverseitig darauf.
  * Verschlüsselte S/MIME-Inhalte werden bewusst NICHT im Klartext indiziert.
@@ -22,6 +23,7 @@ import { htmlToText, looksLikeSmime } from '../../core/mime.js';
 import type { AccountRecord, ModuleContext } from '../../core/module.js';
 import type { MailProvider } from '../../core/providers.js';
 import { MeiliClient, q } from './meili.js';
+import { attachmentKind, extractAttachmentText, MAX_ATTACHMENT_BYTES } from './extract.js';
 import { parseQuery, terms } from './query.js';
 
 export const INDEX_UID = 'tellr_messages';
@@ -35,6 +37,12 @@ const BODY_CONCURRENCY = 3;
 const MAX_BODY_CHARS = 30_000;
 const MAX_MESSAGE_SIZE_FOR_BODY = 15 * 1024 * 1024;
 const RECONCILE_MS = 12 * 3600_000;
+/** Nachrichten je Durchgang beim Auslesen der Anhänge (jede braucht eigene Abrufe) */
+const ATTACHMENT_BATCH = 10;
+/** Anhangtext je Nachricht */
+const MAX_ATTACHMENT_TEXT = 60_000;
+/** Größere Nachrichten nicht für Anhänge laden (manche Anbieter liefern dafür die ganze Nachricht) */
+const MAX_MESSAGE_SIZE_FOR_ATTACHMENTS = 40 * 1024 * 1024;
 
 interface MessageDoc {
   id: string;
@@ -59,6 +67,10 @@ interface MessageDoc {
   preview: string;
   body?: string;
   attachments: string[];
+  /** Text aus dem Inhalt der Anhänge */
+  attachmentText?: string;
+  /** Anhänge ausgelesen (fehlt = noch offen) */
+  attIndexed?: boolean;
   hasAttachments: boolean;
   seen: boolean;
   flagged: boolean;
@@ -193,7 +205,7 @@ export class SearchIndexer {
       if (!this.indexReady) {
         if (!(await client.getIndex(INDEX_UID))) await client.createIndex(INDEX_UID, 'id');
         await client.updateSettings(INDEX_UID, {
-          searchableAttributes: ['subject', 'from', 'to', 'attachments', 'body', 'preview'],
+          searchableAttributes: ['subject', 'from', 'to', 'attachments', 'body', 'attachmentText', 'preview'],
           filterableAttributes: [
             'userId',
             'accountId',
@@ -208,6 +220,7 @@ export class SearchIndexer {
             'flagged',
             'hasAttachments',
             'hasBody',
+            'attIndexed',
           ],
           sortableAttributes: ['date'],
           // Alle Suchwörter → exakt vor Tippfehler → Betreff/Absender vor Text → neueste zuerst
@@ -414,7 +427,12 @@ export class SearchIndexer {
       this.save(acc.id, st);
       if (st.ready && !this.aborted(acc.id)) {
         this.currentFolder.set(acc.id, 'Volltext');
-        more = (await this.enrichBodies(acc, mail, wanted.map((f) => f.id), 8)) || more;
+        const bodiesLeft = await this.enrichBodies(acc, mail, wanted.map((f) => f.id), 8);
+        more = bodiesLeft || more;
+        if (!bodiesLeft && !this.aborted(acc.id)) {
+          this.currentFolder.set(acc.id, 'Anhänge');
+          more = (await this.enrichAttachments(acc, mail, wanted.map((f) => f.id), 3)) || more;
+        }
       }
       st.lastSyncAt = new Date().toISOString();
       st.error = null;
@@ -642,6 +660,69 @@ export class SearchIndexer {
     return false;
   }
 
+  /**
+   * Stufe 3: Inhalt der Anhänge (nach dem Nachrichtentext). Nachrichten ohne lesbare Anhänge werden
+   * nur markiert. Liefert true, wenn noch Nachrichten offen sind.
+   */
+  private async enrichAttachments(acc: AccountRecord, mail: MailProvider, folderIds: string[], batches: number): Promise<boolean> {
+    if (!config.search.indexBodies || !config.search.indexAttachments) return false;
+    const client = this.getClient()!;
+    let done = 0;
+    for (const folderId of folderIds) {
+      while (done < batches) {
+        const res = await client.fetchDocuments<Pick<MessageDoc, 'id' | 'messageId' | 'size'>>(INDEX_UID, {
+          filter: `accountId = ${q(acc.id)} AND folderId = ${q(folderId)} AND hasBody = true AND hasAttachments = true AND attIndexed NOT EXISTS`,
+          fields: ['id', 'messageId', 'size'],
+          limit: ATTACHMENT_BATCH,
+        });
+        if (!res.results.length) break;
+        done++;
+        const updates: Partial<MessageDoc>[] = [];
+        for (const d of res.results) {
+          if (this.aborted(acc.id)) return false;
+          let text = '';
+          if ((d.size ?? 0) <= MAX_MESSAGE_SIZE_FOR_ATTACHMENTS) {
+            try {
+              text = await this.attachmentText(mail, folderId, d.messageId);
+            } catch (err) {
+              this.log.debug({ err, messageId: d.messageId }, 'Suchindex: Anhänge nicht ladbar');
+            }
+          }
+          // Auch ohne Text markieren, damit nichts endlos erneut versucht wird
+          updates.push({ id: d.id, attIndexed: true, ...(text ? { attachmentText: text } : {}) });
+        }
+        // Nach dem Verwerfen nichts mehr schreiben (siehe enrichBodies)
+        if (this.aborted(acc.id)) return false;
+        const task = await client.updateDocuments(INDEX_UID, updates);
+        await client.waitTask(task.taskUid, 120_000);
+      }
+      if (done >= batches) return true;
+    }
+    return false;
+  }
+
+  /** Text aller lesbaren Anhänge einer Nachricht (verschlüsselte S/MIME-Nachrichten bleiben außen vor) */
+  private async attachmentText(mail: MailProvider, folderId: string, messageId: string): Promise<string> {
+    const detail = await mail.getMessage(folderId, messageId);
+    if (looksLikeSmime(detail) === 'encrypted') return '';
+    const parts: string[] = [];
+    let length = 0;
+    for (const a of detail.attachments) {
+      if (length >= MAX_ATTACHMENT_TEXT) break;
+      const kind = attachmentKind(a.filename, a.contentType);
+      // Eingebettete Text-/HTML-Teile sind Teil der Nachricht, keine Anhänge; Dokumente zählen auch
+      // eingebettet (Apple Mail hängt PDFs „inline“ an)
+      if (!kind || (a.inline && (kind === 'text' || kind === 'html'))) continue;
+      if (a.size > MAX_ATTACHMENT_BYTES) continue;
+      const bin = await mail.getAttachment(folderId, messageId, a.id);
+      const text = await extractAttachmentText({ filename: a.filename || bin.filename, contentType: a.contentType || bin.contentType, data: bin.data });
+      if (!text) continue;
+      parts.push(text);
+      length += text.length + 1;
+    }
+    return parts.join(' ').slice(0, MAX_ATTACHMENT_TEXT);
+  }
+
   /* ═════════════════════════════ Änderungen durch Tellr ═════════════════════════════ */
 
   private async onMutation(m: MailMutation) {
@@ -692,8 +773,8 @@ export class SearchIndexer {
       limit: opts.limit,
       offset: opts.offset,
       attributesToRetrieve: RETRIEVE,
-      attributesToHighlight: ['subject', 'body', 'preview'],
-      attributesToCrop: ['body', 'preview'],
+      attributesToHighlight: ['subject', 'body', 'attachmentText', 'preview'],
+      attributesToCrop: ['body', 'attachmentText', 'preview'],
       cropLength: 28,
       cropMarker: '…',
       highlightPreTag: HIGHLIGHT_START,
@@ -703,7 +784,8 @@ export class SearchIndexer {
     const items = res.hits.map((h): MessageSummary => {
       const f = (h._formatted ?? {}) as Partial<Record<string, unknown>>;
       const has = (v: unknown): v is string => typeof v === 'string' && v.includes(HIGHLIGHT_START);
-      const snippet = has(f.body) ? f.body : has(f.preview) ? f.preview : undefined;
+      // Treffer im Anhang mit 📎 kennzeichnen, damit klar ist, warum die Mail auftaucht
+      const snippet = has(f.body) ? f.body : has(f.attachmentText) ? `📎 ${f.attachmentText}` : has(f.preview) ? f.preview : undefined;
       return {
         id: h.messageId,
         accountId: h.accountId,

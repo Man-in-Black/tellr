@@ -29,6 +29,7 @@ import {
   type EffectQuality,
   type Enhancements,
 } from './effects';
+import { usePortalRoot } from '@/lib/portal-root';
 
 const ENHANCEMENTS: { key: keyof Enhancements; label: string; hint: string }[] = [
   { key: 'light', label: 'Aufhellen', hint: 'Hebt dunkle Bereiche an – hilft bei schwachem Licht oder Gegenlicht.' },
@@ -53,19 +54,21 @@ export function BackgroundMenu() {
   const fileInput = useRef<HTMLInputElement>(null);
 
   // Schließen bei Klick daneben bzw. Escape
+  // Im eigenen Fenster des Anrufs auf dessen Klicks und Tasten hören
+  const { win } = usePortalRoot();
   useEffect(() => {
     if (!open) return;
     const onDown = (e: PointerEvent) => {
       if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
-    window.addEventListener('pointerdown', onDown);
-    window.addEventListener('keydown', onKey);
+    win.addEventListener('pointerdown', onDown);
+    win.addEventListener('keydown', onKey);
     return () => {
-      window.removeEventListener('pointerdown', onDown);
-      window.removeEventListener('keydown', onKey);
+      win.removeEventListener('pointerdown', onDown);
+      win.removeEventListener('keydown', onKey);
     };
-  }, [open]);
+  }, [open, win]);
 
   // Vorschaubilder erst beim ersten Öffnen zeichnen
   const thumbs = useMemo(() => (open ? Object.fromEntries(BACKGROUNDS.map((b) => [b.id, backgroundUrl(b.id)])) : null), [open]);

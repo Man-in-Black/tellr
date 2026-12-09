@@ -6,6 +6,7 @@
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
+import { usePortalRoot } from '@/lib/portal-root';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import { ColorDot } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -49,6 +50,7 @@ export function Combobox({
   /** Farbpunkte vor den Einträgen anzeigen (aus bei Listen ohne Farben) */
   dots?: boolean;
 }) {
+  const { root, doc, win } = usePortalRoot();
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
   const [active, setActive] = useState(0);
@@ -107,20 +109,20 @@ export function Combobox({
     const place = () => {
       const r = triggerRef.current?.getBoundingClientRect();
       if (!r) return;
-      const width = Math.min(Math.max(r.width, 260), window.innerWidth - 16);
-      const left = Math.min(Math.max(8, r.left), window.innerWidth - width - 8);
-      const below = window.innerHeight - r.bottom;
+      const width = Math.min(Math.max(r.width, 260), win.innerWidth - 16);
+      const left = Math.min(Math.max(8, r.left), win.innerWidth - width - 8);
+      const below = win.innerHeight - r.bottom;
       const up = below < 300 && r.top > below;
-      setPos(up ? { left, width, bottom: window.innerHeight - r.top + 4, maxHeight: Math.min(380, r.top - 12) } : { left, width, top: r.bottom + 4, maxHeight: Math.min(380, below - 12) });
+      setPos(up ? { left, width, bottom: win.innerHeight - r.top + 4, maxHeight: Math.min(380, r.top - 12) } : { left, width, top: r.bottom + 4, maxHeight: Math.min(380, below - 12) });
     };
     place();
-    window.addEventListener('resize', place);
-    window.addEventListener('scroll', place, true);
+    win.addEventListener('resize', place);
+    win.addEventListener('scroll', place, true);
     return () => {
-      window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', place, true);
+      win.removeEventListener('resize', place);
+      win.removeEventListener('scroll', place, true);
     };
-  }, [open]);
+  }, [open, win]);
 
   // Klick außerhalb schließt
   useEffect(() => {
@@ -129,10 +131,10 @@ export function Combobox({
       const t = e.target as Node;
       if (!popRef.current?.contains(t) && !triggerRef.current?.contains(t)) close(false);
     };
-    document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
+    doc.addEventListener('mousedown', onDown);
+    return () => doc.removeEventListener('mousedown', onDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, doc]);
 
   const onListKey = (e: KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
@@ -239,7 +241,7 @@ export function Combobox({
               })}
             </div>
           </div>,
-          document.body,
+          root,
         )}
     </>
   );

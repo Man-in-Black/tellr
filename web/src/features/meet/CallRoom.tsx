@@ -6,6 +6,9 @@
  * neue Nachrichten melden sich mit Hinweis und Zähler am Chat-Knopf, solange der Chat nicht offen ist.
  * Lässt sich verkleinern – der Anruf läuft dann in einer kleinen Karte weiter (anfangs unten rechts,
  * per Ziehen verschiebbar), während man Tellr normal benutzt.
+ * Oder in ein eigenes Fenster auslagern (z. B. auf einen zweiten Bildschirm, popout.ts): Der Inhalt
+ * hängt dafür in einem festen DOM-Knoten, der zwischen Tellr und dem Fenster umzieht – Verbindung,
+ * Chat und Whiteboard bleiben erhalten. In Tellr steht solange eine kleine Karte zum Zurückholen.
  */
 import {
   createContext,
@@ -13,6 +16,7 @@ import {
   Suspense,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -52,10 +56,11 @@ import {
   useTracks,
   type TrackReferenceOrPlaceholder,
 } from '@livekit/components-react';
+import { createPortal } from 'react-dom';
 import { ConnectionState, DisconnectReason, MediaDeviceFailure, Room, RoomEvent, Track, VideoPresets } from 'livekit-client';
 import '@livekit/components-styles';
 import { useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner';
+import { toast, Toaster } from 'sonner';
 import type { ChatConversation } from '@tellr/shared';
 import {
   Check,
@@ -73,6 +78,8 @@ import {
   PenLine,
   PhoneOff,
   Sparkles,
+  SquareArrowOutUpRight,
+  Undo2,
   UserPlus,
   UserRound,
   Users,
@@ -81,6 +88,8 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useServerEvent } from '@/lib/events';
+import { PortalRootContext, usePortalRoot } from '@/lib/portal-root';
+import { useIsMobile } from '@/lib/useIsMobile';
 import { playBeep, showSystemNotification } from '@/features/notifications/push';
 import { activeChat, chatKeys, isExternal, isMessage, useChatSettings, useMe, useUserMap } from '@/features/chat/api';
 import { bodyOf, previewOf } from '@/features/chat/format';
@@ -98,6 +107,7 @@ import { lobbyWaiting, PeoplePanel, useMeetCallState } from './People';
 import { GUEST_PREFIX, isGuestParticipant, ParticipantLabel, plainName } from './names';
 import { RecordButton, RecordingIndicator } from './Recording';
 import { CallOfficeStage, useCallOffice } from '@/features/office/CallOffice';
+import { openCallPopout, type CallPopout } from './popout';
 
 const Whiteboard = lazy(() => import('./Whiteboard'));
 
@@ -283,33 +293,134 @@ const sameTile = (a: TrackReferenceOrPlaceholder, b: TrackReferenceOrPlaceholder
 /** Erhobene Hände für die Kacheln (Reihenfolge = Platz in der Meldeliste) */
 const HandsContext = createContext<RaisedHand[]>([]);
 
+/** Dokument des eigenen Anruf-Fensters, solange es offen ist */
+let popoutDoc: Document | null = null;
+/** Hat man den Anruf im Blick? (Tellr oder das eigene Fenster des Anrufs hat den Fokus) */
+const callFocused = () => document.hasFocus() || !!popoutDoc?.hasFocus();
+/** Weder Tellr noch das eigene Fenster sind zu sehen */
+const callHidden = () => document.hidden && (!popoutDoc || popoutDoc.hidden);
+
+/** Steuerung des eigenen Fensters für CallContent */
+interface PopoutControl {
+  /** Auslagern möglich (nicht auf Telefonen) */
+  available: boolean;
+  active: boolean;
+  open(): void;
+  close(): void;
+}
+
 export default function CallRoom({ call, title }: { call: ActiveCall; title: string }) {
+  // LiveKit hält Videos an, solange Tellr im Hintergrund ist. Im eigenen Fenster läuft der Anruf aber
+  // gerade dann weiter – LiveKit liest die Einstellung bei jeder Sichtbarkeitsänderung aus diesem Objekt.
+  const adaptive = useMemo(() => ({ pauseVideoInBackground: true }), [call.token]);
   // Eigener Room je Beitritt: Optionen für Videoqualität und sparsame Übertragung
   const room = useMemo(
     () =>
       new Room({
-        adaptiveStream: true,
+        adaptiveStream: adaptive,
         dynacast: true,
         videoCaptureDefaults: { resolution: VideoPresets.h720.resolution },
         publishDefaults: { simulcast: true },
       }),
-    [call.token],
+    [adaptive],
   );
+
+  /* ───────────── Eigenes Fenster ───────────── */
+  const mobile = useIsMobile();
+  const [popout, setPopout] = useState<CallPopout | null>(null);
+  const popoutRef = useRef<CallPopout | null>(null);
+  popoutRef.current = popout;
+  // Fester Knoten für den Inhalt: zieht zwischen Tellr (slot) und dem eigenen Fenster um
+  const [host] = useState(() => {
+    const el = document.createElement('div');
+    el.className = 'flex h-full min-h-0 flex-col';
+    return el;
+  });
+  const slot = useRef<HTMLDivElement>(null);
+  // Zwischenlager in Tellr: beim Schließen des Fensters sofort raus aus dessen Dokument, bevor es abgebaut wird
+  const park = () => {
+    let el = document.getElementById('tellr-call-parking');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'tellr-call-parking';
+      el.style.display = 'none';
+      document.body.appendChild(el);
+    }
+    el.appendChild(host);
+  };
+  useLayoutEffect(() => {
+    const target = popout ? popout.root : slot.current;
+    if (!target || host.parentNode === target) return;
+    target.appendChild(host);
+    // Videos laufen nach dem Umzug in ein anderes Dokument nicht in jedem Browser von selbst weiter
+    const resume = () => host.querySelectorAll('video').forEach((v) => void v.play().catch(() => undefined));
+    resume();
+    const t = window.setTimeout(resume, 300);
+    return () => window.clearTimeout(t);
+  });
+  useEffect(() => {
+    adaptive.pauseVideoInBackground = !popout;
+    popoutDoc = popout?.win.document ?? null;
+    return () => {
+      popoutDoc = null;
+    };
+  }, [adaptive, popout]);
+  // Auflegen bzw. Anruf vorbei: Fenster mit schließen, Zwischenlager aufräumen
+  useEffect(
+    () => () => {
+      popoutRef.current?.close();
+      document.getElementById('tellr-call-parking')?.remove();
+    },
+    [],
+  );
+  useEffect(() => {
+    if (popout) popout.win.document.title = title;
+  }, [popout, title]);
+
+  const openPopout = () => {
+    if (popoutRef.current) {
+      popoutRef.current.win.focus();
+      return;
+    }
+    const p = openCallPopout(title, () => {
+      park();
+      setPopout(null);
+    });
+    if (!p) {
+      toast.error('Fenster wurde blockiert', { description: 'Bitte Popups für Tellr im Browser erlauben.' });
+      return;
+    }
+    // Aussehen des Anruf-Rahmens (LiveKit-Variablen, dunkler Hintergrund) auch im neuen Fenster
+    p.root.setAttribute('data-lk-theme', 'default');
+    p.root.className = 'lk-room-container tellr-call flex flex-col overflow-hidden text-white';
+    p.root.style.background = '#0f1115';
+    callState.patch({ minimized: false });
+    setPopout(p);
+  };
+  const closePopout = () => {
+    const p = popoutRef.current;
+    park();
+    setPopout(null);
+    p?.close();
+    window.focus();
+  };
+  const popoutControl: PopoutControl = { available: !mobile && !call.guest, active: !!popout, open: openPopout, close: closePopout };
 
   // Position der kleinen Karte (bleibt über Anrufe hinweg erhalten); bei Größenänderung des Fensters nachziehen
   const [miniPos, setMiniPos] = useState(loadMiniPos);
   const [, setViewport] = useState(0);
   useEffect(() => {
-    if (!call.minimized) return;
+    if (!call.minimized && !popout) return;
     const onResize = () => setViewport((n) => n + 1);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, [call.minimized]);
+  }, [call.minimized, popout]);
   const moveMini = (pos: MiniPos) => {
     setMiniPos(pos);
     saveMiniPos(pos);
   };
-  const mini = call.minimized ? clampMiniPos(miniPos) : null;
+  const small = call.minimized || !!popout;
+  const mini = small ? clampMiniPos(miniPos) : null;
 
   // Ohne sicheren Kontext (HTTPS) gibt es keinen Zugriff auf Mikrofon und Kamera: nur zuhören und zusehen
   useEffect(() => {
@@ -367,20 +478,58 @@ export default function CallRoom({ call, title }: { call: ActiveCall; title: str
         'tellr-call fixed! flex flex-col overflow-hidden text-white shadow-2xl',
         // Klein schwebt die Karte über allem; im Vollbild unter Dialogen (z-50), die aus dem Anruf heraus aufgehen
         // (Chat: Details, Aufgabe, Vorschau …), aber über Mail-Fenster und Seitenleiste (z-40)
-        call.minimized
-          ? 'z-[70] h-[210px]! w-[min(360px,calc(100vw-2rem))]! touch-none rounded-2xl ring-1 ring-white/10'
-          : 'inset-0 z-[45]',
+        popout
+          ? 'z-[70] h-auto! w-[min(320px,calc(100vw-2rem))]! touch-none rounded-2xl ring-1 ring-white/10'
+          : call.minimized
+            ? 'z-[70] h-[210px]! w-[min(360px,calc(100vw-2rem))]! touch-none rounded-2xl ring-1 ring-white/10'
+            : 'inset-0 z-[45]',
       )}
       style={{ background: '#0f1115', ...(mini && { right: mini.right, bottom: mini.bottom }) }}
     >
-      <LayoutContextProvider>
-        <Framing>
-          <CallContent call={call} title={title} onMiniMove={moveMini} />
-        </Framing>
-      </LayoutContextProvider>
+      {popout ? (
+        <PopoutCard title={title} onReturn={closePopout} onFocus={() => popout.win.focus()} onMiniMove={moveMini} />
+      ) : (
+        <div ref={slot} className="flex min-h-0 flex-1 flex-col" />
+      )}
+      {/* Inhalt immer über denselben Knoten (host) – so bleibt beim Umzug alles erhalten */}
+      {createPortal(
+        <PortalRootContext.Provider value={popout?.root ?? null}>
+          <LayoutContextProvider>
+            <Framing>
+              <CallContent call={call} title={title} onMiniMove={moveMini} popout={popoutControl} />
+            </Framing>
+          </LayoutContextProvider>
+        </PortalRootContext.Provider>,
+        host,
+      )}
+      {popout &&
+        createPortal(
+          <Toaster richColors closeButton position="bottom-right" theme="dark" toastOptions={{ className: 'rounded-xl! shadow-pop! font-sans!' }} />,
+          popout.root,
+        )}
       <RoomAudioRenderer />
       <ConnectionStateToast />
     </LiveKitRoom>
+  );
+}
+
+/** Karte in Tellr, solange der Anruf im eigenen Fenster läuft (verschiebbar wie die kleine Karte) */
+function PopoutCard({ title, onReturn, onFocus, onMiniMove }: { title: string; onReturn: () => void; onFocus: () => void; onMiniMove: (pos: MiniPos) => void }) {
+  return (
+    <div className="flex items-center gap-1.5 px-2 py-2" onPointerDown={(e) => startMiniDrag(e, onMiniMove)}>
+      <button type="button" onClick={onFocus} className="min-w-0 flex-1 cursor-pointer truncate text-left text-xs" title="Fenster des Anrufs nach vorne holen – zum Verschieben ziehen">
+        <span className="block truncate font-medium">{title}</span>
+        <span className="block truncate text-white/60">Läuft in eigenem Fenster</span>
+      </button>
+      <RecordingIndicator small />
+      {canCapture() && <MicToggle small />}
+      <RoundButton small label="Zurück ins Tellr-Fenster" onClick={onReturn}>
+        <Undo2 className="h-4 w-4" />
+      </RoundButton>
+      <RoundButton small danger label="Auflegen" onClick={leaveCall}>
+        <PhoneOff className="h-4 w-4" />
+      </RoundButton>
+    </div>
   );
 }
 
@@ -392,7 +541,7 @@ function Framing({ children }: { children: ReactNode }) {
   return <FramingContext.Provider value={framing}>{children}</FramingContext.Provider>;
 }
 
-function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: string; onMiniMove: (pos: MiniPos) => void }) {
+function CallContent({ call, title, onMiniMove, popout }: { call: ActiveCall; title: string; onMiniMove: (pos: MiniPos) => void; popout: PopoutControl }) {
   const room = useRoomContext();
   const state = useConnectionState();
   const participants = useParticipants();
@@ -466,7 +615,7 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
       hands.onRaised((identity) => {
         const name = nameOf(identity);
         toast(`✋ ${name} hebt die Hand`, { id: `meet-hand-${identity}` });
-        if (document.hasFocus()) return;
+        if (callFocused()) return;
         const now = Date.now();
         if (now - (handNotified.current.get(identity) ?? 0) < 30_000) return;
         handNotified.current.set(identity, now);
@@ -506,13 +655,13 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
     () =>
       chat.onIncoming((m) => {
         const c = callState.get();
-        if (c?.chat && !c.minimized && document.hasFocus()) return;
+        if (c?.chat && !c.minimized && callFocused()) return;
         if (!c?.chat || c.minimized) setUnread((n) => n + 1);
         const text = m.text.length > 140 ? `${m.text.slice(0, 140)} …` : m.text;
         const guest = m.from.startsWith(GUEST_PREFIX) || /\(Gast\)\s*$/.test(m.name);
         const name = `${guest ? 'Gast: ' : ''}${plainName(m.name, 'Unbekannt')}`;
         toast(name, { id: 'meet-chat', description: text, action: { label: 'Antworten', onClick: openChat } });
-        if (!document.hasFocus()) void showSystemNotification(name, { body: text, tag: 'meet-chat' }, location.pathname, openChat);
+        if (!callFocused()) void showSystemNotification(name, { body: text, tag: 'meet-chat' }, location.pathname, openChat);
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [chat],
@@ -709,7 +858,17 @@ function CallContent({ call, title, onMiniMove }: { call: ActiveCall; title: str
             setView(patch);
           }}
         />
-        {!call.guest && (
+        {popout.available &&
+          (popout.active ? (
+            <RoundButton label="Zurück ins Tellr-Fenster" onClick={popout.close}>
+              <Undo2 className="h-4 w-4" />
+            </RoundButton>
+          ) : (
+            <RoundButton label="In eigenem Fenster öffnen – z. B. auf einem anderen Bildschirm" onClick={popout.open}>
+              <SquareArrowOutUpRight className="h-4 w-4" />
+            </RoundButton>
+          ))}
+        {!call.guest && !popout.active && (
           <RoundButton label="Verkleinern – Tellr weiter benutzen" onClick={() => callState.patch({ minimized: true })}>
             <Minimize2 className="h-4 w-4" />
           </RoundButton>
@@ -854,15 +1013,15 @@ function TeamChatWatch({ conversationId, onUnread, onOpen }: { conversationId: s
     if (e.conversationId !== conversationId || !isMessage(m) || m.kind !== 'text' || m.call || !m.senderId || m.senderId === me) return;
     const c = callState.get();
     // Liest man gerade mit: Chat im Anruf offen bzw. (verkleinert) die Unterhaltung selbst
-    const looking = c && (c.minimized ? activeChat.id === conversationId : c.chat) && !document.hidden && document.hasFocus();
+    const looking = c && (c.minimized ? activeChat.id === conversationId : c.chat) && !callHidden() && callFocused();
     if (looking) return;
     if (!c?.chat || c.minimized) onUnread();
-    if (document.hidden || !settings.notify) return;
+    if (callHidden() || !settings.notify) return;
     const from = users.get(m.senderId);
     const sender = from ? (from.guest ? `Gast: ${from.name}` : from.name) : (m.senderName ?? 'Neue Nachricht');
     const body = previewOf(bodyOf(m), m.attachments.length) || 'Neue Nachricht';
     toast(sender, { id: 'meet-chat', description: body, action: { label: 'Antworten', onClick: onOpen } });
-    if (!document.hasFocus()) void showSystemNotification(sender, { body, tag: `chat-${conversationId}` }, location.pathname, onOpen);
+    if (!callFocused()) void showSystemNotification(sender, { body, tag: `chat-${conversationId}` }, location.pathname, onOpen);
     if (settings.sound) playBeep();
   });
 
@@ -944,20 +1103,22 @@ function ViewMenu({ view, pinned, onChange }: { view: ViewPrefs; pinned: boolean
 
 /** Aufklappmenü schließen bei Klick daneben bzw. Escape */
 function useDismiss(open: boolean, box: { current: HTMLElement | null }, close: () => void) {
+  // Im eigenen Fenster des Anrufs auf dessen Klicks und Tasten hören
+  const { win } = usePortalRoot();
   useEffect(() => {
     if (!open) return;
     const onDown = (e: PointerEvent) => {
       if (box.current && !box.current.contains(e.target as Node)) close();
     };
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
-    window.addEventListener('pointerdown', onDown);
-    window.addEventListener('keydown', onKey);
+    win.addEventListener('pointerdown', onDown);
+    win.addEventListener('keydown', onKey);
     return () => {
-      window.removeEventListener('pointerdown', onDown);
-      window.removeEventListener('keydown', onKey);
+      win.removeEventListener('pointerdown', onDown);
+      win.removeEventListener('keydown', onKey);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, win]);
 }
 
 /* ───────────────────────────── Bausteine ───────────────────────────── */

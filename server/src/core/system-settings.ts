@@ -56,6 +56,7 @@ export const SERVICE_FIELDS: { [K in ServiceKey]: Record<keyof ServiceConfig[K],
     url: { type: 'string', env: ['MEILI_URL'], validate: urlCheck, sendsSecret: 'apiKey' },
     apiKey: { type: 'secret', env: ['MEILI_MASTER_KEY', 'MEILI_API_KEY'] },
     indexBodies: { type: 'boolean', env: ['SEARCH_INDEX_BODIES'] },
+    indexAttachments: { type: 'boolean', env: ['SEARCH_INDEX_ATTACHMENTS'] },
     maxAgeDays: {
       type: 'number',
       env: ['SEARCH_MAX_AGE_DAYS'],

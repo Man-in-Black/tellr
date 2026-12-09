@@ -363,7 +363,7 @@ export interface ServiceSettingsView {
   microsoft: Record<'clientId' | 'clientSecret' | 'tenant', ServiceFieldState>;
   google: Record<'clientId' | 'clientSecret' | 'placesApiKey', ServiceFieldState>;
   ai: Record<'enabled' | 'backend' | 'baseUrl' | 'model' | 'apiKey' | 'temperature' | 'reasoning', ServiceFieldState>;
-  search: Record<'enabled' | 'url' | 'apiKey' | 'indexBodies' | 'maxAgeDays' | 'includeTrash' | 'syncIntervalMin', ServiceFieldState>;
+  search: Record<'enabled' | 'url' | 'apiKey' | 'indexBodies' | 'indexAttachments' | 'maxAgeDays' | 'includeTrash' | 'syncIntervalMin', ServiceFieldState>;
   places: Record<'osmEnabled' | 'photonUrl', ServiceFieldState>;
   sso: Record<
     'enabled' | 'issuer' | 'clientId' | 'clientSecret' | 'scopes' | 'buttonLabel' | 'passwordLogin' | 'autoCreate' | 'allowedGroup' | 'adminGroup' | 'logoutAtProvider',

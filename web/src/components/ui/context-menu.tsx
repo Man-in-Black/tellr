@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEv
 import { createPortal } from 'react-dom';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Check, ExternalLink, Link2, ShieldCheck } from 'lucide-react';
+import { usePortalRoot } from '@/lib/portal-root';
 import { toast } from 'sonner';
 import { DEFAULT_USER_SETTINGS, type AppInfo, type UserSettings } from '@tellr/shared';
 import { desktop } from '@/lib/desktop';
@@ -12,6 +13,7 @@ import type { MenuItem } from './index';
 
 /** Kontextmenü an Mausposition (Rechtsklick) */
 export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose: () => void }) {
+  const { root, doc, win } = usePortalRoot();
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ x, y });
   // Vor dem Zeichnen in den sichtbaren Bereich schieben, damit das Menü nicht springt
@@ -21,28 +23,28 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
     // offset* statt getBoundingClientRect: ignoriert die Skalierung der Einblend-Animation
     const w = el.offsetWidth;
     const h = el.offsetHeight;
-    setPos({ x: Math.max(8, Math.min(x, window.innerWidth - w - 8)), y: Math.max(8, Math.min(y, window.innerHeight - h - 8)) });
-  }, [x, y]);
+    setPos({ x: Math.max(8, Math.min(x, win.innerWidth - w - 8)), y: Math.max(8, Math.min(y, win.innerHeight - h - 8)) });
+  }, [x, y, win]);
   useEffect(() => {
     const close = (e: Event) => !ref.current?.contains(e.target as Node) && onClose();
     const esc = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     const blur = () => onClose();
-    document.addEventListener('mousedown', close);
+    doc.addEventListener('mousedown', close);
     // Ein weiterer Rechtsklick außerhalb schließt dieses Menü (der neue Handler öffnet ggf. ein eigenes)
-    document.addEventListener('contextmenu', close, true);
-    document.addEventListener('scroll', close, true);
-    document.addEventListener('keydown', esc);
-    window.addEventListener('resize', blur);
-    window.addEventListener('blur', blur);
+    doc.addEventListener('contextmenu', close, true);
+    doc.addEventListener('scroll', close, true);
+    doc.addEventListener('keydown', esc);
+    win.addEventListener('resize', blur);
+    win.addEventListener('blur', blur);
     return () => {
-      document.removeEventListener('mousedown', close);
-      document.removeEventListener('contextmenu', close, true);
-      document.removeEventListener('scroll', close, true);
-      document.removeEventListener('keydown', esc);
-      window.removeEventListener('resize', blur);
-      window.removeEventListener('blur', blur);
+      doc.removeEventListener('mousedown', close);
+      doc.removeEventListener('contextmenu', close, true);
+      doc.removeEventListener('scroll', close, true);
+      doc.removeEventListener('keydown', esc);
+      win.removeEventListener('resize', blur);
+      win.removeEventListener('blur', blur);
     };
-  }, [onClose]);
+  }, [onClose, doc, win]);
   // Aufeinanderfolgende und randständige Trenner entfernen (bedingte Einträge)
   const visible = items.filter((it, i, arr) => !it.divider || (i > 0 && i < arr.length - 1 && !arr[i - 1].divider));
   return createPortal(
@@ -85,7 +87,7 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
         ),
       )}
     </div>,
-    document.body,
+    root,
   );
 }
 

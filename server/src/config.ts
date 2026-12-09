@@ -66,6 +66,8 @@ export interface ServiceConfig {
     apiKey: string;
     /** Nachrichtentext indizieren (sonst nur Betreff, Absender, Empfänger, Vorschau, Anhangnamen) */
     indexBodies: boolean;
+    /** Inhalt von Anhängen indizieren (PDF, Office, OpenDocument, Text; nur mit indexBodies) */
+    indexAttachments: boolean;
     /** Nur Nachrichten der letzten n Tage (0 = alle) */
     maxAgeDays: number;
     /** Papierkorb und Spam mit indizieren */
@@ -153,6 +155,7 @@ const envDefaults: ServiceConfig = {
     url: env('MEILI_URL').replace(/(?<!\/)\/+$/, ''),
     apiKey: env('MEILI_MASTER_KEY', env('MEILI_API_KEY')),
     indexBodies: env('SEARCH_INDEX_BODIES', 'true') !== 'false',
+    indexAttachments: env('SEARCH_INDEX_ATTACHMENTS', 'true') !== 'false',
     maxAgeDays: Number(env('SEARCH_MAX_AGE_DAYS', '0')),
     includeTrash: env('SEARCH_INCLUDE_TRASH', 'false') === 'true',
     syncIntervalMin: Number(env('SEARCH_SYNC_INTERVAL', '5')),

@@ -14,6 +14,7 @@ import {
   type TextareaHTMLAttributes,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { usePortalRoot } from '@/lib/portal-root';
 import { Check, Inbox, Loader2, X } from 'lucide-react';
 import { cn, colorFromString, initials } from '@/lib/utils';
 import { useIsMobile } from '@/lib/useIsMobile';
@@ -275,12 +276,13 @@ export function Modal({
   size?: 'sm' | 'md' | 'lg' | 'xl' | 'full';
   className?: string;
 }) {
+  const { root, win } = usePortalRoot();
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+    win.addEventListener('keydown', onKey);
+    return () => win.removeEventListener('keydown', onKey);
+  }, [open, onClose, win]);
   if (!open) return null;
   const width = { sm: 'max-w-sm', md: 'max-w-lg', lg: 'max-w-2xl', xl: 'max-w-4xl', full: 'max-w-[96vw] h-[92vh]' }[size];
   return createPortal(
@@ -313,7 +315,7 @@ export function Modal({
         {footer && <div className="flex flex-wrap justify-end gap-2 border-t border-border bg-surface-2/60 px-5 py-3">{footer}</div>}
       </div>
     </div>,
-    document.body,
+    root,
   );
 }
 
@@ -378,6 +380,7 @@ export function Dropdown({
   /** Menü oberhalb des Auslösers öffnen (z. B. unten in der Seitenleiste) */
   side?: 'bottom' | 'top';
 }) {
+  const { root, doc } = usePortalRoot();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
@@ -391,13 +394,13 @@ export function Dropdown({
       if (!ref.current?.contains(t) && !sheetRef.current?.contains(t)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
-    document.addEventListener('mousedown', close);
-    document.addEventListener('keydown', onKey);
+    doc.addEventListener('mousedown', close);
+    doc.addEventListener('keydown', onKey);
     return () => {
-      document.removeEventListener('mousedown', close);
-      document.removeEventListener('keydown', onKey);
+      doc.removeEventListener('mousedown', close);
+      doc.removeEventListener('keydown', onKey);
     };
-  }, [open]);
+  }, [open, doc]);
   const entries = items.map((it, i) =>
     it.divider ? (
       <div key={i} className="mx-1 my-1 border-t border-border" />
@@ -444,7 +447,7 @@ export function Dropdown({
                 {entries}
               </div>
             </div>,
-            document.body,
+            root,
           )
         ) : (
           <div

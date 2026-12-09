@@ -374,7 +374,16 @@ export async function accountRoutes(app: FastifyInstance, ctx: ModuleContext) {
 
       /** Fehlt die Zustimmung der Organisation? Dann Vorgang für die Administratorzustimmung vormerken. */
       const withConsent = (message: string): Record<string, string> => {
-        const tenant = st && registry.getAccountType(st.type)?.oauth?.adminConsent?.tenantFromError(message);
+        const consent = st && registry.getAccountType(st.type)?.oauth?.adminConsent;
+        // Beim Nachrüsten von Berechtigungen (z. B. Teams) ist die Organisation des Kontos schon bekannt
+        let knownTenant: string | undefined;
+        try {
+          const tid = st?.accountId ? accounts.get(st.userId, st.accountId).config.tenantId : undefined;
+          if (typeof tid === 'string') knownTenant = tid;
+        } catch {
+          /* Konto inzwischen gelöscht */
+        }
+        const tenant = consent && consent.available() ? consent.tenantFromError(message, knownTenant) : null;
         if (!st || !tenant) return { error: message };
         const state = randomId(24);
         addPending(state, { ...st, verifier: '', consent: { tenant }, created: Date.now() });

@@ -82,9 +82,10 @@ function multiTenant(): boolean {
 /**
  * Fehler, die eine fehlende Zustimmung der Organisation bedeuten:
  * 700016 = App im Verzeichnis unbekannt (noch keine Unternehmensanwendung), 65001 = nicht zugestimmt,
- * 90094/90095 = Administratorgenehmigung erforderlich.
+ * 90094/90095 = Administratorgenehmigung erforderlich, 65004 = Zustimmung abgelehnt – kommt auch, wenn der
+ * Benutzer auf „Administratorgenehmigung erforderlich“ nur „Zur Anwendung zurückkehren“ wählen kann.
  */
-const CONSENT_ERRORS = /\bAADSTS(700016|65001|90094|90095)\b/;
+const CONSENT_ERRORS = /\bAADSTS(700016|65001|65004|90094|90095)\b/;
 
 export const msOAuth: OAuthHandler = {
   getAuthorizeUrl(p) {
@@ -110,8 +111,12 @@ export const msOAuth: OAuthHandler = {
   },
 
   adminConsent: {
-    available: () => !!config.microsoft.clientId && multiTenant(),
+    // Auch bei einer App nur für die eigene Organisation: deren Admin muss ggf. zusätzlichen Berechtigungen
+    // (z. B. Teams-Chat) zustimmen. Fremde Organisationen gibt es nur bei "common"/"organizations".
+    available: () => !!config.microsoft.clientId,
+    otherTenants: multiTenant,
     url({ tenant, redirectUri, state }) {
+      if (!multiTenant()) tenant = config.microsoft.tenant;
       const q = new URLSearchParams({
         client_id: config.microsoft.clientId,
         // .default = alle in der App-Registrierung hinterlegten Berechtigungen
@@ -121,9 +126,11 @@ export const msOAuth: OAuthHandler = {
       if (state) q.set('state', state);
       return `https://login.microsoftonline.com/${encodeURIComponent(tenant || 'organizations')}/v2.0/adminconsent?${q.toString()}`;
     },
-    tenantFromError(message) {
-      if (!multiTenant() || !CONSENT_ERRORS.test(message)) return null;
-      return /directory '([0-9a-f-]{36})'/i.exec(message)?.[1] ?? 'organizations';
+    tenantFromError(message, knownTenant) {
+      if (!CONSENT_ERRORS.test(message)) return null;
+      if (!multiTenant()) return config.microsoft.tenant;
+      const tenant = /directory '([0-9a-f-]{36})'/i.exec(message)?.[1] ?? knownTenant;
+      return tenant && /^[0-9a-f-]{36}$/i.test(tenant) ? tenant : 'organizations';
     },
   },
 };

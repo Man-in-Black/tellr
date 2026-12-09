@@ -286,7 +286,10 @@ gelesen und beantwortet. Tellr spricht dabei im Namen des Benutzers mit dem Dien
   delegierte Graph-Berechtigung **`Chat.ReadWrite`**. Fehlt sie, bietet der Dialog „Bei Microsoft zustimmen“ an
   (einmalige Anmeldung, danach wird die Verbindung automatisch eingerichtet). Angefragt wird sie nur für Konten,
   die Teams verbinden – bestehende Mail-Konten bleiben unberührt. Erlaubt die Organisation keine
-  Benutzerzustimmung: *Admin → Dienste & Anmeldung → Microsoft „Automatisch einrichten“* erneut ausführen (die
+  Benutzerzustimmung, zeigt Microsoft „Administratorgenehmigung erforderlich“. Nach „Zur Anwendung zurückkehren“
+  bietet Tellr dann „Als Admin zustimmen“ (Microsoft-Admin meldet sich direkt an, die Teams-Verbindung wird danach
+  eingerichtet) oder „Link kopieren“ (Zustimmungs-Link an den Admin weitergeben) an – auch wenn Tellr nur für die
+  eigene Organisation eingerichtet ist. Alternativ: *Admin → Dienste & Anmeldung → Microsoft „Automatisch einrichten“* erneut ausführen (die
   automatisch eingerichtete App enthält `Chat.ReadWrite` inkl. Administratorzustimmung) bzw. bei manueller
   App-Registrierung `Chat.ReadWrite` ergänzen und zustimmen. Nur Geschäfts-/Schulkonten, keine privaten Microsoft-Konten.
   Für den **Online-Status** der Teams-Kontakte zusätzlich `Presence.Read.All` (wird bei „Bei Microsoft zustimmen“

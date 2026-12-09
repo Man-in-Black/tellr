@@ -30,7 +30,8 @@ export class Registry {
       capabilities: t.capabilities,
       auth: t.auth,
       configured: t.isConfigured ? t.isConfigured() : true,
-      adminConsent: t.oauth?.adminConsent?.available() ?? false,
+      // Hinweis „Konto einer anderen Organisation?“ nur, wenn fremde Organisationen zugelassen sind
+      adminConsent: !!t.oauth?.adminConsent?.available() && (t.oauth.adminConsent.otherTenants?.() ?? true),
       fields: (userId && t.fieldsFor ? t.fieldsFor(userId) : undefined) ?? t.fields,
       settingsFields: t.settingsFields,
     }));

@@ -33,7 +33,12 @@ export function ChatConnections() {
     if (resumed.current) return;
     resumed.current = true;
     const consent = takeTeamsConsent();
-    if (!consent || params.get('error')) return;
+    if (!consent) return;
+    if (params.get('error')) {
+      // Administratorzustimmung angeboten („Als Admin zustimmen“ landet wieder hier) → Vorhaben merken
+      if (params.get('consentState')) rememberTeamsConsent(consent);
+      return;
+    }
     const { accountId, connectionId } = consent;
     if (connectionId) {
       chatApi
@@ -343,13 +348,17 @@ const CONSENT_KEY = 'tellr.teamsConsent';
  * Mit connectionId: bestehende Verbindung (nur Online-Status fehlt) danach neu aufbauen statt neu anlegen.
  */
 function startTeamsConsent(accountId: string, connectionId?: string) {
+  rememberTeamsConsent({ accountId, connectionId });
+  const q = new URLSearchParams({ accountId, features: 'chat,presence', returnTo: '/settings/chat' });
+  startOAuthRedirect(`/api/accounts/oauth/microsoft/start?${q.toString()}`);
+}
+
+function rememberTeamsConsent(v: { accountId: string; connectionId?: string }) {
   try {
-    sessionStorage.setItem(CONSENT_KEY, JSON.stringify({ accountId, connectionId }));
+    sessionStorage.setItem(CONSENT_KEY, JSON.stringify(v));
   } catch {
     /* ohne Speicher muss der Benutzer danach erneut auf „Verbinden“ klicken */
   }
-  const q = new URLSearchParams({ accountId, features: 'chat,presence', returnTo: '/settings/chat' });
-  startOAuthRedirect(`/api/accounts/oauth/microsoft/start?${q.toString()}`);
 }
 
 function takeTeamsConsent(): { accountId: string; connectionId?: string } | null {

@@ -44,9 +44,13 @@ function useOAuthResult() {
     }
     if (error && !ownFlow) toast.error('Verbindung fehlgeschlagen', { duration: 10_000 });
     else if (error && consentType && consentState) {
-      // Die Organisation des Kontos hat Tellr noch nicht freigegeben → Administratorzustimmung anbieten
-      toast.error('Diese Organisation hat Tellr noch nicht freigegeben', {
-        description: `Ein Administrator der Organisation muss Tellr einmal zustimmen – entweder direkt hier anmelden oder den Link an ihn weitergeben. (${error})`,
+      // Die Organisation des Kontos hat Tellr noch nicht freigegeben → Administratorzustimmung anbieten.
+      // AADSTS65004 = Zustimmung nicht erteilt (auch „Zur Anwendung zurückkehren“ bei Administratorgenehmigung)
+      const declined = /\bAADSTS65004\b/.test(error);
+      toast.error(declined ? 'Zustimmung bei Microsoft nicht erteilt' : 'Diese Organisation hat Tellr noch nicht freigegeben', {
+        description: declined
+          ? `Verlangt Microsoft eine Administratorgenehmigung, muss ein Administrator der Organisation Tellr einmal zustimmen – entweder direkt hier anmelden oder den Link an ihn weitergeben. Danach die Verbindung erneut starten. (${error})`
+          : `Ein Administrator der Organisation muss Tellr einmal zustimmen – entweder direkt hier anmelden oder den Link an ihn weitergeben. (${error})`,
         duration: 60_000,
         action: {
           label: 'Als Admin zustimmen',

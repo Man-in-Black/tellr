@@ -13,6 +13,7 @@ import { escapeHtml, formatSize, parseAddressList, textToHtml } from '@/lib/util
 import { EMOJI_FONT_FACES, EMOJI_FONT_STACK, wrapEmoji } from '@/lib/emoji-font';
 import { openCompose } from '@/features/mail/compose-api';
 import { MailFrame } from '@/features/mail/components/MailFrame';
+import { MailZoomBar } from '@/features/mail/zoom';
 import { AttachmentPreview, previewKind, type PreviewFile } from '@/features/mail/components/AttachmentPreview';
 import { stripRemoteContent } from '@/features/mail/sanitize';
 import { pathId } from '@/features/mail/api';
@@ -99,8 +100,9 @@ function frameDocument(body: string, allowRemote: boolean): string {
 
 function HtmlFrame({ html }: { html: string }) {
   return (
-    <div className="overflow-hidden rounded-xl border border-border bg-white">
-      <MailFrame srcDoc={html} minHeight={120} title="Nachricht" />
+    <div className="group/mail overflow-clip rounded-xl border border-border bg-white">
+      <MailZoomBar />
+      <MailFrame srcDoc={html} minHeight={120} title="Nachricht" zoomable />
     </div>
   );
 }

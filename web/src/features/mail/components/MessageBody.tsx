@@ -8,6 +8,7 @@ import { Button } from '@/components/ui';
 import { attachmentUrl, type MessageRef } from '../api';
 import { MAIL_DARK_BG, buildMailSrcDoc, hasRemoteContent, linkifyText } from '../sanitize';
 import { MailFrame } from './MailFrame';
+import { MailZoomBar } from '../zoom';
 
 export function isTrustedSender(address: string | undefined, trusted: string[]): boolean {
   if (!address) return false;
@@ -105,8 +106,10 @@ export function MessageBody({ message, msgRef, dark = false }: { message: Messag
           )}
         </div>
       )}
-      <div className={cn('overflow-hidden rounded-lg border border-border', !dark && 'bg-white')} style={dark ? { background: MAIL_DARK_BG } : undefined}>
-        <MailFrame srcDoc={srcDoc} minHeight={80} dark={dark} />
+      {/* overflow-clip statt -hidden: sonst klebt die Zoom-Leiste nicht beim Scrollen */}
+      <div className={cn('group/mail overflow-clip rounded-lg border border-border', !dark && 'bg-white')} style={dark ? { background: MAIL_DARK_BG } : undefined}>
+        <MailZoomBar />
+        <MailFrame srcDoc={srcDoc} minHeight={80} dark={dark} zoomable />
       </div>
     </div>
   );

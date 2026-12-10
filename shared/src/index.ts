@@ -24,3 +24,4 @@ export * from './backup';
 export * from './mailtools';
 export * from './office';
 export * from './service-instances';
+export * from './zammad';

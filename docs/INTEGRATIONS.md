@@ -59,7 +59,7 @@ Tellr spricht die [mailcow](https://mailcow.email)-API an und bietet:
 - App-Passwörter werden in Tellr erzeugt und **nur einmal** angezeigt, nicht gespeichert.
 - Alle Admin-Aktionen landen im Audit-Log.
 
-## Mehrere Instanzen (Mail-Archiver, Paperless, BookStack)
+## Mehrere Instanzen (Mail-Archiver, Paperless, BookStack, Zammad)
 
 - Die Administration (bzw. eine Rolle mit „Anbindung einrichten“) legt beliebig viele Instanzen an und weist sie
   **allen Benutzern** (ohne Gäste), einzelnen **Benutzern** oder **Gruppen** zu. Delegierte Verwalter sehen und ändern
@@ -68,7 +68,7 @@ Tellr spricht die [mailcow](https://mailcow.email)-API an und bietet:
   Zusätzlich kann er **eigene Instanzen** verbinden, die nur er sieht (Abruf mit SSRF-Schutz, keine internen Ziele).
 - Zugangsdaten gehen nur an die Adresse, für die sie eingegeben wurden: Ändert die Administration die Adresse einer
   Instanz, müssen die Benutzer ihren Zugang neu eingeben.
-- Sind mehrere Instanzen eingerichtet, wählt man sie in den Bereichen (Paperless, Archiv, Wiki) und Dialogen aus;
+- Sind mehrere Instanzen eingerichtet, wählt man sie in den Bereichen (Paperless, Archiv, Wiki, Zammad) und Dialogen aus;
   Zeitstrahl und KI-Wissensquelle fragen alle eingerichteten Instanzen ab.
 - Bestand aus Versionen vor den Instanzen: Die bisherige Adresse wird zur Instanz „Standard“ für alle, gespeicherte
   Zugänge bleiben erhalten; Zugänge mit eigener Adresse werden zur eigenen Instanz des Benutzers.
@@ -169,6 +169,39 @@ Anbindung an das Wiki [BookStack](https://www.bookstackapp.com) über dessen RES
   sie nur, wenn man im selben Browser auch in BookStack angemeldet ist.
 - BookStack-API-Tokens laufen ab (Standard: ein Jahr) – danach in BookStack verlängern und neu hinterlegen.
 - Tellr liest nur aus BookStack und legt dort nichts an – Leserechte in BookStack genügen.
+
+## Zammad (Helpdesk)
+
+Anbindung an den Helpdesk [Zammad](https://zammad.org) über dessen REST-API – mit den Rechten des persönlichen
+Zugriffstokens jedes Benutzers:
+
+| Wo | Funktion |
+|---|---|
+| **Bereich „Zammad“** (Menü links) | Ansichten aus Zammad (z. B. „Meine zugewiesenen Tickets“, „Offene Tickets“) mit Zählern, Ticketsuche, Ticket mit Verlauf (E-Mails, Notizen, Telefonnotizen, Anhänge, eingebettete Bilder; externe Bilder erst auf Klick), **per E-Mail antworten** (Zammad versendet über den Kanal der Gruppe), **Notiz/Telefonnotiz** (intern oder öffentlich) mit Anhängen, Status danach setzen; **Status** (inkl. Wiedervorlage bei „warten auf …“), **Priorität**, **Gruppe** und **Zuständigkeit** ändern; **Neues Ticket**. Deep-Links: `/zammad?id=42`, `/zammad?view=my_assigned`, `/zammad?q=Drucker` |
+| **Mail** (Rettungsring-Symbol an einer geöffneten Mail) | **Ticket aus der Mail anlegen** (Kunde = Absender, Gruppe, Priorität, Status, mir zuweisen) oder die Mail **an ein offenes Ticket des Absenders hängen** – mit Anhängen und eingebetteten Bildern. Standard: als eingehende Kunden-Mail (Zammad verschickt dabei nichts, Antworten des Kunden landen dank Message-ID im Ticket), wahlweise als interne Notiz |
+| **Kontakt-Verlauf** / **Anrufkarte** | Tickets der Person (Adresse bzw. Rufnummer) oder der Firma (Domain); offene Tickets erscheinen auf der Anrufkarte unter „Offene Vorgänge“ |
+| **Befehlspalette** (Strg/⌘+K) | Passende Tickets beim Tippen |
+| **KI-Chat** (Schalter „Zammad“) | Ticketsuche (mit Verlauf der besten Treffer) und – falls eingerichtet – die Wissensdatenbank von Zammad |
+| **Einstellungen → Zammad** | Eigener Zugriffstoken je Instanz |
+
+### Einrichtung
+
+1. In Tellr: **Admin → Zammad** – „Zammad anbieten“ einschalten und eine oder mehrere **Instanzen** anlegen
+   (Name + Adresse der Zammad-Oberfläche, z. B. `https://support.example.com`, ohne `/api`). Jede Instanz wird
+   **allen Benutzern**, einzelnen **Benutzern** oder **Gruppen** zugewiesen. Alternativ `ZAMMAD_URL=…` setzen
+   (legt beim ersten Start eine Instanz „Standard“ für alle an).
+2. In Zammad muss **Token-Zugriff** erlaubt sein (*Einstellungen → System → API → „Token-Zugriff“*).
+3. Jeder Benutzer erzeugt in Zammad unter **Profil → Token-Zugriff** einen Token mit der Berechtigung
+   **`ticket.agent`** (Kundenkonten: `ticket.customer` – dann nur lesend) und hinterlegt ihn unter
+   **Einstellungen → Zammad**.
+
+### Hinweise
+
+- Der Token wird verschlüsselt gespeichert und nur an die Adresse geschickt, unter der er hinterlegt wurde.
+- Die Ticketsuche nutzt die Suche von Zammad – ohne Elasticsearch ist sie dort eingeschränkt (vor allem bei
+  mehreren Suchwörtern). Kontakt-Verlauf und Anrufkarte kommen ohne Elasticsearch aus (Tickets je Kunde); Rufnummern
+  findet Zammad aber nur mit Elasticsearch.
+- Status „zusammengefasst“/„entfernt“, Tags, Verknüpfungen und Zeiterfassung bearbeitet man weiter in Zammad.
 
 ## 3CX (Click-to-Call, eingehende Anrufe)
 

@@ -4,7 +4,7 @@
 für Microsoft 365, Google Workspace/Gmail, IMAP/SMTP, CalDAV/CardDAV und Nextcloud.
 Mit gemeinsamem Posteingang, überlagerten Kalendern, S/MIME, Teams/Meet-Meetings,
 lokalem KI-Assistenten (Ollama), Push-Benachrichtigungen, Mehrbenutzer- und Admin-Bereich,
-Zwei-Faktor-Anmeldung, REST-API mit Webhooks, Team-Chat mit Audio-/Videoanrufen sowie mailcow-, Mail-Archiver-, Paperless-ngx-, BookStack- und 3CX-Anbindung.
+Zwei-Faktor-Anmeldung, REST-API mit Webhooks, Team-Chat mit Audio-/Videoanrufen sowie mailcow-, Mail-Archiver-, Paperless-ngx-, BookStack-, Zammad- und 3CX-Anbindung.
 Läuft als ein Docker-Container.
 
 ---
@@ -414,7 +414,7 @@ curl -H "Authorization: Bearer kvt_…" "https://tellr.example.com/api/mail/unif
   weiter mitgesendet. Webhooks folgen keinen Weiterleitungen; Ziele in internen Netzen sind gesperrt, sofern die
   Administration sie nicht unter *Richtlinien → Interne Ziele* freigibt (oder per `INTERNAL_TARGETS`).
 
-## mailcow, Mail-Archiver, Paperless & BookStack
+## mailcow, Mail-Archiver, Paperless, BookStack & Zammad
 
 Details zur Einrichtung: [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
 
@@ -428,7 +428,9 @@ Details zur Einrichtung: [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
   (*Mein Profil → API-Auth-Token*) unter *Einstellungen → Paperless*.
 - **BookStack:** Instanzen unter *Admin → BookStack* anlegen und zuweisen (oder `BOOKSTACK_URL`), jeder Benutzer hinterlegt
   je Instanz Token-ID und Secret aus BookStack (*Mein Konto → Zugriff & Sicherheit → API-Token*) unter *Einstellungen → BookStack*.
-- Bei allen drei können Benutzer zusätzlich **eigene Instanzen** verbinden (nur für sie sichtbar); bei mehreren
+- **Zammad:** Instanzen unter *Admin → Zammad* anlegen und zuweisen (oder `ZAMMAD_URL`), jeder Benutzer hinterlegt
+  je Instanz einen Zugriffstoken aus Zammad (*Profil → Token-Zugriff*, Berechtigung `ticket.agent`) unter *Einstellungen → Zammad*.
+- Bei allen vier können Benutzer zusätzlich **eigene Instanzen** verbinden (nur für sie sichtbar); bei mehreren
   eingerichteten Instanzen wählen sie in den Bereichen und Dialogen, mit welcher sie arbeiten.
 
 ## Team-Chat

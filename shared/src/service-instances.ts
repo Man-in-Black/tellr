@@ -1,12 +1,12 @@
 /**
- * Mehrere Instanzen eines angebundenen Dienstes (Paperless-ngx, Mail-Archiver, BookStack).
+ * Mehrere Instanzen eines angebundenen Dienstes (Paperless-ngx, Mail-Archiver, BookStack, Zammad).
  *
  * Die Administration legt Instanzen an und weist sie allen Benutzern, einzelnen Benutzern oder Gruppen zu.
  * Jeder Benutzer hinterlegt je zugewiesener Instanz seinen persönlichen Token (die Rechte im Dienst gelten) und kann
  * zusätzlich eigene, nur für ihn sichtbare Instanzen anlegen.
  */
 
-export type InstanceService = 'paperless' | 'mailarchiver' | 'bookstack';
+export type InstanceService = 'paperless' | 'mailarchiver' | 'bookstack' | 'zammad';
 
 /** Instanz in der Administration */
 export interface ServiceInstanceAdmin {

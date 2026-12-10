@@ -35,6 +35,7 @@ import tenants from '@/features/tenants/module';
 import mailtools from '@/features/mailtools/module';
 import office from '@/features/office/module';
 import onboarding from '@/features/onboarding/module';
+import zammad, { zammadAdminModule } from '@/features/zammad/module';
 
 export const allModules: WebModule[] = [
   home,
@@ -69,6 +70,8 @@ export const allModules: WebModule[] = [
   paperlessAdminModule,
   bookstack,
   bookstackAdminModule,
+  zammad,
+  zammadAdminModule,
   booking,
   timeline,
   teaminbox,

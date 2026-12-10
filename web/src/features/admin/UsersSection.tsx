@@ -51,6 +51,9 @@ import {
 import { parseUserAgent, relativeTime } from '@/features/profile/format';
 import { overviewKey } from './OverviewSection';
 
+/** SSO-Anmeldungen fragen in Tellr keinen zweiten Faktor ab – dafür ist der Anbieter zuständig */
+const SSO_2FA_HINT = 'Mit SSO verknüpft: Bei der SSO-Anmeldung prüft der Anbieter den zweiten Faktor. Für die Anmeldung mit Passwort gilt das nicht.';
+
 const usersKey = ['admin', 'users'] as const;
 const rolesKey = ['admin', 'roles'] as const;
 const groupsKey = ['admin', 'groups'] as const;
@@ -385,7 +388,13 @@ export function UsersSection() {
                 <Td className="hidden sm:table-cell">
                   <div className="flex flex-wrap gap-1">
                     {u.disabled ? <Badge tone="danger">Deaktiviert</Badge> : <Badge tone="success">Aktiv</Badge>}
-                    {u.twoFactorEnabled ? <Badge tone="info">2FA</Badge> : <Badge tone="warning">ohne 2FA</Badge>}
+                    {u.twoFactorEnabled ? (
+                      <Badge tone="info">2FA</Badge>
+                    ) : (
+                      <span title={u.ssoLinked ? SSO_2FA_HINT : undefined}>
+                        <Badge tone={u.ssoLinked ? 'neutral' : 'warning'}>ohne 2FA</Badge>
+                      </span>
+                    )}
                     {u.ssoLinked && <Badge tone="info">SSO</Badge>}
                     {u.mustChangePassword && <Badge>PW-Wechsel offen</Badge>}
                     {u.loginLockedUntil && <Badge tone="danger">Anmeldung gesperrt</Badge>}
@@ -840,7 +849,13 @@ function UserDrawer({ user, superAdmin, tenantName, onClose }: { user: AdminUser
             {user.isAdmin && <Badge tone="primary">Super-Admin</Badge>}
             {user.isGuest && <Badge tone="warning">Gast</Badge>}
             {user.disabled ? <Badge tone="danger">Deaktiviert</Badge> : <Badge tone="success">Aktiv</Badge>}
-            {user.twoFactorEnabled ? <Badge tone="info">2FA aktiv</Badge> : <Badge tone="warning">ohne 2FA</Badge>}
+            {user.twoFactorEnabled ? (
+              <Badge tone="info">2FA aktiv</Badge>
+            ) : (
+              <span title={user.ssoLinked ? SSO_2FA_HINT : undefined}>
+                <Badge tone={user.ssoLinked ? 'neutral' : 'warning'}>ohne 2FA</Badge>
+              </span>
+            )}
             {user.ssoLinked && <Badge tone="info">mit SSO verknüpft</Badge>}
           </div>
         </div>

@@ -17,7 +17,9 @@ export function ChatSettingsSection() {
   const bridges = useFeature('chatBridges');
   const phone = useFeature('threecx');
   const guest = useIsGuest();
-  const chatMail = useAppInfo().data?.policies.chatMail;
+  const app = useAppInfo().data;
+  const chatMail = app?.policies.chatMail;
+  const me = app?.user;
   const [saved, setSaved] = useState(0);
 
   const set = (patch: Partial<ChatSettings>) =>
@@ -36,11 +38,15 @@ export function ChatSettingsSection() {
           <SettingRow label="Ton abspielen" hint="Kurzer Signalton bei neuen Nachrichten">
             <Switch checked={settings.sound} disabled={!settings.notify} onChange={(v) => set({ sound: v })} />
           </SettingRow>
-          {chatMail?.enabled && !guest && (
+          {chatMail?.enabled && (
             <>
               <SettingRow
                 label="E-Mail, wenn ich offline bin"
-                hint="Liest du Nachrichten nicht innerhalb der Wartezeit und bist nicht in Tellr angemeldet, schickt Tellr dir über dein eigenes Postfach eine E-Mail mit Link in den Chat. Stummgeschaltete Unterhaltungen und reine Thread-Antworten zählen nicht."
+                hint={
+                  guest
+                    ? `Liest du Nachrichten nicht innerhalb der Wartezeit und bist nicht in Tellr angemeldet, bekommst du eine E-Mail an ${me?.email ?? 'deine Adresse'} mit Link in den Chat – ohne Nachrichtentexte. Stummgeschaltete Unterhaltungen und reine Thread-Antworten zählen nicht.`
+                    : 'Liest du Nachrichten nicht innerhalb der Wartezeit und bist nicht in Tellr angemeldet, schickt Tellr dir über dein eigenes Postfach eine E-Mail mit Link in den Chat. Stummgeschaltete Unterhaltungen und reine Thread-Antworten zählen nicht.'
+                }
               >
                 <Switch checked={settings.mailNotify !== false} onChange={(v) => set({ mailNotify: v })} />
               </SettingRow>

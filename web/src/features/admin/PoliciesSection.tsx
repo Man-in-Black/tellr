@@ -135,6 +135,12 @@ export function PoliciesSection() {
             <span className="text-sm text-muted">Minuten</span>
           </div>
         </SettingRow>
+        <SettingRow
+          label="Auch Gäste benachrichtigen"
+          hint="Gäste haben kein Postfach in Tellr: Ihre Mail geht über das Postfach der Person, die sie eingeladen hat (sonst einer Person, die ihnen geschrieben hat) und liegt dort im Gesendet-Ordner. Da Gäste ihre Adresse selbst angeben, enthält sie keine Nachrichtentexte – nur Absender, Anzahl und Link."
+        >
+          <Switch checked={draft.chatMailGuests !== false} disabled={!draft.chatMailEnabled} onChange={(v) => set('chatMailGuests', v)} />
+        </SettingRow>
       </Card>
 
       <Card icon={<Plug />} title="Konten" description="Welche Anbieter Benutzer verbinden dürfen und wie viele Konten erlaubt sind.">

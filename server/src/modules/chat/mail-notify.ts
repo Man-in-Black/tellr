@@ -12,6 +12,11 @@
  *    oder REPEAT_MS vergangen sind
  *  - Nachrichten älter als MAX_AGE_MS lösen nichts aus (sonst käme beim Einschalten eine Mail über Altbestände)
  *  - Inhalte: Absender, Unterhaltung, Anzahl und eine kurze Vorschau der letzten Nachricht
+ *
+ * Gäste (Richtlinie chatMailGuests) haben kein Postfach in Tellr: Ihre Mail geht über das Postfach der Person, die sie
+ * eingeladen hat, sonst über das einer Person, die ihnen geschrieben hat – an die Adresse, die der Gast bei der
+ * Einladung selbst angegeben hat. Weil diese Adresse nicht bestätigt ist, enthält die Mail an Gäste keine
+ * Nachrichtentexte, nur wer wie viele Nachrichten geschickt hat, und den Link.
  */
 import { CHAT_MAIL_DELAY_MAX, CHAT_MAIL_DELAY_MIN, DEFAULT_CHAT_SETTINGS, type ChatSettings } from '@tellr/shared';
 import { config } from '../../config.js';
@@ -108,6 +113,33 @@ function mailAccountFor(ctx: ModuleContext, userId: string, email: string): Acco
   return list.find((a) => a.email.toLowerCase() === email.toLowerCase()) ?? list[0] ?? null;
 }
 
+/**
+ * Absender für die Mail an einen Gast: die einladende Person, sonst Verfasser der ungelesenen Nachrichten –
+ * jeweils nur aktive interne Benutzer mit eigenem Postfach
+ */
+function guestSender(ctx: ModuleContext, invitedBy: string | null, guestId: string, rows: PendingRow[]): { userId: string; name: string; acc: AccountRecord } | null {
+  const candidates: string[] = invitedBy ? [invitedBy] : [];
+  for (const r of rows) {
+    const authors = db()
+      .prepare(
+        `SELECT DISTINCT user_id FROM chat_messages
+          WHERE conversation_id = ? AND seq > (SELECT last_read_seq FROM chat_members WHERE conversation_id = ? AND user_id = ?)
+            AND seq <= ? AND kind = 'text' AND deleted_at IS NULL AND user_id IS NOT NULL AND user_id IS NOT ?
+          ORDER BY seq DESC LIMIT 5`,
+      )
+      .all(r.conversation_id, r.conversation_id, guestId, r.max_seq, guestId) as { user_id: string }[];
+    for (const a of authors) if (!candidates.includes(a.user_id)) candidates.push(a.user_id);
+  }
+  for (const id of candidates) {
+    const row = users.row(id);
+    if (!row || row.disabled || row.is_guest) continue;
+    const u = users.get(id);
+    const acc = u ? mailAccountFor(ctx, id, u.email) : null;
+    if (u && acc) return { userId: id, name: u.name || u.email, acc };
+  }
+  return null;
+}
+
 interface ConvSummary {
   conversationId: string;
   kind: 'direct' | 'group';
@@ -117,7 +149,7 @@ interface ConvSummary {
   preview: string;
 }
 
-function summarize(userId: string, rows: PendingRow[]): ConvSummary[] {
+function summarize(userId: string, rows: PendingRow[], opts: { withPreview: boolean } = { withPreview: true }): ConvSummary[] {
   const out: ConvSummary[] = [];
   for (const r of rows) {
     const conv = db().prepare('SELECT kind, name FROM chat_conversations WHERE id = ?').get(r.conversation_id) as { kind: 'direct' | 'group'; name: string | null } | undefined;
@@ -144,13 +176,14 @@ function summarize(userId: string, rows: PendingRow[]): ConvSummary[] {
       title: conv.kind === 'group' ? (conv.name ?? 'Gruppe') : (senders[0] ?? 'Direktnachricht'),
       senders,
       count: r.n,
-      preview: (conv.kind === 'group' && last ? `${senderName(last.user_id)}: ` : '') + preview(last),
+      preview: opts.withPreview ? (conv.kind === 'group' && last ? `${senderName(last.user_id)}: ` : '') + preview(last) : '',
     });
   }
   return out;
 }
 
-export function buildNotificationMail(name: string, convs: ConvSummary[]): { subject: string; html: string; text: string } {
+/** via: Gast-Mail über das Postfach dieser Person (statt über das eigene) */
+export function buildNotificationMail(name: string, convs: ConvSummary[], via?: string): { subject: string; html: string; text: string } {
   const app = config.appName;
   const base = config.publicUrl;
   const link = (id?: string) => (id ? `${base}/chat/${encodeURIComponent(id)}` : `${base}/chat`);
@@ -163,6 +196,9 @@ export function buildNotificationMail(name: string, convs: ConvSummary[]): { sub
   const listed = convs.slice(0, MAX_LISTED);
   const rest = convs.length - listed.length;
   const target = link(single?.conversationId);
+  const footer = via
+    ? `Diese E-Mail hat ${app} im Auftrag von ${via} an dich geschickt. Abschalten oder Wartezeit ändern: in ${app} unter Einstellungen → Chat → Benachrichtigungen.`
+    : `Diese E-Mail hat ${app} über dein eigenes Postfach an dich geschickt. Abschalten oder Wartezeit ändern: Einstellungen → Chat → Benachrichtigungen.`;
 
   const items = listed
     .map(
@@ -179,7 +215,7 @@ export function buildNotificationMail(name: string, convs: ConvSummary[]): { sub
 <table role="presentation" cellspacing="0" cellpadding="0" style="width:100%;border-collapse:collapse">${items}</table>
 ${rest > 0 ? `<p style="color:#6b7280">… und ${rest} weitere Unterhaltung${rest === 1 ? '' : 'en'}</p>` : ''}
 <p style="margin:20px 0"><a href="${escapeHtml(target)}" style="display:inline-block;background:#2563eb;color:#ffffff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600">In ${escapeHtml(app)} öffnen</a></p>
-<p style="color:#6b7280;font-size:12px">Diese E-Mail hat ${escapeHtml(app)} über dein eigenes Postfach an dich geschickt. Abschalten oder Wartezeit ändern: Einstellungen → Chat → Benachrichtigungen.</p>
+<p style="color:#6b7280;font-size:12px">${escapeHtml(footer)}</p>
 </div>`;
   const text = [
     `Hallo ${name},`,
@@ -191,7 +227,7 @@ ${rest > 0 ? `<p style="color:#6b7280">… und ${rest} weitere Unterhaltung${res
     '',
     `In ${app} öffnen: ${target}`,
     '',
-    `Abschalten oder Wartezeit ändern: Einstellungen → Chat → Benachrichtigungen.`,
+    footer,
   ].join('\n');
   return { subject, html, text };
 }
@@ -226,7 +262,7 @@ export async function mailNotifyTick(ctx: ModuleContext, chatSettings: (userId: 
     if (ctx.bus.hasListeners(userId)) continue;
     if (now - (offlineSince.get(userId) ?? startedAt) < OFFLINE_GRACE_MS) continue;
     const row = users.row(userId);
-    if (!row || row.disabled || row.is_guest) continue;
+    if (!row || row.disabled || (row.is_guest && !policy.chatMailGuests)) continue;
     const settings = { ...DEFAULT_CHAT_SETTINGS, ...chatSettings(userId) };
     if (settings.mailNotify === false) continue;
     const delayMs = effectiveDelayMin(settings, policy.chatMailDelayMin) * 60_000;
@@ -238,7 +274,9 @@ export async function mailNotifyTick(ctx: ModuleContext, chatSettings: (userId: 
     }
     const user = users.get(userId);
     if (!user) continue;
-    const acc = mailAccountFor(ctx, userId, user.email);
+    // Absender: eigenes Postfach – bei Gästen das der einladenden bzw. einer schreibenden Person
+    const via = row.is_guest ? guestSender(ctx, row.invited_by, userId, list) : null;
+    const acc = row.is_guest ? (via?.acc ?? null) : mailAccountFor(ctx, userId, user.email);
     const maxSeq = Math.max(...list.map((r) => r.max_seq));
     // Stand vor dem Versand festhalten: schlägt er fehl, nicht jede Minute erneut versuchen
     db()
@@ -252,17 +290,26 @@ export async function mailNotifyTick(ctx: ModuleContext, chatSettings: (userId: 
       continue;
     }
     try {
-      const convs = summarize(userId, list.sort((a, b) => b.max_seq - a.max_seq));
+      const convs = summarize(userId, list.sort((a, b) => b.max_seq - a.max_seq), { withPreview: !via });
       if (!convs.length) continue;
-      const mail = buildNotificationMail(user.name || user.email, convs);
-      const address = acc.email;
-      await ctx.mail.deliver(userId, acc.id, {
-        from: { name: config.appName, address },
-        to: [{ name: user.name, address }],
-        subject: mail.subject,
-        html: mail.html,
-        text: mail.text,
-      });
+      const mail = buildNotificationMail(user.name || user.email, convs, via?.name);
+      if (via) {
+        await ctx.mail.deliver(via.userId, acc.id, {
+          from: { name: `${via.name} über ${config.appName}`, address: acc.email },
+          to: [{ name: user.name, address: user.email }],
+          subject: mail.subject,
+          html: mail.html,
+          text: mail.text,
+        });
+      } else {
+        await ctx.mail.deliver(userId, acc.id, {
+          from: { name: config.appName, address: acc.email },
+          to: [{ name: user.name, address: acc.email }],
+          subject: mail.subject,
+          html: mail.html,
+          text: mail.text,
+        });
+      }
       ctx.log.info({ userId, conversations: convs.length }, 'Chat-Mail über ungelesene Nachrichten verschickt');
     } catch (err) {
       ctx.log.warn({ err, userId }, 'Chat-Mail konnte nicht verschickt werden');

@@ -453,6 +453,8 @@ Absender, Anzahl, kurzer Vorschau und Link direkt in die Unterhaltung. Tellr ver
 Empfängers an ihn selbst (kein SMTP nötig; die Mail liegt daher auch in dessen Gesendet-Ordner). Danach kommt erst wieder
 eine, wenn man zwischendurch online war oder vier Stunden vergangen sind. Stummgeschaltete Unterhaltungen und reine
 Thread-Antworten zählen nicht; abschalten bzw. eigene Wartezeit unter *Einstellungen → Chat*.
+Auch **Gäste** werden benachrichtigt (abschaltbar): über das Postfach der Person, die sie eingeladen hat (sonst einer, die
+ihnen geschrieben hat), an ihre selbst angegebene Adresse – deshalb ohne Nachrichtentexte, nur Absender, Anzahl und Link.
 Unterhaltungen lassen sich **als ungelesen** markieren, Unterhaltungen und einzelne Nachrichten als **wichtig**
 (Filter „Wichtig“); aus jeder Nachricht entsteht per Vorlage (Rückruf, Antworten, Nachfassen, Erledigen) eine
 Aufgabe in der Liste „Chat“, die an der Nachricht und im Kopf der Unterhaltung angezeigt wird. Markierungen und

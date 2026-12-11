@@ -281,6 +281,8 @@ export interface SystemPolicies {
   chatMailEnabled: boolean;
   /** Vorgabe der Wartezeit in Minuten */
   chatMailDelayMin: number;
+  /** Auch Gäste benachrichtigen – über das Postfach der einladenden Person, ohne Nachrichtentexte */
+  chatMailGuests: boolean;
 }
 
 export interface AuditEntry {

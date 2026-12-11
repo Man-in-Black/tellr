@@ -41,6 +41,7 @@ export const policiesSchema = z.object({
   bookingPagesAllowed: z.boolean().optional(),
   chatMailEnabled: z.boolean().optional(),
   chatMailDelayMin: z.number().int().min(CHAT_MAIL_DELAY_MIN).max(CHAT_MAIL_DELAY_MAX).optional(),
+  chatMailGuests: z.boolean().optional(),
 });
 
 /**

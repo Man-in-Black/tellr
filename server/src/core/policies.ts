@@ -20,6 +20,7 @@ export const policies = {
       bookingPagesAllowed: true,
       chatMailEnabled: false,
       chatMailDelayMin: 30,
+      chatMailGuests: true,
       ...stored,
     };
   },

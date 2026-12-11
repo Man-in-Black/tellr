@@ -115,7 +115,7 @@ export async function authRoutes(app: FastifyInstance, ctx: ModuleContext) {
         usersCanInviteGuests: !!user && !user.isGuest && (p.usersCanInviteGuests || user.isAdmin),
         linkOpenMode: p.linkOpenMode,
         linkOpenModeEnforced: p.linkOpenModeEnforced,
-        chatMail: { enabled: !!user && !user.isGuest && p.chatMailEnabled, delayMin: p.chatMailDelayMin },
+        chatMail: { enabled: !!user && p.chatMailEnabled && (!user.isGuest || p.chatMailGuests), delayMin: p.chatMailDelayMin },
       },
       apiDocsUrl: '/api/docs',
       sso: ssoInfo(),

@@ -56,6 +56,7 @@ import { MAX_OPTION_LABEL, MAX_QUESTION, pollMigrations } from './polls.js';
 import { chatStatus, startAutoStatus, statusMigrations, stopAutoStatus } from './status.js';
 import { MAX_ATTACHMENTS, MAX_BODY, PAGE_SIZE, chatInvites, chatStore, migrations, type ChatSearchScope } from './store.js';
 import { chatKnowledgeSource } from './knowledge.js';
+import { mailNotifyConnection, mailNotifyMigrations, startMailNotify, stopMailNotify } from './mail-notify.js';
 
 /**
  * Rate-Limits angemeldeter Routen je Benutzer statt je Netz: Hinter NAT teilen sich sonst viele Benutzer ein Limit,
@@ -282,6 +283,7 @@ function presenceRecipients(userId: string): string[] {
 /** Online-Status an alle verbundenen Benutzer melden, die die Person sehen dürfen (Abmelden leicht verzögert, damit Reloads nicht flackern) */
 function onConnection(userId: string, online: boolean) {
   const ctx = ctxRef!;
+  mailNotifyConnection(userId, online);
   manager?.presence(userId, online);
   const pending = offlineTimers.get(userId);
   if (online) {
@@ -384,7 +386,7 @@ export default defineModule({
   name: 'Team-Chat',
   description: 'Direktnachrichten und Gruppen zwischen Tellr-Benutzern mit Echtzeit, Dateien und Reaktionen',
   features: bridgesEnabled() ? ['chat', 'chatBridges'] : ['chat'],
-  migrations: [...migrations, ...bridgeMigrations, ...markMigrations, ...pollMigrations, ...statusMigrations],
+  migrations: [...migrations, ...bridgeMigrations, ...markMigrations, ...pollMigrations, ...statusMigrations, ...mailNotifyMigrations],
   configSections: [
     userTableSection({
       id: 'chat.connections',
@@ -434,6 +436,8 @@ export default defineModule({
     }
     // Automatischer Status (Kalender, Telefonanlage) – Änderungen sofort an alle, die die Person sehen
     startAutoStatus(ctx, chatSettings, publishStatus);
+    // E-Mail bei ungelesenen Nachrichten, solange jemand offline ist (Richtlinie chatMailEnabled)
+    startMailNotify(ctx, chatSettings);
     const cleanup = () => {
       try {
         const n = chatStore.cleanupOrphans();
@@ -452,6 +456,7 @@ export default defineModule({
   shutdown() {
     manager?.stopAll();
     stopAutoStatus();
+    stopMailNotify();
     if (cleanupTimer) clearInterval(cleanupTimer);
     for (const t of offlineTimers.values()) clearTimeout(t);
     offlineTimers.clear();

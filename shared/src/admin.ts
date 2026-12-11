@@ -274,6 +274,13 @@ export interface SystemPolicies {
   linkOpenModeEnforced: boolean;
   /** Benutzer dürfen öffentliche Buchungsseiten (Terminbuchung ohne Anmeldung) anbieten */
   bookingPagesAllowed: boolean;
+  /**
+   * E-Mail an Benutzer, die offline sind und Chatnachrichten nicht innerhalb der Wartezeit gelesen haben – verschickt
+   * über ihr eigenes Postfach an sich selbst. Benutzer können sie abschalten bzw. eine eigene Wartezeit wählen.
+   */
+  chatMailEnabled: boolean;
+  /** Vorgabe der Wartezeit in Minuten */
+  chatMailDelayMin: number;
 }
 
 export interface AuditEntry {

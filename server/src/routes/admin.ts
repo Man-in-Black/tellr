@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { DEFAULT_TENANT_ID, TENANT_ADMIN_PERMISSION, type AdminOverview, type RolesView, type UserAdminScope } from '@tellr/shared';
+import { CHAT_MAIL_DELAY_MAX, CHAT_MAIL_DELAY_MIN, DEFAULT_TENANT_ID, TENANT_ADMIN_PERMISSION, type AdminOverview, type RolesView, type UserAdminScope } from '@tellr/shared';
 import { config } from '../config.js';
 import { audit } from '../core/audit.js';
 import { getDb } from '../core/db.js';
@@ -39,6 +39,8 @@ export const policiesSchema = z.object({
   linkOpenMode: z.enum(['ask', 'browser', 'sandbox']).optional(),
   linkOpenModeEnforced: z.boolean().optional(),
   bookingPagesAllowed: z.boolean().optional(),
+  chatMailEnabled: z.boolean().optional(),
+  chatMailDelayMin: z.number().int().min(CHAT_MAIL_DELAY_MIN).max(CHAT_MAIL_DELAY_MAX).optional(),
 });
 
 /**

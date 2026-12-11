@@ -1,18 +1,23 @@
 import { useState } from 'react';
 import { toast } from 'sonner';
 import type { ChatSettings } from '@tellr/shared';
-import { Switch } from '@/components/ui';
+import { Select, Switch } from '@/components/ui';
 import { errorMessage } from '@/lib/api';
 import { Card, HelpBox, SavedIndicator, SectionHeader, SettingRow } from '@/features/settings/ui';
-import { useFeature } from '@/lib/queries';
+import { useAppInfo, useFeature } from '@/lib/queries';
 import { useChatSettings, useIsGuest } from './api';
 import { ChatConnections } from './ChatConnections';
+
+const MAIL_DELAYS = [10, 15, 30, 60, 120, 240, 480];
+
+const formatDelay = (min: number) => (min < 60 ? `${min} Minuten` : min === 60 ? '1 Stunde' : min % 60 === 0 ? `${min / 60} Stunden` : `${min} Minuten`);
 
 export function ChatSettingsSection() {
   const { settings, update } = useChatSettings();
   const bridges = useFeature('chatBridges');
   const phone = useFeature('threecx');
   const guest = useIsGuest();
+  const chatMail = useAppInfo().data?.policies.chatMail;
   const [saved, setSaved] = useState(0);
 
   const set = (patch: Partial<ChatSettings>) =>
@@ -31,6 +36,31 @@ export function ChatSettingsSection() {
           <SettingRow label="Ton abspielen" hint="Kurzer Signalton bei neuen Nachrichten">
             <Switch checked={settings.sound} disabled={!settings.notify} onChange={(v) => set({ sound: v })} />
           </SettingRow>
+          {chatMail?.enabled && !guest && (
+            <>
+              <SettingRow
+                label="E-Mail, wenn ich offline bin"
+                hint="Liest du Nachrichten nicht innerhalb der Wartezeit und bist nicht in Tellr angemeldet, schickt Tellr dir über dein eigenes Postfach eine E-Mail mit Link in den Chat. Stummgeschaltete Unterhaltungen und reine Thread-Antworten zählen nicht."
+              >
+                <Switch checked={settings.mailNotify !== false} onChange={(v) => set({ mailNotify: v })} />
+              </SettingRow>
+              <SettingRow label="Wartezeit bis zur E-Mail">
+                <Select
+                  value={settings.mailDelayMin == null ? '' : String(settings.mailDelayMin)}
+                  disabled={settings.mailNotify === false}
+                  onChange={(e) => set({ mailDelayMin: e.target.value ? Number(e.target.value) : null })}
+                >
+                  <option value="">Vorgabe ({formatDelay(chatMail.delayMin)})</option>
+                  {MAIL_DELAYS.map((m) => (
+                    <option key={m} value={m}>
+                      {formatDelay(m)}
+                    </option>
+                  ))}
+                  {settings.mailDelayMin != null && !MAIL_DELAYS.includes(settings.mailDelayMin) && <option value={settings.mailDelayMin}>{formatDelay(settings.mailDelayMin)}</option>}
+                </Select>
+              </SettingRow>
+            </>
+          )}
           <div className="mt-3">
             <HelpBox>
               Einzelne Unterhaltungen lassen sich über das Glockensymbol im Chat stummschalten. Desktop- und Push-Benachrichtigungen

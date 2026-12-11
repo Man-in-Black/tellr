@@ -62,6 +62,8 @@ export interface AppInfo {
     linkOpenMode: LinkOpenMode;
     /** Vorgabe ist verbindlich (Benutzereinstellung wird ignoriert) */
     linkOpenModeEnforced: boolean;
+    /** E-Mail bei ungelesenen Chatnachrichten (fehlt bei älteren Servern) */
+    chatMail?: { enabled: boolean; delayMin: number };
   };
   /** Interaktive API-Dokumentation (OpenAPI/Swagger) */
   apiDocsUrl: string;

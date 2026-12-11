@@ -18,6 +18,8 @@ export const policies = {
       linkOpenMode: 'browser',
       linkOpenModeEnforced: false,
       bookingPagesAllowed: true,
+      chatMailEnabled: false,
+      chatMailDelayMin: 30,
       ...stored,
     };
   },

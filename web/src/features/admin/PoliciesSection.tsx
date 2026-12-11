@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ExternalLink, KeyRound, Network, Plug, ShieldCheck, SlidersHorizontal, UserPlus } from 'lucide-react';
-import type { AccountTypeInfo, LinkOpenMode, SystemPolicies } from '@tellr/shared';
+import { ExternalLink, KeyRound, MailWarning, Network, Plug, ShieldCheck, SlidersHorizontal, UserPlus } from 'lucide-react';
+import { CHAT_MAIL_DELAY_MAX, CHAT_MAIL_DELAY_MIN, type AccountTypeInfo, type LinkOpenMode, type SystemPolicies } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { qk } from '@/lib/queries';
 import { cn } from '@/lib/utils';
@@ -111,6 +111,29 @@ export function PoliciesSection() {
         </SettingRow>
         <SettingRow label="Buchungsseiten erlauben" hint="Benutzer können öffentliche Seiten zur Terminbuchung ohne Anmeldung anbieten (Einstellungen → Terminbuchung). Aus: bestehende Seiten sind nicht mehr erreichbar.">
           <Switch checked={draft.bookingPagesAllowed} onChange={(v) => set('bookingPagesAllowed', v)} />
+        </SettingRow>
+      </Card>
+
+      <Card
+        icon={<MailWarning />}
+        title="Chat: E-Mail bei ungelesenen Nachrichten"
+        description="Wie bei Teams: Wer offline ist und Chatnachrichten nicht innerhalb der Wartezeit liest, bekommt eine E-Mail mit Link direkt in den Chat. Tellr verschickt sie über das eigene Postfach des Benutzers an ihn selbst (landet daher auch in dessen Gesendet-Ordner)."
+      >
+        <SettingRow label="E-Mail-Benachrichtigung anbieten" hint="Benutzer können sie unter Einstellungen → Chat abschalten oder eine eigene Wartezeit wählen. Ohne eingebundenes Postfach gibt es keine Mail.">
+          <Switch checked={!!draft.chatMailEnabled} onChange={(v) => set('chatMailEnabled', v)} />
+        </SettingRow>
+        <SettingRow label="Wartezeit (Vorgabe)" hint="So lange muss eine Nachricht ungelesen sein, bevor die Mail rausgeht. Danach höchstens alle vier Stunden eine weitere – oder sobald man zwischendurch wieder online war.">
+          <div className="flex items-center gap-2">
+            <Input
+              type="number"
+              min={CHAT_MAIL_DELAY_MIN}
+              max={CHAT_MAIL_DELAY_MAX}
+              disabled={!draft.chatMailEnabled}
+              value={draft.chatMailDelayMin ?? 30}
+              onChange={(e) => set('chatMailDelayMin', Math.min(CHAT_MAIL_DELAY_MAX, Math.max(CHAT_MAIL_DELAY_MIN, Number(e.target.value) || 30)))}
+            />
+            <span className="text-sm text-muted">Minuten</span>
+          </div>
         </SettingRow>
       </Card>
 

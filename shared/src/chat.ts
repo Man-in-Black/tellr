@@ -498,9 +498,26 @@ export interface ChatSettings {
   autoStatusCalendar: boolean;
   /** Automatischer Status „Im Gespräch“ aus der Telefonanlage (3CX) */
   autoStatusPhone: boolean;
+  /** E-Mail bei ungelesenen Chatnachrichten, solange man offline ist (nur wenn der Administrator es freigibt) */
+  mailNotify: boolean;
+  /** Wartezeit bis zur E-Mail in Minuten – null = Vorgabe des Administrators */
+  mailDelayMin: number | null;
 }
 
-export const DEFAULT_CHAT_SETTINGS: ChatSettings = { notify: true, sound: true, enterToSend: true, listSort: 'recent', autoStatusCalendar: false, autoStatusPhone: false };
+export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
+  notify: true,
+  sound: true,
+  enterToSend: true,
+  listSort: 'recent',
+  autoStatusCalendar: false,
+  autoStatusPhone: false,
+  mailNotify: true,
+  mailDelayMin: null,
+};
+
+/** Erlaubte Wartezeit (Minuten) bis zur E-Mail über ungelesene Chatnachrichten */
+export const CHAT_MAIL_DELAY_MIN = 5;
+export const CHAT_MAIL_DELAY_MAX = 1440;
 
 /* ───────────────────────────── Erwähnungen ───────────────────────────── */
 

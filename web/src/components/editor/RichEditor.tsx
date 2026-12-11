@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
 import { Fragment, Slice } from '@tiptap/pm/model';
+import { Selection } from '@tiptap/pm/state';
 import { toast } from 'sonner';
 import { errorMessage, uploadFile } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -175,7 +176,18 @@ export function RichEditor({
       return;
     }
     lastEmitted.current = value;
-    editor.commands.setContent(value || '', { emitUpdate: false });
+    // Inhalt von außen (z. B. Signatur, die nach dem Öffnen einer Antwort nachgeladen wird): Ohne
+    // Eingriff landet der Cursor nach dem Ersetzen am Dokumentende – also unter der Signatur. Die
+    // bisherige Position (beim Öffnen: Anfang) bleibt deshalb erhalten.
+    const keep = editor.state.selection.from;
+    editor
+      .chain()
+      .setContent(value || '', { emitUpdate: false })
+      .command(({ tr }) => {
+        tr.setSelection(Selection.near(tr.doc.resolve(Math.min(keep, tr.doc.content.size))));
+        return true;
+      })
+      .run();
   }, [value, editor]);
 
   if (!editor) return null;

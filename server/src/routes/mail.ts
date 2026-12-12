@@ -47,6 +47,7 @@ const outgoingSchema = z.object({
   importance: z.enum(['low', 'normal', 'high']).optional(),
   requestReadReceipt: z.boolean().optional(),
   smime: z.object({ sign: z.boolean().optional(), encrypt: z.boolean().optional() }).optional(),
+  pgp: z.object({ sign: z.boolean().optional(), encrypt: z.boolean().optional() }).optional(),
   sendAt: z.string().nullable().optional(),
   draftId: z.string().optional(),
   draftFolderId: z.string().optional(),
@@ -387,7 +388,7 @@ export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
   app.post<AccParams>('/api/mail/accounts/:accountId/attachment-to-upload', async (req) => {
     const body = parse(z.object({ folderId: z.string().max(2048), id: z.string().max(2048), attachmentId: z.string().max(4096) }), req.body);
     const file = await ctx.mail.getAttachment(req.user.id, req.params.accountId, body.folderId, body.id, body.attachmentId);
-    return uploads.save(req.user.id, file.filename, file.contentType, file.data, { sensitive: body.attachmentId.startsWith('smime:') });
+    return uploads.save(req.user.id, file.filename, file.contentType, file.data, { sensitive: body.attachmentId.startsWith('smime:') || body.attachmentId.startsWith('pgp:') });
   });
 
   /* ───────────── Aktionen ───────────── */
@@ -533,7 +534,7 @@ export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
     const msg = body.message as OutgoingMessage;
     // Entwürfe liegen unverschlüsselt im Postfach – eine zum Verschlüsseln bestimmte Nachricht nie so ablegen
     // (der Composer speichert sie ohnehin nicht; hier zur Sicherheit, fail-closed)
-    if (msg.smime?.encrypt || msg.encryptedSource)
+    if (msg.smime?.encrypt || msg.pgp?.encrypt || msg.encryptedSource)
       throw new BadRequestError('Verschlüsselte Nachrichten werden nicht als Entwurf gespeichert (sie lägen unverschlüsselt im Postfach)');
     // Absender wie beim Senden prüfen: Entwürfe landen im Postfach (IMAP/Graph/Gmail) mit dieser From-Adresse
     const resolved = await ctx.mail.resolve(req.user.id, { ...msg, to: msg.to?.length ? msg.to : [{ address: 'entwurf@invalid' }] }, identities, {

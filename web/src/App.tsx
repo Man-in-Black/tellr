@@ -23,6 +23,9 @@ const joinToken = (pathname: string) => pathname.match(/^\/join\/([\w-]{16,64})\
 /** Öffentliche Terminbuchung (/book/<slug>, /book/cancel/<token>) – für alle, auch angemeldet, ohne App-Shell */
 const PublicBookingPage = lazy(() => import('@/features/booking/PublicBooking'));
 const isBookingPath = (pathname: string) => /^\/book\/[\w-]/.test(pathname);
+const PublicSecretPage = lazy(() => import('@/features/secrets/PublicSecret'));
+/** Sichere Links: /s/<id>#<Schlüssel> (nicht aus PublicSecret importieren – das Bündel soll erst bei Bedarf laden) */
+const isSecretPath = (pathname: string) => /^\/s\/[A-Za-z0-9_-]/.test(pathname);
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -112,6 +115,16 @@ function AuthGate() {
         <PublicTheme />
         <Suspense fallback={null}>
           <PublicBookingPage pathname={location.pathname} />
+        </Suspense>
+      </>
+    );
+  }
+  if (isSecretPath(location.pathname)) {
+    return (
+      <>
+        <PublicTheme />
+        <Suspense fallback={null}>
+          <PublicSecretPage pathname={location.pathname} />
         </Suspense>
       </>
     );

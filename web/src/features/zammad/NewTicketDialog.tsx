@@ -10,7 +10,7 @@ import { Button, Checkbox, Field, Input, Modal, Select, Textarea } from '@/compo
 import { refreshZammad, useZammadMeta, zammadApi } from './api';
 import { priorityLabel, stateLabel, UserSearchInput } from './components';
 
-export function NewTicketDialog({ open, onClose, onCreated, initial }: { open: boolean; onClose: () => void; onCreated?: (t: ZammadTicket) => void; initial?: { customer?: string; title?: string } }) {
+export function NewTicketDialog({ open, onClose, onCreated, initial }: { open: boolean; onClose: () => void; onCreated?: (t: ZammadTicket) => void; initial?: { customer?: string; title?: string; text?: string } }) {
   const meta = useZammadMeta(open);
   const qc = useQueryClient();
   const [title, setTitle] = useState('');
@@ -28,10 +28,10 @@ export function NewTicketDialog({ open, onClose, onCreated, initial }: { open: b
     if (!open) return;
     setTitle(initial?.title ?? '');
     setCustomer(initial?.customer ?? '');
-    setText('');
+    setText(initial?.text ?? '');
     setFiles([]);
     setKind('note');
-  }, [open, initial?.title, initial?.customer]);
+  }, [open, initial?.title, initial?.customer, initial?.text]);
 
   // Vorgaben aus den Stammdaten: erste Gruppe, Priorität „normal“, Status „offen“
   useEffect(() => {

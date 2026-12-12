@@ -13,7 +13,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore, type PointerEvent a
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
-import { ChevronDown, Clock, GripHorizontal, History, PanelTopOpen, Phone, PhoneIncoming, UserPlus, UserRound, X } from 'lucide-react';
+import { Building2, ChevronDown, Clock, GripHorizontal, History, PanelTopOpen, Phone, PhoneIncoming, UserPlus, UserRound, X } from 'lucide-react';
 import type { ThreeCxCallerMatch, ThreeCxIncomingCall, TimelineItem, TtStartInput } from '@tellr/shared';
 import { Button, Dropdown, Spinner, type MenuItem } from '@/components/ui';
 import { useAccountMap, useFeature } from '@/lib/queries';
@@ -23,6 +23,8 @@ import { contactKey, useAddressBooks } from '@/features/contacts/api';
 import { useCallerMatches, useThreeCxLine } from './api';
 import { formatItemDate, itemDate, useOpenItem } from '@/features/timeline/items';
 import { useEntryActions, useMasterData, useRecent } from '@/features/timetrack/api';
+import { companyPath } from '@/features/companies/api';
+import { useExtensions } from '@/modules/context';
 
 /* ───────────── Zustand der Anrufe (Folgemeldungen aktualisieren die offene Karte) ───────────── */
 
@@ -492,8 +494,13 @@ function CallContext({ call }: { call: ThreeCxIncomingCall }) {
       </div>
     );
   }
-  if (!ctx.lastMail && !ctx.nextEvent && !ctx.cases.length) return null;
+  const domain = data?.subject.domain ?? null;
+  const companyName = data?.subject.company || domain;
+  const company = domain && companyName ? <CallCompany domain={domain} name={companyName} /> : null;
+  if (!ctx.lastMail && !ctx.nextEvent && !ctx.cases.length) return company;
   return (
+    <>
+    {company}
     <div className="mt-2 space-y-1 rounded-lg bg-surface-2 p-2 text-xs">
       {ctx.lastMail && <ContextLine label="Letzte Mail" item={ctx.lastMail} onOpen={open} />}
       {ctx.nextEvent && <ContextLine label="Nächster Termin" item={ctx.nextEvent} onOpen={open} />}
@@ -509,6 +516,28 @@ function CallContext({ call }: { call: ThreeCxIncomingCall }) {
           ))}
         </div>
       )}
+    </div>
+    </>
+  );
+}
+
+/** Firma des Anrufers: Sprung zur Firmenseite und kompakte Hinweise anderer Module (Monitoring, Fernwartung …) */
+function CallCompany({ domain, name }: { domain: string; name: string }) {
+  const navigate = useNavigate();
+  const companies = useFeature('companies');
+  const actions = useExtensions('companyActions');
+  if (!companies && !actions.length) return null;
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+      {companies && (
+        <button type="button" onClick={() => navigate(companyPath(domain))} className="inline-flex min-w-0 items-center gap-1 rounded-md px-1 py-0.5 text-muted hover:bg-hover hover:text-fg" title="Firmenseite öffnen">
+          <Building2 className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{name}</span>
+        </button>
+      )}
+      {actions.map((A, i) => (
+        <A key={i} domain={domain} name={name} compact />
+      ))}
     </div>
   );
 }

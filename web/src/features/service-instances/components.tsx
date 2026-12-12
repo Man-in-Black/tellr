@@ -26,6 +26,8 @@ export interface ServiceTexts {
   secretPlaceholder?: string;
   /** BookStack: Token-ID + Secret */
   needsTokenId?: boolean;
+  /** Beschriftung des Felds Token-ID (z. B. „Benutzername“ bei Checkmk) */
+  tokenIdLabel?: string;
   urlPlaceholder: string;
 }
 
@@ -97,8 +99,8 @@ function SecretFields({
   return (
     <>
       {texts.needsTokenId && (
-        <Field label="Token-ID" hint={configured ? undefined : texts.secretHelp}>
-          <Input value={tokenId} onChange={(e) => setTokenId(e.target.value)} placeholder={instance?.tokenId ?? 'Token-ID'} autoComplete="off" className="font-mono" />
+        <Field label={texts.tokenIdLabel ?? 'Token-ID'} hint={configured ? undefined : texts.secretHelp}>
+          <Input value={tokenId} onChange={(e) => setTokenId(e.target.value)} placeholder={instance?.tokenId ?? texts.tokenIdLabel ?? 'Token-ID'} autoComplete="off" className="font-mono" />
         </Field>
       )}
       <Field

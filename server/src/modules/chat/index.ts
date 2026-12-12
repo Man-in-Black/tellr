@@ -425,6 +425,21 @@ export default defineModule({
     // Tellr-eigene Chats als Wissensquelle im KI-Chat
     ctx.hooks.knowledgeSources.push(chatKnowledgeSource);
     ctx.bus.internal.on('user.connection', onConnection);
+    // Automationen: Nachricht im Namen des Regel-Besitzers in eine seiner Tellr-Unterhaltungen
+    ctx.hooks.automationActions.push({
+      kind: 'chat',
+      available: () => true,
+      async run(userId, action, { render }) {
+        if (action.kind !== 'chat') throw new BadRequestError('Falsche Aktion');
+        if (isExternalId(action.conversationId)) throw new BadRequestError('Automationen schreiben nur in Tellr-Unterhaltungen');
+        const body = render(action.text).slice(0, MAX_BODY);
+        const message = chatStore.send(action.conversationId, userId, { body });
+        publishMessage(message);
+        void pushNewMessage(message).catch((err) => ctx.log.debug({ err }, 'Chat-Push fehlgeschlagen'));
+        const conv = chatStore.get(action.conversationId, userId);
+        return `Nachricht an ${conv.name || 'Unterhaltung'} gesendet`;
+      },
+    });
     if (bridgesEnabled()) {
       manager = new BridgeManager(
         ctx,

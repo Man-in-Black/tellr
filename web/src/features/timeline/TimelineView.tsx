@@ -3,12 +3,15 @@
  * Person/Firma, Filter nach Art, Klick springt zum Objekt (Mail, Termin, Aufgabe …).
  */
 import { useMemo, useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import { format } from 'date-fns';
 import { de } from 'date-fns/locale';
 import { AlertTriangle, Building2, History, RefreshCw, User } from 'lucide-react';
 import { TIMELINE_TYPE_LABELS, type TimelineItem, type TimelineItemType, type TimelineMode } from '@tellr/shared';
 import { EmptyState, IconButton, Skeleton, Spinner, Tabs } from '@/components/ui';
 import { errorMessage } from '@/lib/api';
+import { useFeature } from '@/lib/queries';
+import { companyPath } from '@/features/companies/api';
 import { cn } from '@/lib/utils';
 import { useTimeline, type TimelineSeed } from './api';
 import { TimelineRow, TypeIcon, itemDate, useOpenItem } from './items';
@@ -43,10 +46,13 @@ export function TimelineView({
   initialMode = 'person',
   compact,
   onNavigate,
+  hideModeSwitch,
   className,
 }: {
   seed: TimelineSeed;
   initialMode?: TimelineMode;
+  /** Nur den Ausgangsmodus zeigen (z. B. Firmenseite: immer die Firma) */
+  hideModeSwitch?: boolean;
   /** Schmale Darstellung (Panel der Seitenleiste) */
   compact?: boolean;
   /** Nach dem Sprung zu einem Objekt (z. B. Dialog schließen) */
@@ -56,6 +62,7 @@ export function TimelineView({
   const [mode, setMode] = useState<TimelineMode>(initialMode);
   const [filter, setFilter] = useState<TimelineItemType | 'all'>('all');
   const { data, isLoading, isFetching, error, refetch } = useTimeline(seed, mode);
+  const companies = useFeature('companies');
   const open = useOpenItem(onNavigate);
   const now = Date.now();
 
@@ -75,7 +82,7 @@ export function TimelineView({
   return (
     <div className={cn('flex min-h-0 flex-col', className)}>
       <div className="flex flex-wrap items-center gap-2">
-        <Tabs
+        {hideModeSwitch ? null : <Tabs
           value={mode}
           onChange={(m) => {
             setMode(m);
@@ -105,7 +112,7 @@ export function TimelineView({
                 ]
               : []),
           ]}
-        />
+        />}
         <span className="flex-1" />
         {isFetching && !isLoading && <Spinner className="h-3.5 w-3.5" />}
         <IconButton label="Aktualisieren" size="icon-sm" onClick={() => void refetch()} disabled={isFetching}>
@@ -113,10 +120,18 @@ export function TimelineView({
         </IconButton>
       </div>
 
-      {mode === 'company' && subject?.domain && (
+      {mode === 'company' && subject?.domain && !hideModeSwitch && (
         <p className="mt-1.5 text-xs text-muted">
           Alle Kontakte mit Adressen bei <span className="font-medium text-fg">@{subject.domain}</span>
           {subject.company && subject.company !== subject.domain ? ` bzw. bei „${subject.company}“` : ''}
+          {companies && (
+            <>
+              {' · '}
+              <Link to={companyPath(subject.domain)} onClick={onNavigate} className="font-medium text-primary hover:underline">
+                Firmenseite öffnen
+              </Link>
+            </>
+          )}
         </p>
       )}
 

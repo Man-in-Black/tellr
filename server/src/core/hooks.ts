@@ -1,4 +1,4 @@
-import type { AddressSuggestion, CalendarEvent, Capability, Contact, MessageDetail, MessageSummary, OutgoingMessage, TimelineItem, TimelineItemType, TimelineMode } from '@tellr/shared';
+import type { AddressSuggestion, AutomationAction, AutomationActionKind, AutomationTriggerKind, CalendarEvent, Capability, Contact, MessageDetail, MessageSummary, OutgoingMessage, TimelineItem, TimelineItemType, TimelineMode } from '@tellr/shared';
 import type { BinaryContent, MailProvider, TasksProvider } from './providers.js';
 
 export interface MessageViewContext {
@@ -272,6 +272,11 @@ export interface TimelineQuery {
   phones: string[];
   /** Nur bei einer Firma: Domain (kein Freemailer, nicht die eigene) */
   domain: string | null;
+  /**
+   * Firmen-Domain auch bei einer Person (aus deren Adressen) – für Quellen, die nur Firmen kennen (z. B. Monitoring
+   * auf der Anrufkarte); null, wenn keine zuordenbar ist
+   */
+  companyDomain: string | null;
   name: string | null;
   company: string | null;
   /** Zeitraum (ISO) */
@@ -337,6 +342,26 @@ export interface TimeSuggestionSource {
   suggest(userId: string, range: { from: string; to: string }): Promise<TimeSuggestionItem[]>;
 }
 
+/** Ein ausgelöstes Ereignis einer Automation (Platzhalter für Texte: data) */
+export interface AutomationEvent {
+  trigger: AutomationTriggerKind;
+  /** Kurzbeschreibung fürs Protokoll, z. B. Betreff oder Host */
+  subject: string;
+  /** Platzhalter-Werte, z. B. { subject: 'Server down', from: 'a@b.de' } */
+  data: Record<string, string>;
+}
+
+/**
+ * Aktion einer Automation, die ein anderes Modul ausführt (z. B. Chat-Nachricht, Zammad-Ticket). `run` bekommt die
+ * Aktion mit bereits ersetzten Platzhaltern (render) und liefert eine kurze Erfolgsmeldung; Fehler werden geworfen.
+ * Ausgeführt wird immer mit den Rechten des Regel-Besitzers.
+ */
+export interface AutomationActionRunner {
+  kind: AutomationActionKind;
+  available(userId: string): boolean;
+  run(userId: string, action: AutomationAction, ctx: { event: AutomationEvent; render: (template: string) => string }): Promise<string>;
+}
+
 /** Zentrale Hook-Sammlung – Module registrieren sich in `init()`. */
 export class Hooks {
   readonly messageView: MessageViewHook[] = [];
@@ -356,6 +381,8 @@ export class Hooks {
   readonly briefingSources: BriefingSource[] = [];
   /** Anstehende Termine je Benutzer (aus den Terminerinnerungen) */
   readonly upcomingEventWatchers: UpcomingEventWatcher[] = [];
+  /** Aktionen der Automationen, die andere Module beisteuern (Chat, Zammad …) */
+  readonly automationActions: AutomationActionRunner[] = [];
   /** Wird vom Suchmodul gesetzt, wenn ein Index verfügbar ist */
   searchIndex: SearchIndexHook | null = null;
 

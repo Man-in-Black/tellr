@@ -10,6 +10,8 @@ export interface TimelineSeed {
   phones?: string[];
   name?: string | null;
   company?: string | null;
+  /** Firmen-Domain direkt (Firmenseite) */
+  domain?: string | null;
 }
 
 export function fetchTimeline(req: TimelineRequest, signal?: AbortSignal): Promise<TimelineResult> {
@@ -21,11 +23,12 @@ const norm = (seed: TimelineSeed) => ({
   phones: [...new Set((seed.phones ?? []).map((p) => p.trim()).filter(Boolean))].slice(0, 20),
   name: seed.name?.trim() || null,
   company: seed.company?.trim() || null,
+  domain: seed.domain?.trim().toLowerCase() || null,
 });
 
 export const hasSeed = (seed: TimelineSeed) => {
   const n = norm(seed);
-  return n.emails.length > 0 || n.phones.length > 0 || !!n.name || !!n.company;
+  return n.emails.length > 0 || n.phones.length > 0 || !!n.name || !!n.company || !!n.domain;
 };
 
 /** Verlauf abfragen (kurz zwischengespeichert, beim Umschalten bleibt das alte Ergebnis sichtbar) */

@@ -161,6 +161,34 @@ export default defineModule({
     zammad.migrateLegacy();
     ctx.hooks.timelineSources.push(timelineSource());
     ctx.hooks.knowledgeSources.push(zammadKnowledgeSource);
+    // Automationen: Ticket mit den Angaben des Ereignisses als interne Notiz (Rechte des Regel-Besitzers)
+    ctx.hooks.automationActions.push({
+      kind: 'zammad',
+      available: (userId) => zammad.ready(userId),
+      async run(userId, action, { event, render }) {
+        if (action.kind !== 'zammad') throw new BadRequestError('Falsche Aktion');
+        const o = zammad.open(userId, action.instanceId || null);
+        const customer = render(action.customer).trim();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer)) throw new BadRequestError(`Kein gültiger Kunde für das Ticket („${customer.slice(0, 100)}“)`);
+        const title = render(action.title).trim().slice(0, 250) || event.subject.slice(0, 250) || 'Automation';
+        const lines = Object.entries(event.data)
+          .filter(([, v]) => v)
+          .map(([k, v]) => `<b>${esc(k)}:</b> ${esc(v.slice(0, 2000))}`);
+        const t = await o.client.send<RawTicket>(
+          'POST',
+          'tickets',
+          {
+            title,
+            group_id: action.groupId,
+            customer_id: `guess:${customer}`,
+            article: { subject: title, body: `<p>Angelegt von einer Tellr-Automation.</p><p>${lines.join('<br>')}</p>`, content_type: 'text/html', type: 'note', sender: 'Agent', internal: true },
+          },
+          60_000,
+        );
+        audit.log('zammad.ticket_created', { userId, details: { instance: o.instance.id, ticket: t.id, automation: true } });
+        return `Zammad-Ticket #${t.number} angelegt`;
+      },
+    });
   },
 
   routes(app, ctx) {

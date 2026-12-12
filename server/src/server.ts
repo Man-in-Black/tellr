@@ -49,6 +49,8 @@ export function redactUrl(url: string): string {
   pathPart = pathPart.replace(/^(\/(?:join|invite)\/)[^/?#]+/i, '$1***');
   // Storno-Links der Terminbuchung (/book/cancel/<token>, /api/booking/public/cancel/<token>)
   pathPart = pathPart.replace(/^(\/(?:api\/booking\/public|book)\/cancel\/)[^/?#]+/i, '$1***');
+  // Sichere Links (/s/<id>, /api/secrets/public/<id>) – der Schlüssel steht ohnehin nur im Fragment
+  pathPart = pathPart.replace(/^(\/(?:api\/secrets\/public|s)\/)[^/?#]+/i, '$1***');
   if (q === -1) return pathPart;
   const query = url
     .slice(q + 1)

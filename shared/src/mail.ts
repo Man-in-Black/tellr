@@ -111,6 +111,8 @@ export interface SecurityInfo {
   encrypted?: boolean;
   decrypted?: boolean;
   error?: string;
+  /** Verfahren (fehlt = S/MIME) – Antworten verschlüsseln dann mit demselben */
+  scheme?: 'smime' | 'pgp';
 }
 
 export interface InviteInfo {
@@ -169,6 +171,8 @@ export interface OutgoingMessage {
   importance?: Importance;
   requestReadReceipt?: boolean;
   smime?: { sign?: boolean; encrypt?: boolean };
+  /** OpenPGP (PGP/MIME): signieren und/oder verschlüsseln – nicht zusammen mit S/MIME */
+  pgp?: { sign?: boolean; encrypt?: boolean };
   /** Zeitversetztes Senden (ISO). Leer = sofort (bzw. nach Undo-Verzögerung) */
   sendAt?: string | null;
   /** Bestehender Entwurf, der nach dem Senden gelöscht/ersetzt wird */

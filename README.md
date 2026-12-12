@@ -26,6 +26,7 @@ Läuft als ein Docker-Container.
 | **Editor** | TipTap-WYSIWYG: Schriftarten, Farben, Tabellen, Bilder (inline/cid), Links, Vorlagen, Nur-Text-Modus |
 | **Signaturen** | **HTML** (im Editor bearbeitbar) und **RAW** (Quelltext wird byte-genau angehängt) – pro Konto/Absender, Standard für Neu/Antwort |
 | **S/MIME** | Signieren, Verschlüsseln, Prüfen, Entschlüsseln; .p12/.pfx-Import; Empfängerzertifikate werden automatisch gesammelt |
+| **OpenPGP** | PGP/MIME signieren und verschlüsseln (kompatibel mit Thunderbird, GpgOL, Proton), PGP/MIME- und Inline-PGP-Mails entschlüsseln und prüfen; eigene Schlüssel erzeugen oder importieren, Empfängerschlüssel automatisch per **Web Key Directory** finden, aus Anhängen übernehmen oder bei keys.openpgp.org suchen – siehe [OpenPGP](#openpgp) |
 | **KI (Ollama)** | Umschreiben, formeller/freundlicher, kürzen/erweitern, Rechtschreibung, Übersetzen, Betreff vorschlagen, Zusammenfassen, Antwort vorschlagen, freie Anweisung – alles lokal; Zusammenfassen, Antwort und Aufgaben auch für ganze Unterhaltungen; **KI-Chat** für freie Fragen – global (auf Wunsch mit Postfach-Suche und Quellen), zu einer Mail oder zu einem ganzen Verlauf; statt Ollama auch jede OpenAI-kompatible API, welche Modelle wählbar sind, legt die Administration fest |
 | **Frag Tellr** | Der KI-Chat durchsucht auf Wunsch neben Postfach und Wiki auch Notizen, Team-Chat, Aufgaben aller Quellen und den Kalender – Quellen im Chat wählbar, jede Aussage mit klickbarem Treffer (Hook `knowledgeSources`); **Antwortvorschläge mit Wissen** aus früheren eigenen Antworten und Wissensquellen; **Wochenrückblick** „Was war diese Woche?“ mit wählbarem Zeitraum, Quellen und Postfächern (Hook `reviewSources`) |
 | **KI-Triage** | Neue Mails automatisch nach **Priorität** (hoch/normal/niedrig) und **Kategorie** einordnen: Etikett in der Liste, Filter „Wichtig“, nach Priorität sortieren/filtern, Begründung in der Leseansicht, Korrektur per Klick, als erledigt markieren, eigene Kategorien und Regeln, Webhook `mail.triage` – *Einstellungen → KI-Triage* |
@@ -47,6 +48,11 @@ Läuft als ein Docker-Container.
 | **Wiedervorlage & Nachfassen** | Mails und Unterhaltungen auf später verschieben (Leseansicht, Rechtsklick, Taste `b`) – bis dahin verschwinden sie aus dem Posteingang und kommen dann als ungelesen mit Benachrichtigung zurück; beim Senden „Erinnern, wenn keine Antwort kommt“ (auch nachträglich), auf Wunsch mit Aufgabe – eine Antwort erledigt die Erinnerung von selbst |
 | **Mailregeln & Newsletter** | Anbieterunabhängige Regeln unter *Einstellungen → Regeln* (Absender, Empfänger, Betreff, Anhang, Konto → verschieben, optional nur für ein Konto, gelesen, markieren, Aufgabe, Benachrichtigung erzwingen/unterdrücken), Regel direkt aus einer Mail, Teil von „Sichern & Übertragen“; **Newsletter aufräumen**: Absender mit Abmeldelink oder vielen Mails in allen oder ausgewählten Konten, Abbestellen mit einem Klick (RFC 8058, per Mail oder Link), alle Mails eines Absenders archivieren oder in den Papierkorb |
 | **Team-Posteingang** | Gemeinsame Postfächer im Team bearbeiten: zuweisen bzw. übernehmen, Status (offen, in Arbeit, wartet, erledigt), interne Kommentare mit @-Erwähnung, Verlauf, Hinweis „sieht sich das gerade an / antwortet gerade“, Kennzeichen und Filter in der Mailliste, Webhook `teaminbox.changed` – siehe [Team-Posteingang](#team-posteingang) |
+| **Firmenseiten** | Bereich **Firmen**: eine Seite je Firma (Domain) mit Ansprechpartnern aus den Kontakten, **gemeinsamen Notizen und Angaben** (z. B. Kundennummer, Vertrag – für das ganze Team), offenen Vorgängen, Monitoring, Fernwartung und dem ganzen Verlauf; Favoriten, zuletzt geöffnet, Treffer in der Befehlspalette; Sprung aus Absendermenü, Verlauf und Anrufkarte (Erweiterungspunkte `companyPanels`, `companyActions`) |
+| **Monitoring (Checkmk)** | Bereich **Monitoring** mit allen aktuellen Problemen (unbehandelte zuerst), **quittieren**, **Wartung** einplanen, Zammad-Ticket aus dem Alarm; Hosts in Tellr Firmen zuordnen (Ordner, Host-Label, Host-Gruppe, Name) – dann stehen ihre Probleme auf der Firmenseite, im Verlauf und auf der **Anrufkarte**, wenn jemand von der Firma anruft; mehrere Sites, je Benutzer eigener Automationsbenutzer – siehe [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md#checkmk-monitoring) |
+| **Fernwartung (AnyDesk)** | AnyDesk-IDs der Geräte je Firma (für das ganze Team), **Verbinden per Klick** auf der Firmenseite und der Anrufkarte, laufende Sitzung mit „Beenden“, Sitzungen im Verlauf und als Vorschlag im **Tagesabschluss** der Zeiterfassung |
+| **Sichere Links** | Passwörter und Zugangsdaten per **verschlüsseltem Einmal-Link** weitergeben (im Mail-Editor, im Chat, unter *Einstellungen*): Verschlüsselung im Browser, Schlüssel nur im Link, wählbare Gültigkeit und Zahl der Abrufe, optional Passphrase, Nachricht beim Abruf, Widerrufen – siehe [Sichere Links](#sichere-links) |
+| **Automationen** | „Wenn → Dann“ je Benutzer: bei **neuer Mail** (Postfach, Absender, Betreff), **verpasstem Anruf** (optional nur bei offenen Tickets des Anrufers) oder **neuem Monitoring-Problem** (Firma, Schwere) eine **Aufgabe** anlegen, eine **Chat-Nachricht** senden, ein **Zammad-Ticket** anlegen, benachrichtigen oder einen **Webhook** aufrufen – mit Platzhaltern, Probelauf, Protokoll und Obergrenze je Stunde (Hook `automationActions`) |
 | **Kontakt-Verlauf** | Reiter „Verlauf“ bei jedem Kontakt und „Verlauf anzeigen“ per Klick auf den Absender: Mails, Termine, Anrufe, Aufgaben, Notizen, Archiv, Paperless-Dokumente und Zeiten zu einer Person oder ihrer ganzen Firma, chronologisch und filterbar (Hook `timelineSources`); **Besprechungsvorbereitung** im Termin und per „Vorbereiten“ in der Agenda; **Anruf mit Kontext**: eingehende 3CX-Anrufe zeigen letzte Mail, nächsten Termin und offene Vorgänge, „Zeit buchen“ startet einen Timer |
 | **Terminbuchung** | Öffentliche Buchungsseiten (wie Calendly): Dauer, Ort (Tellr-Anruf, Teams/Google Meet, Telefon, vor Ort), Verfügbarkeit, Puffer, Vorlauf und Kalender festlegen – Besucher buchen ohne Anmeldung einen freien Termin, der direkt im Kalender landet, mit Einladung bzw. Bestätigungsmail und Storno-Link – siehe [Terminbuchung](#terminbuchung) |
 | **Aufgaben-Board** | Aufgabenlisten als Kanban-Board; Tellr-eigene Listen mit Offen / In Arbeit / Erledigt, Drag & Drop und eigener Reihenfolge, Ansicht je Liste gemerkt |
@@ -229,6 +235,39 @@ Vertrauensbasis für die Prüfung:
 Ist die Signatur intakt, das Zertifikat aber nicht vertrauenswürdig, erscheint ein gelber Hinweis
 mit Grund und ausstellender CA statt „Signatur ungültig". Funktioniert über alle Kontotypen hinweg
 (Graph/Gmail/IMAP senden dann die fertige MIME-Nachricht).
+
+## OpenPGP
+
+*Einstellungen → PGP*: eigenen Schlüssel **erzeugen** (Curve25519) oder einen vorhandenen **importieren**
+(ASCII-armored, z. B. aus Thunderbird oder `gpg --export-secret-keys --armor`; die Passphrase entsperrt ihn einmalig,
+gespeichert wird er wie S/MIME-Schlüssel verschlüsselt in der Datenbank). Den **öffentlichen Schlüssel** lädt man dort
+herunter und gibt ihn weiter.
+
+- **Senden:** im Editor unter **PGP** „Signieren“ und/oder „Verschlüsseln“ wählen (nicht zusammen mit S/MIME).
+  Tellr sendet PGP/MIME (RFC 3156) und verschlüsselt immer auch an den eigenen Schlüssel, damit die Kopie in
+  „Gesendet“ lesbar bleibt. Fehlt der Schlüssel eines Empfängers, sucht Tellr ihn automatisch im **Web Key Directory**
+  seines Mailanbieters (z. B. Proton, mailbox.org, Posteo, viele Firmen-Domains); sonst bricht der Versand ab, statt
+  unverschlüsselt zu senden. Verschlüsselt mit Bcc wird abgelehnt (der Umschlag nennt alle Empfänger).
+- **Empfangen:** PGP/MIME- und Inline-PGP-Mails werden entschlüsselt und Signaturen geprüft – mit dem gespeicherten
+  Schlüssel des Absenders. Unbekannte Schlüssel ergeben einen gelben Hinweis statt „gültig“.
+- **Schlüssel von Empfängern:** einfügen, per WKD bzw. bei `keys.openpgp.org` (nur auf Wunsch) suchen oder per Klick
+  aus einem Mail-Anhang (`.asc`) übernehmen. Den Fingerabdruck sollte man einmal mit dem Gegenüber vergleichen.
+- Antworten auf verschlüsselte Mails werden wieder mit demselben Verfahren verschlüsselt; Entwürfe verschlüsselter
+  Nachrichten landen nie unverschlüsselt im Postfach.
+
+## Sichere Links
+
+Für Passwörter, WLAN-Schlüssel oder Zugangsdaten, die nicht im Klartext in einer Mail stehen sollen:
+im Mail-Editor das **Schlüssel-Symbol** (markierter Text wird zum Inhalt), im Chat *Anhängen → Sicheren Link einfügen*
+oder *Einstellungen → Sichere Links*.
+
+- Der Browser verschlüsselt den Inhalt (AES-256-GCM); der Schlüssel steht nur im Teil des Links nach `#` und erreicht
+  den Server nie. Optional zusätzlich eine **Passphrase** (getrennt mitteilen).
+- Gültigkeit (1 Stunde bis 30 Tage) und Zahl der Abrufe (1–10) sind wählbar. Erst der Klick auf „Anzeigen“ zählt –
+  Linkvorschauen von Chat- und Mailprogrammen verbrauchen den Link nicht.
+- Nach dem letzten Abruf, nach Ablauf oder beim Widerrufen löscht Tellr den verschlüsselten Inhalt; der Absender
+  bekommt bei jedem Abruf eine Nachricht (in Tellr und per Push).
+- Die Abrufseite `/s/<id>` ist öffentlich (ohne Anmeldung) und je Netz begrenzt.
 
 ## KI-Assistent
 
@@ -414,7 +453,7 @@ curl -H "Authorization: Bearer kvt_…" "https://tellr.example.com/api/mail/unif
   weiter mitgesendet. Webhooks folgen keinen Weiterleitungen; Ziele in internen Netzen sind gesperrt, sofern die
   Administration sie nicht unter *Richtlinien → Interne Ziele* freigibt (oder per `INTERNAL_TARGETS`).
 
-## mailcow, Mail-Archiver, Paperless, BookStack & Zammad
+## mailcow, Mail-Archiver, Paperless, BookStack, Zammad & Checkmk
 
 Details zur Einrichtung: [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
 
@@ -430,7 +469,10 @@ Details zur Einrichtung: [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md).
   je Instanz Token-ID und Secret aus BookStack (*Mein Konto → Zugriff & Sicherheit → API-Token*) unter *Einstellungen → BookStack*.
 - **Zammad:** Instanzen unter *Admin → Zammad* anlegen und zuweisen (oder `ZAMMAD_URL`), jeder Benutzer hinterlegt
   je Instanz einen Zugriffstoken aus Zammad (*Profil → Token-Zugriff*, Berechtigung `ticket.agent`) unter *Einstellungen → Zammad*.
-- Bei allen vier können Benutzer zusätzlich **eigene Instanzen** verbinden (nur für sie sichtbar); bei mehreren
+- **Checkmk:** Sites unter *Admin → Checkmk* anlegen und zuweisen (oder `CHECKMK_URL`, Adresse mit Site-Namen), jeder
+  Benutzer hinterlegt je Site Benutzernamen und Automation-Secret unter *Einstellungen → Checkmk*; welche Hosts zu
+  welcher Firma gehören, legt man auf der Firmenseite unter *Monitoring → Zuordnung* fest.
+- Bei allen fünf können Benutzer zusätzlich **eigene Instanzen** verbinden (nur für sie sichtbar); bei mehreren
   eingerichteten Instanzen wählen sie in den Bereichen und Dialogen, mit welcher sie arbeiten.
 
 ## Team-Chat
@@ -891,7 +933,6 @@ Alle Variablen mit Erklärung: [`.env.example`](.env.example). Die wichtigsten:
 Dank Modul-System gut nachrüstbar:
 
 - **Labels/Kategorien** in der UI
-- **PGP/OpenPGP** analog zum S/MIME-Modul (Hooks `rawSend` / `messageView`)
 - **JMAP**-Provider (Fastmail, Stalwart), **Exchange EWS** für On-Premises
 - **Einladungen (ICS) direkt aus der Mail annehmen** für IMAP-Konten
 - Aufgaben/Termine aus Mails automatisch extrahieren (analog zur KI-Triage)

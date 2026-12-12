@@ -59,7 +59,7 @@ Tellr spricht die [mailcow](https://mailcow.email)-API an und bietet:
 - App-Passwörter werden in Tellr erzeugt und **nur einmal** angezeigt, nicht gespeichert.
 - Alle Admin-Aktionen landen im Audit-Log.
 
-## Mehrere Instanzen (Mail-Archiver, Paperless, BookStack, Zammad)
+## Mehrere Instanzen (Mail-Archiver, Paperless, BookStack, Zammad, Checkmk)
 
 - Die Administration (bzw. eine Rolle mit „Anbindung einrichten“) legt beliebig viele Instanzen an und weist sie
   **allen Benutzern** (ohne Gäste), einzelnen **Benutzern** oder **Gruppen** zu. Delegierte Verwalter sehen und ändern
@@ -68,7 +68,8 @@ Tellr spricht die [mailcow](https://mailcow.email)-API an und bietet:
   Zusätzlich kann er **eigene Instanzen** verbinden, die nur er sieht (Abruf mit SSRF-Schutz, keine internen Ziele).
 - Zugangsdaten gehen nur an die Adresse, für die sie eingegeben wurden: Ändert die Administration die Adresse einer
   Instanz, müssen die Benutzer ihren Zugang neu eingeben.
-- Sind mehrere Instanzen eingerichtet, wählt man sie in den Bereichen (Paperless, Archiv, Wiki, Zammad) und Dialogen aus;
+- Sind mehrere Instanzen eingerichtet, wählt man sie in den Bereichen (Paperless, Archiv, Wiki, Zammad) und Dialogen aus
+  (Checkmk: alle Sites gleichzeitig);
   Zeitstrahl und KI-Wissensquelle fragen alle eingerichteten Instanzen ab.
 - Bestand aus Versionen vor den Instanzen: Die bisherige Adresse wird zur Instanz „Standard“ für alle, gespeicherte
   Zugänge bleiben erhalten; Zugänge mit eigener Adresse werden zur eigenen Instanz des Benutzers.
@@ -202,6 +203,44 @@ Zugriffstokens jedes Benutzers:
   mehreren Suchwörtern). Kontakt-Verlauf und Anrufkarte kommen ohne Elasticsearch aus (Tickets je Kunde); Rufnummern
   findet Zammad aber nur mit Elasticsearch.
 - Status „zusammengefasst“/„entfernt“, Tags, Verknüpfungen und Zeiterfassung bearbeitet man weiter in Zammad.
+
+## Checkmk (Monitoring)
+
+Anbindung an [Checkmk](https://checkmk.com) (ab 2.1) über dessen REST-API – mit den Rechten des Checkmk-Benutzers,
+den jeder Tellr-Benutzer hinterlegt:
+
+| Wo | Funktion |
+|---|---|
+| **Bereich „Monitoring“** (Menü links, Zähler = unbehandelte CRIT/DOWN) | Alle aktuellen Probleme (Hosts nicht UP, Services nicht OK; nur harte Zustände, Services nicht erreichbarer Hosts ausgeblendet), unbehandelte zuerst, gruppiert nach Firma; **quittieren**, **Wartung** (1 h, 4 h, 24 h, 1 Woche), **Zammad-Ticket** aus dem Alarm, in Checkmk öffnen. Deep-Links: `/monitoring?domain=kunde.de`, `/monitoring?host=srv01` |
+| **Firmenseite** (Abschnitt „Monitoring“) | Zugeordnete Hosts mit Zustand und ihre Probleme; **Zuordnung** bearbeiten |
+| **Kontakt-Verlauf** / **Anrufkarte** | Aktuelle Probleme der Firma (Quelle „Monitoring“) – auf der Anrufkarte als „2 offene Probleme“, sobald jemand mit einer Adresse der Firma anruft |
+| **Automationen** | Auslöser „Neues Monitoring-Problem“ (optional nur einer Firma, nur CRIT) → Aufgabe, Chat, Ticket … |
+
+### Zuordnung von Hosts zu Firmen
+
+Checkmk bleibt unverändert – die Zuordnung steckt in Tellr (Firmenseite → *Monitoring → Zuordnung*) und gilt für alle,
+die dieselbe Site nutzen. Je Firma beliebig viele Regeln:
+
+- **Ordner** – z. B. `kunden/muster`, mit allen Unterordnern (Vorschläge aus Checkmk, wenn der Benutzer Ordner lesen darf)
+- **Host-Label** – `schlüssel:wert`, z. B. `kunde:muster`
+- **Host-Gruppe** – Name der Gruppe
+- **Host-Name** – mit `*` als Platzhalter, z. B. `muster-*`
+
+### Einrichtung
+
+1. In Checkmk für jeden Tellr-Benutzer einen **Automationsbenutzer** anlegen (*Setup → Benutzer*, „Automation-Secret
+   für Maschinenkonten“) oder beim eigenen Benutzer ein Automation-Secret setzen. Die Rolle bestimmt, welche Hosts er
+   sieht; zum Quittieren und für Wartungen braucht sie die entsprechenden Berechtigungen.
+2. In Tellr: **Admin → Checkmk** – „Checkmk anbieten“ einschalten und je Site eine **Instanz** anlegen (Adresse
+   **mit Site-Namen**, z. B. `https://monitoring.example.com/meinesite`). Alternativ `CHECKMK_URL=…`.
+3. Jeder Benutzer trägt unter **Einstellungen → Checkmk** Benutzernamen und Secret ein.
+
+### Hinweise
+
+- Abfragen sind je Benutzer und Site eine Minute zwischengespeichert (Livestatus über `/domain-types/host` bzw.
+  `/domain-types/service`); Quittieren und Wartungen verwerfen den Zwischenspeicher sofort.
+- Ältere Checkmk-Versionen ohne Label/Gruppen-Spalten in der Host-Tabelle funktionieren – Zuordnungen per Label bzw.
+  Gruppe greifen dort aber nicht.
 
 ## 3CX (Click-to-Call, eingehende Anrufe)
 

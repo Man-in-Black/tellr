@@ -18,6 +18,7 @@ import {
   FileText,
   ImageOff,
   Link2,
+  KeyRound,
   Lock,
   Maximize2,
   Minimize2,
@@ -87,6 +88,7 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
   const { data: signatures = [], isFetched: sigsLoaded } = useSignatures();
   const { options: identities } = useAllIdentities();
   const smimeEnabled = useFeature('smime');
+  const pgpEnabled = useFeature('pgp');
   const toolbarExt = useExtensions('composerToolbar');
   const optionExt = useExtensions('composerOptions');
   const attachSources = useExtensions('composerAttachSources');
@@ -137,6 +139,10 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
     sign: !!init.message?.smime?.sign,
     encrypt: !!init.message?.smime?.encrypt,
   });
+  const [pgp, setPgp] = useState<{ sign: boolean; encrypt: boolean }>({
+    sign: !!init.message?.pgp?.sign,
+    encrypt: !!init.message?.pgp?.encrypt,
+  });
   const [draftRef, setDraftRef] = useState(init.draftRef);
   const [draftsSupported, setDraftsSupported] = useState(true);
   const [savedAt, setSavedAt] = useState<Date | null>(null);
@@ -157,7 +163,7 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
    * Kein Entwurf im Postfach: Entwürfe liegen dort unverschlüsselt (IMAP/Graph/Gmail). Gilt für
    * Inhalte verschlüsselter Herkunft und solange „Verschlüsseln“ aktiv ist.
    */
-  const noPlainDraft = sourceEncrypted || smime.encrypt;
+  const noPlainDraft = sourceEncrypted || smime.encrypt || pgp.encrypt;
   const [closeAsk, setCloseAsk] = useState(false);
   const savedVersion = useRef(0);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -277,13 +283,14 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
       references: init.message?.references,
       reference: init.message?.reference,
       smime: smimeEnabled && (smime.sign || smime.encrypt) ? smime : undefined,
+      pgp: pgpEnabled && (pgp.sign || pgp.encrypt) ? pgp : undefined,
       sendAt,
       // Verschlüsselte Herkunft mitführen: übersteht „Rückgängig“ bzw. das Zurückholen eines geplanten Versands (restoreInit)
       encryptedSource: sourceEncrypted || undefined,
       followUp: followUp || undefined,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [current?.key, to, cc, bcc, subject, html, importance, readReceipt, smime, sendAt, smimeEnabled, sourceEncrypted, followUp],
+    [current?.key, to, cc, bcc, subject, html, importance, readReceipt, smime, pgp, sendAt, smimeEnabled, pgpEnabled, sourceEncrypted, followUp],
   );
 
   const buildOutgoing = useCallback((): OutgoingMessage => {
@@ -472,8 +479,33 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
     staleTime: 60_000,
   });
   const missingCerts = smime.encrypt && recipientCerts ? recipientEmails.filter((e) => recipientCerts[e] === false) : [];
-  /** Ein S/MIME-Umschlag nennt alle Empfänger – Bcc-Empfänger wären für alle sichtbar (Server lehnt ab) */
-  const bccWithEncryption = smimeEnabled && smime.encrypt && bcc.length > 0;
+  /** Ein S/MIME- bzw. PGP-Umschlag nennt alle Empfänger – Bcc-Empfänger wären für alle sichtbar (Server lehnt ab) */
+  const bccWithEncryption = ((smimeEnabled && smime.encrypt) || (pgpEnabled && pgp.encrypt)) && bcc.length > 0;
+
+  /* ───────────── PGP ───────────── */
+  const { data: pgpCanSign } = useQuery({
+    queryKey: ['pgp', 'can-sign', from.address.toLowerCase()],
+    queryFn: () => api<{ canSign: boolean }>('/pgp/can-sign', { query: { address: from.address } }),
+    enabled: pgpEnabled && !!from.address,
+    staleTime: 5 * 60_000,
+  });
+  const { data: pgpRecipients, isFetching: pgpLookingUp } = useQuery({
+    // lookup=1: fehlende Schlüssel per Web Key Directory beim Mailanbieter der Empfänger suchen
+    queryKey: ['pgp', 'recipients', recipientEmails.join(',')],
+    queryFn: () => api<Record<string, boolean>>('/pgp/recipients', { query: { emails: recipientEmails.join(','), lookup: '1' } }),
+    enabled: pgpEnabled && pgp.encrypt && recipientEmails.length > 0,
+    staleTime: 60_000,
+  });
+  const missingPgp = pgp.encrypt && pgpRecipients ? recipientEmails.filter((e) => pgpRecipients[e] === false) : [];
+  /** S/MIME und PGP schließen sich aus – Einschalten des einen schaltet das andere ab */
+  const togglePgp = (what: 'sign' | 'encrypt') => {
+    setPgp((p) => {
+      const next = { ...p, [what]: !p[what] };
+      if (next.sign || next.encrypt) setSmime({ sign: false, encrypt: false });
+      return next;
+    });
+    touch();
+  };
   // Antwort auf verschlüsselte Nachricht: Signieren vorbelegen, sobald Absender und Zertifikate feststehen
   const signPreset = useRef(!init.presetSmimeSign);
   useEffect(() => {
@@ -492,6 +524,7 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
     if (attachments.some((a) => a.progress !== undefined)) return toast.error('Bitte warten, bis alle Anhänge hochgeladen sind');
     if (attachments.some((a) => a.error)) return toast.error('Fehlerhafte Anhänge bitte entfernen');
     if (missingCerts.length) return toast.error(`Verschlüsselung nicht möglich – kein Zertifikat für: ${missingCerts.join(', ')}`);
+    if (missingPgp.length) return toast.error(`Verschlüsselung nicht möglich – kein PGP-Schlüssel für: ${missingPgp.join(', ')}`);
     if (bccWithEncryption)
       return toast.error('Verschlüsselt senden ist mit Bcc-Empfängern nicht möglich', {
         description: 'Der S/MIME-Umschlag nennt alle Empfänger – Bcc-Empfänger wären für alle sichtbar. Bitte Bcc entfernen oder separat senden.',
@@ -499,6 +532,7 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
     if (
       sourceEncrypted &&
       !(smimeEnabled && smime.encrypt) &&
+      !(pgpEnabled && pgp.encrypt) &&
       !(await confirm(
         <>
           Die ursprüngliche Nachricht war <strong>verschlüsselt</strong>. Diese Nachricht wird <strong>unverschlüsselt</strong> gesendet
@@ -667,6 +701,7 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
     if (patch.sendAt !== undefined) setSendAt(patch.sendAt);
     if (patch.followUp !== undefined) setFollowUp(patch.followUp);
     if (patch.smime) setSmime({ sign: !!patch.smime.sign, encrypt: !!patch.smime.encrypt });
+    if (patch.pgp) setPgp({ sign: !!patch.pgp.sign, encrypt: !!patch.pgp.encrypt });
     if (patch.attachments) setAttachments((prev) => [...prev, ...patch.attachments!.map((a) => ({ ...a, key: akey() }))]);
   }, []);
 
@@ -732,7 +767,7 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
         api: `/uploads/${pathId(a.uploadId)}/message`,
         partUrl: (id, inline) => `${base}/message/attachments/${encodeURIComponent(id)}${inline ? '?inline=1' : ''}`,
         // Anhang aus verschlüsselter Herkunft (Weiterleitung, Entwurf, Rückgängig): externe Inhalte nie laden
-        encrypted: sourceEncrypted || smime.encrypt,
+        encrypted: sourceEncrypted || smime.encrypt || pgp.encrypt,
       },
     });
   };
@@ -1135,6 +1170,12 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
           <AlertTriangle className="h-3.5 w-3.5" /> Verschlüsselt senden ist mit Bcc-Empfängern nicht möglich (alle Empfänger wären sichtbar).
         </div>
       )}
+      {pgp.encrypt && (missingPgp.length > 0 || pgpLookingUp) && (
+        <div className="flex items-center gap-2 border-t border-border bg-warning/10 px-3 py-1.5 text-xs text-warning">
+          <AlertTriangle className="h-3.5 w-3.5" />
+          {missingPgp.length ? <>Kein PGP-Schlüssel für: {missingPgp.join(', ')} – unter Einstellungen → PGP importieren</> : 'PGP-Schlüssel der Empfänger werden gesucht …'}
+        </div>
+      )}
       {smime.encrypt && missingCerts.length > 0 && (
         <div className="flex items-center gap-2 border-t border-border bg-warning/10 px-3 py-1.5 text-xs text-warning">
           <AlertTriangle className="h-3.5 w-3.5" /> Kein Zertifikat für: {missingCerts.join(', ')}
@@ -1200,6 +1241,7 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
               title={canSign ? 'Digital signieren (S/MIME)' : 'Kein S/MIME-Zertifikat für diese Absenderadresse'}
               onClick={() => {
                 setSmime((s) => ({ ...s, sign: !s.sign }));
+                if (!smime.sign) setPgp({ sign: false, encrypt: false });
                 touch();
               }}
               className={cn(
@@ -1214,6 +1256,7 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
               title="Verschlüsseln (S/MIME)"
               onClick={() => {
                 setSmime((s) => ({ ...s, encrypt: !s.encrypt }));
+                if (!smime.encrypt) setPgp({ sign: false, encrypt: false });
                 touch();
               }}
               className={cn('inline-flex h-8 items-center gap-1 rounded-md px-2 text-xs pointer-coarse:h-10', smime.encrypt ? 'bg-primary-soft text-primary' : 'text-muted hover:bg-hover')}
@@ -1221,6 +1264,36 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
               <Lock className="h-4 w-4" /> Verschlüsseln
             </button>
           </>
+        )}
+
+        {pgpEnabled && (
+          <Dropdown
+            side="top"
+            trigger={
+              <button
+                type="button"
+                title="OpenPGP: signieren bzw. verschlüsseln"
+                className={cn(
+                  'inline-flex h-8 items-center gap-1 rounded-md px-2 text-xs pointer-coarse:h-10',
+                  pgp.encrypt ? 'bg-primary-soft text-primary' : pgp.sign ? 'bg-success/15 text-success' : 'text-muted hover:bg-hover',
+                )}
+              >
+                <KeyRound className="h-4 w-4" /> PGP
+              </button>
+            }
+            items={[
+              {
+                label: 'Signieren',
+                icon: <ShieldCheck />,
+                checked: pgp.sign,
+                disabled: !pgpCanSign?.canSign && !pgp.sign,
+                hint: pgpCanSign?.canSign ? undefined : 'kein Schlüssel',
+                keepOpen: true,
+                onClick: () => togglePgp('sign'),
+              },
+              { label: 'Verschlüsseln', icon: <Lock />, checked: pgp.encrypt, keepOpen: true, onClick: () => togglePgp('encrypt') },
+            ]}
+          />
         )}
 
         {optionExt.map((C, i) => (

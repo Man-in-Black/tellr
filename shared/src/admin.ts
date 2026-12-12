@@ -103,6 +103,7 @@ export type WebhookEvent = Exclude<
   | 'timetrack.changed'
   | 'notes.changed'
   | 'booking.changed'
+  | 'secret.opened'
   | 'teaminbox.comment'
   | 'teaminbox.presence'
   | 'teaminbox.notify'

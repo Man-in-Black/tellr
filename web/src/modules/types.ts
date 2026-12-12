@@ -119,6 +119,27 @@ export interface HomeWidget {
   wide?: boolean;
 }
 
+/** Firma (Domain) für Erweiterungen der Firmenseite und der Anrufkarte */
+export interface CompanyExtensionProps {
+  /** Firmen-Domain, z. B. „muster.de“ */
+  domain: string;
+  /** Anzeigename der Firma */
+  name: string;
+  /** Schmale Darstellung (Anrufkarte) */
+  compact?: boolean;
+}
+
+/**
+ * Abschnitt auf der Firmenseite (z. B. Monitoring, Fernwartung). Die Komponente bringt ihren Rahmen mit
+ * (am besten <CompanyCard> aus features/companies/CompanyCard) und rendert null, wenn sie nichts beizutragen hat.
+ */
+export interface CompanyPanel {
+  id: string;
+  /** Reihenfolge (klein = weiter oben) */
+  order: number;
+  component: ComponentType<CompanyExtensionProps>;
+}
+
 /** Erweiterung im Detail eines Termins (z. B. „Als Zeit buchen“) */
 export interface EventExtensionProps {
   event: CalendarEvent;
@@ -320,6 +341,13 @@ export interface WebModule {
   homeWidgets?: HomeWidget[];
   /** Knöpfe im Detail eines Termins (z. B. „Als Zeit buchen“) */
   eventActions?: ComponentType<EventExtensionProps>[];
+  /** Abschnitte der Firmenseite (siehe CompanyPanel) */
+  companyPanels?: CompanyPanel[];
+  /**
+   * Knöpfe bzw. kompakte Hinweise zu einer Firma: im Kopf der Firmenseite und (compact) auf der Anrufkarte,
+   * z. B. Fernwartung starten oder Monitoring-Probleme; rendert null, wenn nichts anliegt
+   */
+  companyActions?: ComponentType<CompanyExtensionProps>[];
   /** Quellen der zentralen Suche in der Befehlspalette (siehe SearchProvider) */
   search?: SearchProvider[];
   /** Wird einmal nach dem Login gerendert (unsichtbare Dienste, z. B. Benachrichtigungen) */

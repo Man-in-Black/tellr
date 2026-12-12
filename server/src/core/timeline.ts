@@ -199,6 +199,22 @@ export async function contactsByPhone(ctx: ModuleContext, userId: string, number
   return (await contactIndex(ctx, userId)).byPhone.get(k) ?? [];
 }
 
+/**
+ * Firmen aus den Kontakten des Benutzers: Domain → Kontakte mit Adressen dieser Domain (ohne Freemailer und ohne die
+ * eigene Domain). wait: höchstens so lange auf einen noch nicht aufgebauten Index warten (dann leer).
+ */
+export async function contactsByCompanyDomain(
+  ctx: ModuleContext,
+  user: { id: string; email: string },
+  opts: { wait?: number } = {},
+): Promise<Map<string, Contact[]>> {
+  const empty: ContactIndex = { byEmail: new Map(), byPhone: new Map(), byDomain: new Map(), all: [] };
+  const idx = await within<ContactIndex>(contactIndex(ctx, user.id), opts.wait ?? CONTACTS_WAIT_MS, empty);
+  const out = new Map<string, Contact[]>();
+  for (const [d, list] of idx.byDomain) if (domainMatchable(d, user.email)) out.set(d, list);
+  return out;
+}
+
 /** Kontakte im Hintergrund vorladen (z. B. damit die Anrufererkennung nicht warten muss) */
 export function warmContactIndex(ctx: ModuleContext, userId: string) {
   void contactIndex(ctx, userId).catch(() => undefined);
@@ -227,6 +243,8 @@ export interface TimelineInput {
   phones: string[];
   name?: string | null;
   company?: string | null;
+  /** Firmen-Domain direkt (z. B. von der Firmenseite) – gilt nur, wenn sie zuordenbar ist */
+  domain?: string | null;
 }
 
 /**
@@ -265,7 +283,8 @@ export async function resolveSubject(ctx: ModuleContext, user: { id: string; ema
     }
   }
 
-  const domain = emails.map(domainOf).find((d) => domainMatchable(d, user.email)) ?? null;
+  const given = input.domain?.trim().toLowerCase().replace(/^@+/, '') || null;
+  const domain = (given && domainMatchable(given, user.email) ? given : null) ?? emails.map(domainOf).find((d) => domainMatchable(d, user.email)) ?? null;
   const subject: TimelineSubject = { mode: input.mode, name, company, emails, phones, domain, companyAvailable: !!domain || !!company };
   if (input.mode === 'person') return subject;
 
@@ -328,6 +347,7 @@ export async function runTimeline(
       emails: subject.emails,
       phones: subject.phones,
       domain: subject.mode === 'company' ? subject.domain : null,
+      companyDomain: subject.domain,
       name: subject.name,
       company: subject.company,
       from: opts.from,

@@ -104,6 +104,17 @@ export class MailService {
    * aus den Kopfzeilen der Rohnachricht nehmen (To/Cc bekämen jede Kopie erneut).
    */
   assertSmime(msg: OutgoingMessage, transformers: RawSendTransformer[] = this.hooks.rawSend.filter((t) => t.applies(msg))): void {
+    // OpenPGP: ebenso fail-closed; nicht zusammen mit S/MIME, verschlüsselt nicht mit Bcc (Schlüssel-IDs aller
+    // Empfänger stehen im gemeinsamen Umschlag)
+    if (msg.pgp?.sign || msg.pgp?.encrypt) {
+      if (msg.smime?.sign || msg.smime?.encrypt) throw new BadRequestError('Bitte entweder S/MIME oder PGP verwenden, nicht beides');
+      if (msg.pgp.encrypt && msg.bcc?.length) {
+        throw new BadRequestError('Verschlüsselt senden (PGP) ist mit Bcc-Empfängern nicht möglich – bitte Bcc entfernen oder separat senden.');
+      }
+      if (!transformers.some((t) => t.id === 'pgp')) {
+        throw new BadRequestError('PGP ist auf diesem Server nicht verfügbar – die Nachricht wurde nicht gesendet');
+      }
+    }
     if (!msg.smime?.sign && !msg.smime?.encrypt) return;
     if (msg.smime.encrypt && msg.bcc?.length) {
       throw new BadRequestError(

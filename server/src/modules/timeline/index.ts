@@ -29,13 +29,14 @@ const requestSchema = z
     phones: z.array(z.string().max(50)).max(20).default([]),
     name: z.string().max(200).nullish(),
     company: z.string().max(200).nullish(),
+    domain: z.string().max(253).nullish(),
     sources: z.array(z.string().max(50)).max(30).optional(),
     from: z.string().max(40).optional(),
     to: z.string().max(40).optional(),
     limit: z.number().int().min(1).max(200).default(60),
     timeoutMs: z.number().int().min(1000).max(15_000).default(TIMELINE_DEFAULT_TIMEOUT),
   })
-  .refine((b) => b.emails.length || b.phones.length || b.name?.trim() || b.company?.trim(), { message: 'Adresse, Nummer, Name oder Firma fehlt' });
+  .refine((b) => b.emails.length || b.phones.length || b.name?.trim() || b.company?.trim() || b.domain?.trim(), { message: 'Adresse, Nummer, Name oder Firma fehlt' });
 
 /** Je Benutzer höchstens 60 Abfragen pro Minute (jede fragt viele Quellen an) */
 const rateLimit = {
@@ -242,7 +243,7 @@ export default defineModule({
       const now = Date.now();
       const from = isoOr(b.from, now - 2 * 365 * DAY);
       const to = isoOr(b.to, now + 365 * DAY);
-      const subject = await resolveSubject(ctx, req.user, { mode: b.mode, emails: b.emails, phones: b.phones, name: b.name, company: b.company });
+      const subject = await resolveSubject(ctx, req.user, { mode: b.mode, emails: b.emails, phones: b.phones, name: b.name, company: b.company, domain: b.domain });
       return runTimeline(ctx, req.user.id, subject, { from, to, limit: b.limit, timeoutMs: b.timeoutMs, sources: b.sources });
     });
   },

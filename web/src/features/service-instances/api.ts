@@ -9,7 +9,7 @@ import type { InstanceService, ServiceAdminConfig, ServicePrincipals, ServiceUse
 import { api, apiUrl, type ApiOptions } from '@/lib/api';
 
 /** URL-Präfix der Module */
-export const SERVICE_PATH: Record<InstanceService, string> = { paperless: '/paperless', mailarchiver: '/mailarchiver', bookstack: '/bookstack', zammad: '/zammad' };
+export const SERVICE_PATH: Record<InstanceService, string> = { paperless: '/paperless', mailarchiver: '/mailarchiver', bookstack: '/bookstack', zammad: '/zammad', checkmk: '/checkmk' };
 
 /* ───────────────────────────── Gewählte Instanz ───────────────────────────── */
 

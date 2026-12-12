@@ -27,7 +27,7 @@ const akey = () => `a${Date.now()}-${keyCounter++}`;
  * vorab entfernt (EFAIL) – beim Senden hat restoreBlockedImages die blockierten Adressen wieder eingesetzt.
  */
 export function restoreInit(accountId: string, message: OutgoingMessage): ComposerInit {
-  const encrypted = !!message.encryptedSource || !!message.smime?.encrypt;
+  const encrypted = !!message.encryptedSource || !!message.smime?.encrypt || !!message.pgp?.encrypt;
   let html = message.html ?? '';
   if (encrypted && html) html = stripRemoteContent(html).html;
   const attachments: ComposerAttachment[] = [];

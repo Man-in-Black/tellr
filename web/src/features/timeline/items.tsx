@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { format, isThisYear, isToday } from 'date-fns';
 import { de } from 'date-fns/locale';
 import {
+  Activity,
   Archive,
   ArrowDownLeft,
   ArrowUpRight,
@@ -15,6 +16,7 @@ import {
   ListTodo,
   Mail,
   Mic,
+  MonitorSmartphone,
   Phone,
   PhoneMissed,
   StickyNote,
@@ -34,6 +36,8 @@ export const TYPE_ICON: Record<TimelineItemType, ReactNode> = {
   time: <Clock />,
   case: <Briefcase />,
   recording: <Mic />,
+  alert: <Activity />,
+  remote: <MonitorSmartphone />,
   other: <CircleDot />,
 };
 
@@ -49,6 +53,8 @@ const TYPE_TONE: Record<TimelineItemType, string> = {
   time: 'bg-indigo-500/12 text-indigo-600 dark:text-indigo-400',
   case: 'bg-rose-500/12 text-rose-600 dark:text-rose-400',
   recording: 'bg-fuchsia-500/12 text-fuchsia-600 dark:text-fuchsia-400',
+  alert: 'bg-red-500/12 text-red-600 dark:text-red-400',
+  remote: 'bg-cyan-500/12 text-cyan-600 dark:text-cyan-400',
   other: 'bg-surface-2 text-muted',
 };
 

@@ -36,6 +36,12 @@ import mailtools from '@/features/mailtools/module';
 import office from '@/features/office/module';
 import onboarding from '@/features/onboarding/module';
 import zammad, { zammadAdminModule } from '@/features/zammad/module';
+import companies from '@/features/companies/module';
+import checkmk, { checkmkAdminModule } from '@/features/checkmk/module';
+import remote from '@/features/remote/module';
+import secrets from '@/features/secrets/module';
+import automations from '@/features/automations/module';
+import pgp from '@/features/pgp/module';
 
 export const allModules: WebModule[] = [
   home,
@@ -43,6 +49,7 @@ export const allModules: WebModule[] = [
   chat,
   calendar,
   contacts,
+  companies,
   phoneModule,
   tasks,
   notes,
@@ -57,6 +64,7 @@ export const allModules: WebModule[] = [
   ai,
   triage,
   smime,
+  pgp,
   meetings,
   notifications,
   mailcow,
@@ -72,6 +80,11 @@ export const allModules: WebModule[] = [
   bookstackAdminModule,
   zammad,
   zammadAdminModule,
+  checkmk,
+  checkmkAdminModule,
+  remote,
+  secrets,
+  automations,
   booking,
   timeline,
   teaminbox,

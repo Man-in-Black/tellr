@@ -68,8 +68,9 @@ Vorgänge mit `audit.log('modul.aktion', { req, details })` protokollieren.
 | `messageList` | vor Auslieferung einer Nachrichtenliste (Ordner, gemeinsamer Posteingang, Suche) | KI-Triage hängt `triage` an |
 | `knowledgeSources` | Wissensquelle für den KI-Chat und Antwortvorschläge (eigener Schalter je Quelle mit `icon`, `description`, `order`, `timeBased`): `search(userId, query)` liefert Treffer mit Titel, URL (auch interner Pfad wie `/notes?id=…`), Text und optional Datum | BookStack |
 | `taskSources` | zusätzliche Aufgabenquelle ohne Mailkonto (eigene Pseudo-Konto-ID, voller `TasksProvider`) | Tellr-eigene Aufgaben (`localtasks`) |
-| `timelineSources` | Kontakt-Verlauf: Einträge zu einer Person (Adressen, Nummern) bzw. Firma (Domain); `fetch(userId, query)` mit Zeitraum, Limit und AbortSignal, Fehler einzelner Quellen brechen den Verlauf nicht ab | Anrufe (3CX), Notizen, Paperless, Zeiterfassung |
+| `timelineSources` | Kontakt-Verlauf: Einträge zu einer Person (Adressen, Nummern) bzw. Firma (Domain); `fetch(userId, query)` mit Zeitraum, Limit und AbortSignal, Fehler einzelner Quellen brechen den Verlauf nicht ab. `query.companyDomain` ist auch bei einer Person gesetzt (Firma aus ihrer Adresse) – für Quellen, die nur Firmen kennen | Anrufe (3CX), Notizen, Paperless, Zeiterfassung, Monitoring (Checkmk), Fernwartung |
 | `timeSuggestionSources` | Vorschläge für den Tagesabschluss der Zeiterfassung (`suggest(userId, range)`) | Termine, gesendete Mails, 3CX-Anrufe |
+| `automationActions` | Aktion für Automationen („Wenn → Dann“): `kind`, `available(userId)`, `run(userId, action, { event, render })` – läuft mit den Rechten des Regel-Besitzers | Chat-Nachricht, Zammad-Ticket |
 | `reviewSources` | Abschnitte für den KI-Wochenrückblick „Was war diese Woche?“; mit `accountCapability` lässt sich die Quelle im Dialog auf einzelne Konten einschränken (`opts.accounts`) | Zeiterfassung (Stunden je Projekt) |
 
 ### Neuen Kontotyp (Provider) hinzufügen
@@ -155,6 +156,7 @@ export default mod;
 | `actions` | `ShellAction` | globale Aktionen ohne eigene Seite: Seitenleiste links, Befehlspalette, mobil im „Mehr“-Menü |
 | `sidePanels` | `SidePanelDef` | Panel in der Seitenleiste rechts (Kalender, Kontakte, Chat, KI-Chat, Telefon): eingeklappt ein Symbol, aufgeklappt ein Reiter unten; öffnen per `openSidePanel(id)` aus `layout/side-panel-store.ts`. Befehlspalette und „Mehr“-Menü bekommen automatisch eine Aktion dazu; `Status` (Komponente) setzt eine Markierung ans Symbol, z. B. Play bei laufendem Timer |
 | `homeWidgets` | – | Kachel auf der Startseite „Mein Tag“ (`id`, `title`, `order`, `component`, `wide`); gibt die Komponente `null` zurück, entfällt sie – Bausteine `HomeCard`, `HomeRow`, `HomeMore` aus `features/home/HomeCard.tsx` |
+| `companyPanels` / `companyActions` | `CompanyExtensionProps` (`domain`, `name`, `compact`) | Abschnitte der Firmenseite (Rahmen `CompanyCard` aus `features/companies/CompanyCard`) bzw. Knöpfe/Hinweise im Kopf der Firmenseite und – mit `compact` – auf der Anrufkarte, z. B. Monitoring, Fernwartung |
 | `eventActions` | `EventExtensionProps` | Knöpfe im Termin-Detail, z. B. „Als Zeit buchen“ |
 | `messageListBadges` / `messageListFilters` / `messageListToolbar` | – | Kennzeichen in Mailzeilen, zusätzliche Listenfilter (URL-Parameter `?xf=`) und Werkzeugleisten-Einträge der Mailliste, z. B. Team-Posteingang |
 | `chatSystemMessages` / `chatAttachmentExtras` | – | eigene Karten für Systemnachrichten im Chat (z. B. Aufnahme) bzw. Zusätze unter Chat-Anhängen (z. B. „Transkribieren“) |

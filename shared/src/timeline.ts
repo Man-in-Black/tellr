@@ -12,7 +12,7 @@ export const FREEMAIL_DOMAINS = [
 ] as const;
 
 /** Art eines Eintrags (bestimmt Symbol und Filter) */
-export type TimelineItemType = 'mail' | 'event' | 'call' | 'task' | 'note' | 'archive' | 'document' | 'time' | 'case' | 'recording' | 'other';
+export type TimelineItemType = 'mail' | 'event' | 'call' | 'task' | 'note' | 'archive' | 'document' | 'time' | 'case' | 'recording' | 'alert' | 'remote' | 'other';
 
 export const TIMELINE_TYPE_LABELS: Record<TimelineItemType, string> = {
   mail: 'E-Mails',
@@ -25,6 +25,8 @@ export const TIMELINE_TYPE_LABELS: Record<TimelineItemType, string> = {
   time: 'Zeiten',
   case: 'Vorgänge',
   recording: 'Aufnahmen',
+  alert: 'Monitoring',
+  remote: 'Fernwartung',
   other: 'Sonstiges',
 };
 
@@ -72,6 +74,8 @@ export interface TimelineRequest {
   phones?: string[];
   name?: string | null;
   company?: string | null;
+  /** Firmen-Domain direkt (Firmenseite) */
+  domain?: string | null;
   /** Nur diese Quellen (IDs); sonst alle */
   sources?: string[];
   /** Zeitraum (ISO), Standard: ein Jahr zurück bis ein halbes Jahr voraus */

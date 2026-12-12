@@ -143,18 +143,21 @@ export function buildReplyInit(
   // Antwort/Weiterleitung einer verschlüsselten Nachricht: wieder verschlüsseln (Signieren setzt der
   // Composer, sobald ein Zertifikat für den Absender feststeht). Unverschlüsselt nur nach Rückfrage.
   const encrypted = isEncryptedMessage(original);
+  // Mit demselben Verfahren antworten, mit dem die Nachricht verschlüsselt war (PGP bzw. S/MIME)
+  const viaPgp = original.security?.scheme === 'pgp';
 
   return {
     mode,
     accountId: ref.accountId,
     identityAddress,
-    presetSmimeSign: encrypted || undefined,
+    presetSmimeSign: (encrypted && !viaPgp) || undefined,
     message: {
       to,
       cc,
       subject: prefixSubject(original.subject, kind),
       html: bodyHtml ? bodyHtml : '<p></p>',
-      smime: encrypted ? { encrypt: true } : undefined,
+      smime: encrypted && !viaPgp ? { encrypt: true } : undefined,
+      pgp: encrypted && viaPgp ? { encrypt: true } : undefined,
       inReplyTo: mode === 'forward' ? undefined : original.messageIdHeader,
       references:
         mode === 'forward'
@@ -226,9 +229,10 @@ export function buildEditInit(
       html,
       inReplyTo: detail.inReplyTo,
       references: detail.references,
-      smime: encrypted ? { encrypt: true } : undefined,
+      smime: encrypted && detail.security?.scheme !== 'pgp' ? { encrypt: true } : undefined,
+      pgp: encrypted && detail.security?.scheme === 'pgp' ? { encrypt: true } : undefined,
     },
-    presetSmimeSign: encrypted || undefined,
+    presetSmimeSign: (encrypted && detail.security?.scheme !== 'pgp') || undefined,
     encryptedSource: encrypted || undefined,
     copyAttachments: detail.attachments.length ? { ref, attachments: detail.attachments } : undefined,
     draftRef: opts.isDraft ? { folderId: ref.folderId, messageId: ref.id } : undefined,

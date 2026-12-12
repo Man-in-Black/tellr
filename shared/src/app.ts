@@ -283,6 +283,8 @@ export type ServerEvent =
   | { type: 'notes.changed'; id: string; removed?: boolean; clientId?: string }
   /** Terminbuchung: neue Buchung bzw. Storno (summary = kurzer Text für die Meldung) */
   | { type: 'booking.changed'; bookingId: string; kind: 'new' | 'cancelled'; summary: string }
+  /** Ein eigener sicherer Link wurde abgerufen */
+  | { type: 'secret.opened'; id: string; label: string; views: number; maxViews: number }
   /** Team-Posteingang: Zuweisung oder Status einer Nachricht geändert (auch als Webhook) */
   | { type: 'teaminbox.changed'; boxId: string; boxAddress: string; key: string; change: 'assigned' | 'status'; info: TeamInboxInfo; subject?: string; byUserId: string | null }
   /** Team-Posteingang: neuer bzw. gelöschter interner Kommentar (comment null = gelöscht) */

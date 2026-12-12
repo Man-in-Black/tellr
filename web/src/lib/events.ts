@@ -42,6 +42,7 @@ const TYPE_SET: Record<ServerEvent['type'], true> = {
   'meet.invite': true,
   'meet.state': true,
   'booking.changed': true,
+  'secret.opened': true,
   'teaminbox.changed': true,
   'teaminbox.comment': true,
   'teaminbox.presence': true,

@@ -6,18 +6,29 @@
 import { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { Activity, AlertTriangle, Building2, RefreshCw, Search, Server, X } from 'lucide-react';
-import type { CheckmkProblem } from '@tellr/shared';
+import { Activity, AlertTriangle, Building2, ChevronRight, ChevronsDownUp, ChevronsUpDown, RefreshCw, Search, Server, X } from 'lucide-react';
+import type { CheckmkProblem, CheckmkState } from '@tellr/shared';
 import { Card, EmptyState, IconButton, Input, Skeleton, Tabs } from '@/components/ui';
 import { api, errorMessage } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { useFeature } from '@/lib/queries';
 import { companyPath } from '@/features/companies/api';
 import { mk, useCheckmkConfig, useProblems } from './api';
-import { ProblemRow } from './components';
+import { ProblemRow, StateBadge } from './components';
 import { CheckmkSetup } from './CheckmkSettings';
 
 type Filter = 'unhandled' | 'all' | 'handled';
+
+const COLLAPSED_KEY = 'tellr.monitoring.collapsed';
+
+const STATE_ORDER: CheckmkState[] = ['down', 'unreachable', 'crit', 'unknown', 'warn'];
+
+/** Anzahl je Zustand (schwerste zuerst) für den Kopf einer Gruppe */
+function stateCounts(list: CheckmkProblem[]): [CheckmkState, number][] {
+  const m = new Map<CheckmkState, number>();
+  for (const p of list) m.set(p.state, (m.get(p.state) ?? 0) + 1);
+  return STATE_ORDER.filter((s) => m.has(s)).map((s) => [s, m.get(s)!]);
+}
 
 export function MonitoringPage() {
   const { data: cfg, isLoading } = useCheckmkConfig();
@@ -95,6 +106,38 @@ function ProblemBoard({ multi }: { multi: boolean }) {
     return [...m.entries()].sort(([a], [b]) => (a ? (b ? a.localeCompare(b) : -1) : 1));
   }, [shown]);
 
+  /* Eingeklappte Gruppen (je Firma bzw. „-“ ohne Zuordnung), im Browser gemerkt */
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? '[]') as string[]);
+    } catch {
+      return new Set();
+    }
+  });
+  const saveCollapsed = (next: Set<string>) => {
+    setCollapsed(next);
+    try {
+      localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next].slice(-500)));
+    } catch {
+      /* ohne Speicher nur für diese Sitzung */
+    }
+  };
+  const toggle = (key: string) => {
+    const next = new Set(collapsed);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    saveCollapsed(next);
+  };
+  const allCollapsed = groups.length > 0 && groups.every(([d]) => collapsed.has(d || '-'));
+  const toggleAll = () => {
+    const next = new Set(collapsed);
+    for (const [d] of groups) {
+      if (allCollapsed) next.delete(d || '-');
+      else next.add(d || '-');
+    }
+    saveCollapsed(next);
+  };
+
   const refresh = async () => {
     await api('/checkmk/problems', { query: { fresh: '1' } }).catch(() => undefined);
     void qc.invalidateQueries({ queryKey: mk.all });
@@ -110,6 +153,11 @@ function ProblemBoard({ multi }: { multi: boolean }) {
           <h1 className="text-xl font-semibold tracking-tight">Monitoring</h1>
           <p className="text-sm text-muted">Aktuelle Probleme aus Checkmk – Hosts nicht erreichbar, Services nicht OK</p>
         </div>
+        {groups.length > 1 && (
+          <IconButton label={allCollapsed ? 'Alle ausklappen' : 'Alle einklappen'} onClick={toggleAll}>
+            {allCollapsed ? <ChevronsUpDown className="h-4 w-4" /> : <ChevronsDownUp className="h-4 w-4" />}
+          </IconButton>
+        )}
         <IconButton label="Aktualisieren" onClick={() => void refresh()}>
           <RefreshCw className={cn('h-4 w-4', isFetching && 'animate-spin')} />
         </IconButton>
@@ -181,30 +229,58 @@ function ProblemBoard({ multi }: { multi: boolean }) {
           </EmptyState>
         ) : (
           <div className="space-y-4">
-            {groups.map(([d, list]) => (
-              <section key={d || '-'} className="rounded-2xl border border-border bg-surface p-2 shadow-card">
-                <h2 className="flex items-center gap-2 px-2 pb-1 pt-1 text-sm font-semibold">
-                  <Building2 className="h-4 w-4 text-muted" />
-                  {d ? (
-                    companies ? (
-                      <Link to={companyPath(d)} className="hover:underline">
-                        {d}
-                      </Link>
+            {groups.map(([d, list]) => {
+              const key = d || '-';
+              // Bei Suche bzw. Sprung zu einem Host immer offen – sonst lägen Treffer verborgen
+              const open = !!q.trim() || !collapsed.has(key);
+              return (
+                <section key={key} className="rounded-2xl border border-border bg-surface shadow-card">
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    aria-expanded={open}
+                    onClick={() => toggle(key)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggle(key);
+                      }
+                    }}
+                    className={cn('flex cursor-pointer select-none flex-wrap items-center gap-2 rounded-2xl px-4 py-2.5 text-sm font-semibold hover:bg-hover/60', open && 'rounded-b-none')}
+                  >
+                    <ChevronRight className={cn('h-4 w-4 shrink-0 text-muted transition-transform', open && 'rotate-90')} />
+                    <Building2 className="h-4 w-4 shrink-0 text-muted" />
+                    {d ? (
+                      companies ? (
+                        <Link to={companyPath(d)} onClick={(e) => e.stopPropagation()} className="hover:underline" title="Firmenseite öffnen">
+                          {d}
+                        </Link>
+                      ) : (
+                        d
+                      )
                     ) : (
-                      d
-                    )
-                  ) : (
-                    <span className="text-muted">Ohne Firmen-Zuordnung</span>
+                      <span className="text-muted">Ohne Firmen-Zuordnung</span>
+                    )}
+                    <span className="text-xs font-normal text-muted">{list.length}</span>
+                    <span className="ml-auto flex flex-wrap items-center gap-1.5">
+                      {stateCounts(list).map(([state, n]) => (
+                        <span key={state} className="inline-flex items-center gap-1 text-xs font-normal text-muted">
+                          <StateBadge state={state} />
+                          <span className="tabular-nums">{n}</span>
+                        </span>
+                      ))}
+                    </span>
+                  </div>
+                  {open && (
+                    <ul className="divide-y divide-border px-2 pb-2">
+                      {list.map((p) => (
+                        <ProblemRow key={p.key} problem={p} showCompanies={p.domains.length > 1} showInstance={multi} highlight={!!host && p.host === host} />
+                      ))}
+                    </ul>
                   )}
-                  <span className="text-xs font-normal text-muted">{list.length}</span>
-                </h2>
-                <ul className="divide-y divide-border">
-                  {list.map((p) => (
-                    <ProblemRow key={p.key} problem={p} showCompanies={p.domains.length > 1} showInstance={multi} highlight={!!host && p.host === host} />
-                  ))}
-                </ul>
-              </section>
-            ))}
+                </section>
+              );
+            })}
           </div>
         )}
       </div>

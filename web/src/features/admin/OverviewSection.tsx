@@ -15,9 +15,9 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import type { AdminOverview } from '@tellr/shared';
+import type { AdminOverview, UpdateInfo } from '@tellr/shared';
 import { api } from '@/lib/api';
-import { useAppInfo } from '@/lib/queries';
+import { useAppInfo, useFeature } from '@/lib/queries';
 import { Badge, Button, Card, PageHeader, Progress, Skeleton, StatCard } from '@/components/ui';
 import { formatBytes, formatDuration, relativeTime } from '@/features/profile/format';
 import { auditLabel, auditTone } from './audit-labels';
@@ -28,6 +28,8 @@ export function OverviewSection() {
   const navigate = useNavigate();
   const { data: app } = useAppInfo();
   const { data, isLoading } = useQuery({ queryKey: overviewKey, queryFn: () => api<AdminOverview>('/admin/overview'), refetchInterval: 60_000 });
+  const updatesOn = useFeature('updates');
+  const updates = useQuery({ queryKey: ['updates'], queryFn: () => api<UpdateInfo>('/updates'), enabled: updatesOn, staleTime: 60 * 60_000, retry: false });
 
   if (isLoading || !data) {
     return (
@@ -109,6 +111,10 @@ export function OverviewSection() {
         <Card className="lg:col-span-2" icon={<Gauge />} title="System">
           <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
             <Item label="Version" value={data.version} />
+            <Item
+              label="Neueste Version"
+              value={updates.data?.server ? (updates.data.serverNewer ? `${updates.data.server.version} – Update verfügbar` : `${updates.data.server.version} (aktuell)`) : updatesOn ? 'unbekannt' : 'Prüfung aus'}
+            />
             <Item label="Laufzeit" value={formatDuration(data.uptimeSec)} />
             <Item label="Node.js" value={data.nodeVersion} />
             <Item label="Module" value={String(data.modules.length)} />

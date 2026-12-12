@@ -65,8 +65,12 @@ function mediapipeWasm(): Plugin {
   };
 }
 
+/** Version des Builds (Hinweis „Tellr wurde aktualisiert“, sobald der Server eine andere meldet) */
+const tellrVersion = (JSON.parse(fs.readFileSync(r('../package.json'), 'utf8')) as { version?: string }).version ?? '';
+
 export default defineConfig({
   plugins: [react(), tailwindcss(), excalidrawFonts(), mediapipeWasm()],
+  define: { __TELLR_VERSION__: JSON.stringify(tellrVersion) },
   resolve: {
     alias: {
       '@tellr/shared': r('../shared/src/index.ts'),

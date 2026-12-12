@@ -31,3 +31,4 @@ export * from './remote';
 export * from './secrets';
 export * from './automations';
 export * from './pgp';
+export * from './updates';

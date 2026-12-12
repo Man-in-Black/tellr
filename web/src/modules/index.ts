@@ -42,6 +42,7 @@ import remote from '@/features/remote/module';
 import secrets from '@/features/secrets/module';
 import automations from '@/features/automations/module';
 import pgp from '@/features/pgp/module';
+import updates from '@/features/updates/module';
 
 export const allModules: WebModule[] = [
   home,
@@ -92,10 +93,11 @@ export const allModules: WebModule[] = [
   mailtools,
   tenants,
   onboarding,
+  updates,
 ];
 
 /** Gäste (per Einladung): nur Chat, Anrufe, Benachrichtigungen und die passenden Einstellungen */
-const GUEST_MODULES = new Set(['chat', 'meet', 'meet-recordings', 'transcribe', 'notifications', 'settings', 'profile']);
+const GUEST_MODULES = new Set(['chat', 'meet', 'meet-recordings', 'transcribe', 'notifications', 'settings', 'profile', 'updates']);
 const GUEST_SETTINGS = new Set(['general', 'info', 'profile', 'security', 'chat', 'notifications']);
 
 export function activeModules(ctx: ModuleActivationContext): WebModule[] {

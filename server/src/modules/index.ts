@@ -37,5 +37,6 @@ import remote from './remote/index.js';
 import secrets from './secrets/index.js';
 import automations from './automations/index.js';
 import pgp from './pgp/index.js';
+import updates from './updates/index.js';
 
-export const allModules: ServerModule[] = [microsoft, google, imap, dav, smime, ai, notifications, mailcow, mailarchiver, search, chat, triage, threecx, timetrack, meet, paperless, localtasks, bookstack, notes, booking, timeline, teaminbox, backup, transcribe, mailtools, office, zammad, companies, checkmk, remote, secrets, automations, pgp, tenantsModule];
+export const allModules: ServerModule[] = [microsoft, google, imap, dav, smime, ai, notifications, mailcow, mailarchiver, search, chat, triage, threecx, timetrack, meet, paperless, localtasks, bookstack, notes, booking, timeline, teaminbox, backup, transcribe, mailtools, office, zammad, companies, checkmk, remote, secrets, automations, pgp, updates, tenantsModule];

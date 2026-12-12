@@ -114,6 +114,7 @@ export function ProblemRow({ problem: p, showCompanies = true, showInstance, hig
           )
         )}
         <Dropdown
+          align="right"
           trigger={
             <IconButton label="Weitere Aktionen" size="icon-sm" disabled={busy}>
               <MoreHorizontal className="h-4 w-4" />

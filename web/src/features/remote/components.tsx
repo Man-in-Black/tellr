@@ -69,6 +69,7 @@ export function RemotePanel({ domain, name }: CompanyExtensionProps) {
                 Verbinden
               </Button>
               <Dropdown
+                align="right"
                 trigger={
                   <IconButton label="Weitere Aktionen" size="icon-sm">
                     <MoreHorizontal className="h-4 w-4" />
@@ -178,6 +179,7 @@ export function RemoteCallAction({ domain, name, compact }: CompanyExtensionProp
   if (!compact || !data?.length) return null;
   return (
     <Dropdown
+      align="right"
       trigger={
         <button type="button" className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-muted hover:bg-hover hover:text-fg" title="Fernwartung starten">
           <MonitorSmartphone className="h-3.5 w-3.5" /> Fernwartung

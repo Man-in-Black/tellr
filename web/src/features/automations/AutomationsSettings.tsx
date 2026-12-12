@@ -119,6 +119,7 @@ export function AutomationsSettings() {
                 </div>
                 {testing === r.id && <Spinner className="h-4 w-4" />}
                 <Dropdown
+                  align="right"
                   trigger={
                     <IconButton label="Aktionen" size="icon-sm">
                       <MoreHorizontal className="h-4 w-4" />

@@ -12,7 +12,7 @@ import { cn, openExternal } from '@/lib/utils';
 import type { CompanyExtensionProps } from '@/modules/types';
 import { CompanyCard } from '@/features/companies/CompanyCard';
 import { useCheckmkConfig, useCompanyMonitoring } from './api';
-import { MappingDialog, ProblemRow, ProblemSummary, StateBadge } from './components';
+import { InstanceTag, MappingDialog, ProblemRow, ProblemSummary, StateBadge } from './components';
 
 export function CompanyMonitoringPanel({ domain, name }: CompanyExtensionProps) {
   const { data: cfg } = useCheckmkConfig();
@@ -78,6 +78,7 @@ export function CompanyMonitoringPanel({ domain, name }: CompanyExtensionProps) 
                     <span className="truncate">{h.name}</span>
                     <ExternalLink className="h-3 w-3 shrink-0 text-muted" />
                   </button>
+                  {multi && <InstanceTag name={h.instanceName} />}
                 </li>
               ))}
             </ul>

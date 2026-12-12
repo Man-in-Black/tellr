@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { formatDistanceToNowStrict } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { Building2, CheckCheck, Clock, ExternalLink, LifeBuoy, MoreHorizontal, Plus, Trash2, Wrench } from 'lucide-react';
+import { Building2, CheckCheck, Server, Clock, ExternalLink, LifeBuoy, MoreHorizontal, Plus, Trash2, Wrench } from 'lucide-react';
 import { CHECKMK_MAPPING_LABELS, CHECKMK_STATE_LABELS, type CheckmkMapping, type CheckmkMappingKind, type CheckmkProblem, type CheckmkState } from '@tellr/shared';
 import { Badge, Button, Dropdown, Field, IconButton, Input, Modal, Select, Spinner, type MenuItem } from '@/components/ui';
 import { errorMessage } from '@/lib/api';
@@ -76,6 +76,7 @@ export function ProblemRow({ problem: p, showCompanies = true, showInstance, hig
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
           <span className="truncate text-sm font-medium">{p.hostAlias ? `${p.hostAlias} (${p.host})` : p.host}</span>
           {p.service && <span className="truncate text-sm text-fg/85">· {p.service}</span>}
+          {showInstance && <InstanceTag name={p.instanceName} className="self-center" />}
         </div>
         {p.output && <div className="line-clamp-2 break-words text-xs text-muted">{p.output}</div>}
         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
@@ -94,7 +95,6 @@ export function ProblemRow({ problem: p, showCompanies = true, showInstance, hig
               Wartung
             </Badge>
           )}
-          {showInstance && <span>{p.instanceName}</span>}
           {showCompanies &&
             p.domains.map((d) => (
               <Link key={d} to={companyPath(d)} className="inline-flex items-center gap-0.5 rounded px-1 hover:bg-hover hover:text-fg">
@@ -134,6 +134,19 @@ export function ProblemRow({ problem: p, showCompanies = true, showInstance, hig
         />
       )}
     </li>
+  );
+}
+
+/** Checkmk-Site (Instanz) als Kennzeichen – bei mehreren Sites an jedem Problem und Host */
+export function InstanceTag({ name, className }: { name: string; className?: string }) {
+  return (
+    <span
+      title={`Checkmk-Site: ${name}`}
+      className={cn('inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface-2 px-1.5 py-px text-[11px] font-medium text-fg/80', className)}
+    >
+      <Server className="h-3 w-3 text-muted" />
+      {name}
+    </span>
   );
 }
 

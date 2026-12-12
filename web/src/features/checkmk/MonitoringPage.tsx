@@ -6,7 +6,7 @@
 import { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { Activity, AlertTriangle, Building2, RefreshCw, Search, X } from 'lucide-react';
+import { Activity, AlertTriangle, Building2, RefreshCw, Search, Server, X } from 'lucide-react';
 import type { CheckmkProblem } from '@tellr/shared';
 import { Card, EmptyState, IconButton, Input, Skeleton, Tabs } from '@/components/ui';
 import { api, errorMessage } from '@/lib/api';
@@ -47,6 +47,8 @@ function ProblemBoard({ multi }: { multi: boolean }) {
   const domain = params.get('domain');
   const [filter, setFilter] = useState<Filter>(host ? 'all' : 'unhandled');
   const [q, setQ] = useState(host ?? '');
+  /** Nur Probleme einer Checkmk-Site (bei mehreren); leer = alle */
+  const [site, setSite] = useState(params.get('instance') ?? '');
   const { data, isLoading, error, isFetching } = useProblems();
   const qc = useQueryClient();
   const companies = useFeature('companies');
@@ -59,10 +61,24 @@ function ProblemBoard({ multi }: { multi: boolean }) {
       if (filter === 'unhandled' && handled) return false;
       if (filter === 'handled' && !handled) return false;
       if (domain && !p.domains.includes(domain)) return false;
+      if (site && p.instanceId !== site) return false;
       if (!term) return true;
       return [p.host, p.hostAlias, p.service, p.output, ...p.domains].some((x) => x?.toLowerCase().includes(term));
     });
-  }, [all, filter, q, domain]);
+  }, [all, filter, q, domain, site]);
+
+  /** Sites mit Zahl der (je nach Reiter) passenden Probleme – für den Filter */
+  const sites = useMemo(() => {
+    const m = new Map<string, { name: string; n: number }>();
+    for (const p of all) {
+      const handled = p.acknowledged || p.downtime;
+      const counts = filter === 'all' || (filter === 'handled' ? handled : !handled);
+      const e = m.get(p.instanceId) ?? { name: p.instanceName, n: 0 };
+      if (counts) e.n++;
+      m.set(p.instanceId, e);
+    }
+    return [...m.entries()].sort((a, b) => a[1].name.localeCompare(b[1].name));
+  }, [all, filter]);
 
   const counts = useMemo(() => {
     const handled = all.filter((p) => p.acknowledged || p.downtime).length;
@@ -116,6 +132,25 @@ function ProblemBoard({ multi }: { multi: boolean }) {
               <X className="h-3 w-3" />
             </button>
           </span>
+        )}
+        {multi && sites.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1">
+            {[['', { name: 'Alle Sites', n: 0 }] as const, ...sites].map(([id, s]) => (
+              <button
+                key={id || 'all'}
+                type="button"
+                onClick={() => setSite(id)}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors',
+                  site === id ? 'border-primary bg-primary-soft text-primary' : 'border-border text-fg/85 hover:bg-hover',
+                )}
+              >
+                {id && <Server className="h-3 w-3" />}
+                {s.name}
+                {id && <span className="tabular-nums text-muted">{s.n}</span>}
+              </button>
+            ))}
+          </div>
         )}
         <div className="relative ml-auto w-full sm:w-72">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle" />

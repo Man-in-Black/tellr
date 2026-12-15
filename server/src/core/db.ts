@@ -339,6 +339,20 @@ const coreMigrations: { id: string; sql: string; run?: (d: DB) => void }[] = [
       CREATE INDEX service_credentials_user ON service_credentials(user_id);
     `,
   },
+  {
+    // Letzte Aktivität je Benutzer (bleibt auch nach Abmeldung/Ablauf der Sitzung erhalten). Bestand aus den
+    // Sitzungen bzw. der letzten Anmeldung übernehmen.
+    id: 'core-010-user-last-seen',
+    sql: `
+      ALTER TABLE users ADD COLUMN last_seen_at TEXT;
+      UPDATE users SET last_seen_at = (
+        SELECT MAX(v) FROM (
+          SELECT MAX(COALESCE(s.last_seen, s.created_at)) AS v FROM sessions s WHERE s.user_id = users.id
+          UNION ALL SELECT users.last_login_at
+        )
+      );
+    `,
+  },
 ];
 
 /** SHA-256 als Hex (Sitzungs-IDs in der Datenbank) */

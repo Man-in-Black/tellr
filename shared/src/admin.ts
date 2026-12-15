@@ -141,6 +141,8 @@ export interface AdminUser extends User {
   disabled: boolean;
   createdAt: string;
   lastLoginAt?: string | null;
+  /** Zuletzt aktiv in Tellr (auf ca. 5 Minuten genau) */
+  lastSeenAt?: string | null;
   accountCount: number;
   sessionCount: number;
   profile: UserProfile;

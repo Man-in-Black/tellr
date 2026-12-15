@@ -61,6 +61,8 @@ export interface UserRow {
   totp_last_counter: number;
   recovery_codes_json: string;
   last_login_at: string | null;
+  /** Letzte Aktivität (Anfrage mit gültiger Sitzung, höchstens alle 5 Min. aktualisiert) */
+  last_seen_at: string | null;
   created_at: string;
   sso_subject: string | null;
   is_guest: number;
@@ -162,6 +164,7 @@ export const users = {
       disabled: !!r.disabled,
       createdAt: r.created_at,
       lastLoginAt: r.last_login_at,
+      lastSeenAt: r.last_seen_at,
       accountCount: r.account_count,
       sessionCount: r.session_count,
       profile: JSON.parse(r.profile_json || '{}') as UserProfile,
@@ -423,7 +426,9 @@ export const users = {
   },
 
   touchLogin(id: string) {
-    getDb().prepare(`UPDATE users SET last_login_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`).run(id);
+    getDb()
+      .prepare(`UPDATE users SET last_login_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`)
+      .run(id);
   },
 
   /* ───────────── Profil & Avatar ───────────── */
@@ -604,7 +609,9 @@ export const sessions = {
     const now = Date.now();
     if ((lastTouch.get(id) ?? 0) < now - 300_000) {
       lastTouch.set(id, now);
-      getDb().prepare('UPDATE sessions SET last_seen = ?, ip = ? WHERE id = ?').run(new Date(now).toISOString(), req.ip ?? null, id);
+      const iso = new Date(now).toISOString();
+      getDb().prepare('UPDATE sessions SET last_seen = ?, ip = ? WHERE id = ?').run(iso, req.ip ?? null, id);
+      getDb().prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').run(iso, r.id);
     }
     return { user: toUser(r, { sso: !!r.session_sso }), sessionId: id, sso: !!r.session_sso };
   },

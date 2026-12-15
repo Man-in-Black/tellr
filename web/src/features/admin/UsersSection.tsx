@@ -48,7 +48,7 @@ import {
   useConfirm,
   type MenuItem,
 } from '@/components/ui';
-import { parseUserAgent, relativeTime } from '@/features/profile/format';
+import { absoluteTime, parseUserAgent, relativeTime } from '@/features/profile/format';
 import { overviewKey } from './OverviewSection';
 
 /** SSO-Anmeldungen fragen in Tellr keinen zweiten Faktor ab – dafür ist der Anbieter zuständig */
@@ -333,6 +333,7 @@ export function UsersSection() {
               <Th className="hidden sm:table-cell">Sicherheit</Th>
               <Th className="hidden lg:table-cell">Konten</Th>
               <Th className="hidden md:table-cell">Letzte Anmeldung</Th>
+              <Th className="hidden md:table-cell">Zuletzt aktiv</Th>
               <Th className="w-10" />
             </tr>
           </thead>
@@ -402,6 +403,9 @@ export function UsersSection() {
                 </Td>
                 <Td className="hidden tabular-nums lg:table-cell">{u.accountCount}</Td>
                 <Td className="hidden text-muted md:table-cell">{relativeTime(u.lastLoginAt, 'noch nie')}</Td>
+                <Td className="hidden text-muted md:table-cell" title={u.lastSeenAt ? absoluteTime(u.lastSeenAt) : undefined}>
+                  {relativeTime(u.lastSeenAt, 'noch nie')}
+                </Td>
                 <Td>
                   <Dropdown
                     align="right"
@@ -867,6 +871,10 @@ function UserDrawer({ user, superAdmin, tenantName, onClose }: { user: AdminUser
           <div>
             <dt className="text-xs text-muted">Letzte Anmeldung</dt>
             <dd>{relativeTime(user.lastLoginAt, 'noch nie')}</dd>
+          </div>
+          <div>
+            <dt className="text-xs text-muted">Zuletzt aktiv</dt>
+            <dd title={user.lastSeenAt ? absoluteTime(user.lastSeenAt) : undefined}>{relativeTime(user.lastSeenAt, 'noch nie')}</dd>
           </div>
           {tenantName && (
             <div>

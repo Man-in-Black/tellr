@@ -14,7 +14,7 @@ import { calKey, calKeyOf, createEvent, invalidateEvents, updateEvent } from './
 import { AvailabilityHint, FindTime } from './FindTime';
 import { LocationInput } from './LocationInput';
 import { isOccurrence, isSeriesMaster, splitSeries, type SplitContext } from './series';
-import { PRESET_LABELS, buildRRule, parseRRule, type RecurrencePreset, type RecurrenceState } from './rrule';
+import { PRESET_LABELS, WEEK_DAYS, buildRRule, dayCode, followStart, parseRRule, sortDays, weeklyDays, type RecurrencePreset, type RecurrenceState } from './rrule';
 import { REMINDER_OPTIONS, SHOW_AS_LABELS, eventDescription, eventMeeting, meetingLabel, parseEventDate, toDateInput, toTimeInput } from './utils';
 import { HIDDEN_KEY, usePersistentSet } from './visibility';
 
@@ -184,7 +184,15 @@ export function EventEditor({
   );
   const durationMin = selection ? Math.round((selection.e - selection.s) / 60_000) : 60;
   const pickTime = useCallback((start: Date, end: Date) => {
-    setS((p) => ({ ...p, allDay: false, startDate: toDateInput(start), startTime: toTimeInput(start), endDate: toDateInput(end), endTime: toTimeInput(end) }));
+    setS((p) => ({
+      ...p,
+      allDay: false,
+      startDate: toDateInput(start),
+      startTime: toTimeInput(start),
+      endDate: toDateInput(end),
+      endTime: toTimeInput(end),
+      recurrence: followStart(p.recurrence, parseEventDate(p.startDate), start),
+    }));
   }, []);
   const toggleOptional = (address: string) =>
     setS((p) => ({ ...p, optional: p.optional.includes(address) ? p.optional.filter((a) => a !== address) : [...p.optional, address] }));
@@ -202,7 +210,14 @@ export function EventEditor({
       const newStart = p.allDay ? parseEventDate(date) : new Date(`${date}T${time || '00:00'}`);
       if (Number.isNaN(newStart.getTime())) return { ...p, startDate: date, startTime: time };
       const newEnd = new Date(newStart.getTime() + dur * 60_000);
-      return { ...p, startDate: date, startTime: time, endDate: toDateInput(newEnd), endTime: p.allDay ? p.endTime : toTimeInput(newEnd) };
+      return {
+        ...p,
+        startDate: date,
+        startTime: time,
+        endDate: toDateInput(newEnd),
+        endTime: p.allDay ? p.endTime : toTimeInput(newEnd),
+        recurrence: followStart(p.recurrence, oldStart, newStart),
+      };
     });
   };
 
@@ -509,6 +524,7 @@ export function EventEditor({
           </Field>
         </div>
 
+        {!occurrence && s.recurrence.preset === 'weekly' && <WeekdayPicker recurrence={s.recurrence} startDate={s.startDate} onChange={(r) => set('recurrence', r)} />}
         {!occurrence && s.recurrence.preset === 'custom' && s.recurrence.raw && (
           <div className="rounded-md bg-surface-2 px-3 py-2 font-mono text-xs text-muted">RRULE: {s.recurrence.raw}</div>
         )}
@@ -553,5 +569,44 @@ export function EventEditor({
       </form>
       )}
     </Modal>
+  );
+}
+
+/** Wochentage einer wöchentlichen Serie; der Tag des ersten Termins ist immer dabei */
+function WeekdayPicker({ recurrence, startDate, onChange }: { recurrence: RecurrenceState; startDate: string; onChange: (r: RecurrenceState) => void }) {
+  const start = parseEventDate(startDate);
+  const startCode = Number.isNaN(start.getTime()) ? undefined : dayCode(start);
+  const active = startCode ? weeklyDays(recurrence, start) : sortDays(recurrence.days);
+  const toggle = (code: string) => {
+    const next = active.includes(code) ? active.filter((c) => c !== code) : [...active, code];
+    onChange({ ...recurrence, days: sortDays(next) });
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="text-xs text-muted">Am</span>
+      <div className="flex flex-wrap gap-1" role="group" aria-label="Wochentage">
+        {WEEK_DAYS.map((d) => {
+          const on = active.includes(d.code);
+          const locked = d.code === startCode;
+          return (
+            <button
+              key={d.code}
+              type="button"
+              aria-pressed={on}
+              disabled={locked}
+              title={locked ? `${d.name} – Tag des ersten Termins (über das Startdatum änderbar)` : d.name}
+              onClick={() => toggle(d.code)}
+              className={
+                'h-8 w-9 rounded-md border text-xs font-medium transition-colors ' +
+                (on ? 'border-primary bg-primary text-primary-fg' : 'border-border bg-surface text-muted hover:bg-surface-2') +
+                (locked ? ' cursor-default opacity-90' : '')
+              }
+            >
+              {d.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
   );
 }

@@ -20,7 +20,7 @@ import { Button, Modal } from '@/components/ui';
 import { errorMessage } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { createEvent, deleteEvent, fetchEvents, updateEvent } from './api';
-import { buildRRule, parseRRule, ruleEnd, withRuleEnd } from './rrule';
+import { buildRRule, parseRRule, ruleEnd, shiftDays, withRuleEnd } from './rrule';
 import { parseEventDate, toDateInput } from './utils';
 
 export type SeriesScope = 'occurrence' | 'following' | 'series';
@@ -140,9 +140,13 @@ function ScopeOption({
 /** Regeln, die sich beim Verschieben auf einen anderen Tag sauber mitziehen lassen */
 const DAY_SHIFTABLE = new Set(['daily', 'weekly', 'monthly', 'yearly']);
 
-/** Regel auf einen neuen Starttag umstellen (Wochentag/Monatstag), Endbedingung bleibt exakt erhalten */
-function shiftRule(rule: string, start: Date): string {
-  const state = parseRRule(rule);
+/**
+ * Regel auf einen neuen Starttag umstellen (Wochentag/Monatstag), Endbedingung bleibt exakt erhalten.
+ * dayDelta: um so viele Tage wandern auch alle gewählten Wochentage einer wöchentlichen Serie.
+ */
+function shiftRule(rule: string, start: Date, dayDelta: number): string {
+  const parsed = parseRRule(rule);
+  const state = parsed.preset === 'weekly' ? { ...parsed, days: shiftDays(parsed.days, dayDelta) } : parsed;
   if (!DAY_SHIFTABLE.has(state.preset)) {
     throw new Error(
       'Bei dieser Wiederholungsregel lässt sich die Serie nur in der Uhrzeit verschieben, nicht auf einen anderen Tag. Verschiebe nur diesen Termin oder passe die Serie über „Bearbeiten“ an.',
@@ -211,7 +215,7 @@ export function seriesMovePatch(
   }
   const fmt = (d: Date) => (next.allDay ? toDateInput(d) : d.toISOString());
   const patch: Partial<EventInput> = { start: fmt(start), end: fmt(end), allDay: next.allDay, timeZone: localTz() };
-  if (dayDelta !== 0 && master.recurrence) patch.recurrence = shiftRule(master.recurrence, start);
+  if (dayDelta !== 0 && master.recurrence) patch.recurrence = shiftRule(master.recurrence, start, dayDelta);
   return patch;
 }
 
@@ -236,7 +240,8 @@ export async function followingMoveInput(
 ): Promise<EventInput> {
   const fmt = (d: Date) => (next.allDay ? toDateInput(d) : d.toISOString());
   let rule = await followingRule(ctx.master, ctx.occurrence);
-  if (differenceInCalendarDays(next.start, parseEventDate(ctx.occurrence.start)) !== 0) rule = shiftRule(rule, next.start);
+  const dayDelta = differenceInCalendarDays(next.start, parseEventDate(ctx.occurrence.start));
+  if (dayDelta !== 0) rule = shiftRule(rule, next.start, dayDelta);
   return { ...seriesContent(ctx.master), start: fmt(next.start), end: fmt(next.end), allDay: next.allDay, timeZone: localTz(), recurrence: rule };
 }
 

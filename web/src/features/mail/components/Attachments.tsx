@@ -7,6 +7,7 @@ import { useAccountsWith } from '@/lib/queries';
 import { formatSize } from '@/lib/utils';
 import { IconButton } from '@/components/ui';
 import { StoragePickerDialog } from '@/features/files/StorageBrowser';
+import { openMailAttachmentView, useOfficeViewable } from '@/features/office/api';
 import { useExtensions } from '@/modules/context';
 import { attachmentUrl, pathId, type MessageRef } from '../api';
 import { AttachmentPreview, previewKind, type PreviewFile } from './AttachmentPreview';
@@ -23,17 +24,29 @@ function iconFor(ct: string, name: string) {
   return File;
 }
 
-const previewable = (a: AttachmentInfo) => previewKind(a) !== null;
-
 export function AttachmentList({ attachments, msgRef }: { attachments: AttachmentInfo[]; msgRef: MessageRef }) {
   const storage = useAccountsWith('storage');
   const actionExt = useExtensions('attachmentActions');
   const [preview, setPreview] = useState<PreviewFile | null>(null);
   const [saving, setSaving] = useState<AttachmentInfo | null>(null);
+  const officeViewable = useOfficeViewable();
   const visible = attachments.filter((a) => !a.inline || !a.contentId);
   if (!visible.length) return null;
 
   const total = visible.reduce((s, a) => s + (a.size || 0), 0);
+
+  /** Vorschau-Angaben; Office-Dateien ohne eigene Vorschau zeigt der Office-Editor im Lesemodus */
+  const previewFile = (a: AttachmentInfo): PreviewFile => ({
+    ...a,
+    url: attachmentUrl(msgRef, a.id),
+    inlineUrl: attachmentUrl(msgRef, a.id, true),
+    office: officeViewable(a)
+      ? {
+          key: JSON.stringify([msgRef.accountId, msgRef.folderId, msgRef.id, a.id]),
+          load: () => openMailAttachmentView({ accountId: msgRef.accountId, folderId: msgRef.folderId, messageId: msgRef.id, attachmentId: a.id }),
+        }
+      : undefined,
+  });
 
   const saveToCloud = async (accountId: string, folderId: string | null, a: AttachmentInfo) => {
     try {
@@ -83,8 +96,8 @@ export function AttachmentList({ attachments, msgRef }: { attachments: Attachmen
                 <div className="text-xs text-muted">{formatSize(a.size)}</div>
               </div>
               <div className="flex shrink-0 items-center">
-                {previewable(a) && (
-                  <IconButton label="Vorschau" size="icon-sm" onClick={() => setPreview({ ...a, url: attachmentUrl(msgRef, a.id), inlineUrl: attachmentUrl(msgRef, a.id, true) })}>
+                {(previewKind(a) !== null || officeViewable(a)) && (
+                  <IconButton label="Vorschau" size="icon-sm" onClick={() => setPreview(previewFile(a))}>
                     <Eye className="h-4 w-4" />
                   </IconButton>
                 )}

@@ -706,6 +706,10 @@ Technisch ist Tellr der **WOPI-Host**: Collabora holt die Datei über `/api/offi
 signierten Token (an Person und Dokument gebunden, Berechtigung wird bei jedem Aufruf neu geprüft) und schreibt sie dort
 zurück. Hat jemand die Datei in der Zwischenzeit außerhalb von Tellr geändert, fragt der Editor vor dem Überschreiben nach.
 
+**Mail-Anhänge ansehen:** Office-Anhänge öffnet „Vorschau“ am Anhang direkt im Editor – nur zum Lesen, ohne Download und
+ohne Kopie im Cloud-Speicher. Collabora holt den Anhang dafür über `/api/office/wopi/views/…` frisch aus dem Postfach.
+Anhänge entschlüsselter Nachrichten (S/MIME, PGP) gehen nicht an Collabora und lassen sich nur herunterladen.
+
 **Einrichten mit Docker:** `COLLABORA_URL=https://office.example.com` und `COLLABORA_DOMAIN=office.example.com` in die
 `.env`, die Subdomain im Reverse Proxy (mit WebSockets) auf `127.0.0.1:9980` leiten und starten:
 

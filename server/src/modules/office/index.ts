@@ -6,7 +6,9 @@
  *  - GET  /api/office/files/:id/session: Zugriffstoken + Editor-Adresse für die Editor-Seite
  *  - PUT  /api/office/files/:id/grants: Besitzer gibt das Dokument Kolleginnen und Kollegen (gleicher Mandant) frei
  *  - POST /api/office/files/:id/close: Besitzer beendet die Bearbeitung → bei allen anderen schließt das Dokument mit Hinweis
+ *  - POST /api/office/view/mail: Mail-Anhang nur ansehen (Lesemodus, ohne Download und ohne Kopie im Cloud-Speicher)
  *  - /api/office/wopi/files/:id[/contents]: WOPI-Aufrufe von Collabora (eigene Token-Prüfung, kein Login)
+ *  - /api/office/wopi/views/:id[/contents]: dasselbe für Ansichten (nur lesen)
  *
  * Gelesen und geschrieben wird immer über das Konto des Besitzers. Wer eine Freigabe hat, bearbeitet also die Datei
  * des Besitzers mit – ohne selbst Zugriff auf dessen Speicher zu bekommen. Native Google-Dokumente (Docs/Sheets/Slides)
@@ -17,7 +19,7 @@
  */
 import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { ChatMessage, OfficeCapabilities, OfficeDocument, OfficeOpenResult, OfficeParticipant, OfficeSession, OfficeTestResult } from '@tellr/shared';
+import type { ChatMessage, OfficeCapabilities, OfficeDocument, OfficeOpenResult, OfficeParticipant, OfficeSession, OfficeTestResult, OfficeViewSession } from '@tellr/shared';
 import { config } from '../../config.js';
 import { audit } from '../../core/audit.js';
 import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
@@ -33,6 +35,7 @@ import { chatStore } from '../chat/store.js';
 import { meetCalls } from '../meet/calls.js';
 import { pushStore } from '../notifications/push.js';
 import { MAX_GRANTS, migrations, officeStore, type OfficeFile } from './store.js';
+import { officeViews, viewTokenId, type OfficeView } from './views.js';
 import { discovery, extOf, issueToken, mimeOf, officeAvailable, requireOffice, sameTime, verifyToken } from './wopi.js';
 
 let ctxRef: ModuleContext | null = null;
@@ -106,17 +109,46 @@ const asOwner = <T>(file: OfficeFile, fn: () => Promise<T>) => fetchOwner.run(fi
 
 const isGoogleNative = (contentType: string | undefined) => !!contentType?.startsWith('application/vnd.google-apps.');
 
-/** WOPI: Token aus access_token (Query) bzw. Authorization-Header prüfen, Recht erneut prüfen */
-function wopiAccess(req: FastifyRequest<{ Params: { fileId: string }; Querystring: { access_token?: string } }>): { file: OfficeFile; userId: string } {
-  if (!officeAvailable()) throw new NotFoundError('Dokument');
+type WopiRequest = FastifyRequest<{ Params: { fileId: string }; Querystring: { access_token?: string } }>;
+
+/** Token aus access_token (Query) bzw. Authorization-Header */
+function wopiToken(req: WopiRequest): string | undefined {
   const authz = req.headers.authorization;
-  const token = req.query.access_token || (authz?.startsWith('Bearer ') ? authz.slice(7).trim() : undefined);
-  const userId = verifyToken(token, req.params.fileId);
+  return req.query.access_token || (authz?.startsWith('Bearer ') ? authz.slice(7).trim() : undefined);
+}
+
+/** WOPI: Token aus access_token (Query) bzw. Authorization-Header prüfen, Recht erneut prüfen */
+function wopiAccess(req: WopiRequest): { file: OfficeFile; userId: string } {
+  if (!officeAvailable()) throw new NotFoundError('Dokument');
+  const userId = verifyToken(wopiToken(req), req.params.fileId);
   if (!userId) throw new AppError(401, 'invalid_token', 'Zugriffstoken ungültig oder abgelaufen');
   const file = officeStore.get(req.params.fileId);
   if (!file || !mayEdit(userId, file)) throw new AppError(401, 'invalid_token', 'Kein Zugriff auf dieses Dokument');
   return { file, userId };
 }
+
+/** WOPI für Ansichten: Token gehört zur Ansicht, Ansicht zur Person, Konto weiterhin aktiv */
+function viewAccess(req: WopiRequest): { view: OfficeView; userId: string } {
+  if (!officeAvailable()) throw new NotFoundError('Dokument');
+  const userId = verifyToken(wopiToken(req), viewTokenId(req.params.fileId));
+  if (!userId) throw new AppError(401, 'invalid_token', 'Zugriffstoken ungültig oder abgelaufen');
+  const view = officeViews.get(req.params.fileId);
+  const u = users.row(userId);
+  if (!view || view.userId !== userId || !u || u.disabled) throw new AppError(401, 'invalid_token', 'Kein Zugriff auf dieses Dokument');
+  return { view, userId };
+}
+
+/** Editor-Adresse: urlsrc aus der Discovery + WOPISrc */
+function editorUrl(urlsrc: string, wopiSrc: string, closeButton: boolean): string {
+  const sep = /[?&]$/.test(urlsrc) ? '' : urlsrc.includes('?') ? '&' : '?';
+  return `${urlsrc}${sep}WOPISrc=${encodeURIComponent(wopiSrc)}&lang=de${closeButton ? '&closebutton=1' : ''}`;
+}
+
+/**
+ * Entschlüsselte Anhänge (S/MIME, PGP) gehen nicht an Collabora: Der Inhalt läge sonst entschlüsselt in dessen
+ * Arbeitsverzeichnis. Die bekannten Präfixe der Anhang-Resolver (siehe Route attachment-to-upload).
+ */
+const isDecrypted = (attachmentId: string) => attachmentId.startsWith('smime:') || attachmentId.startsWith('pgp:');
 
 export default defineModule({
   id: 'office',
@@ -168,7 +200,6 @@ export default defineModule({
       const urlsrc = d.edit.get(extOf(file.name));
       if (!urlsrc) throw new BadRequestError('Dieser Dateityp lässt sich nicht bearbeiten');
       const wopiSrc = `${s.wopiBase}/api/office/wopi/files/${encodeURIComponent(file.id)}`;
-      const sep = /[?&]$/.test(urlsrc) ? '' : urlsrc.includes('?') ? '&' : '?';
       const { token, expires } = issueToken(file.id, req.user.id);
       if (file.owner_id !== req.user.id) {
         const set = openers.get(file.id) ?? new Set<string>();
@@ -178,7 +209,7 @@ export default defineModule({
       return {
         fileId: file.id,
         name: file.name,
-        actionUrl: `${urlsrc}${sep}WOPISrc=${encodeURIComponent(wopiSrc)}&lang=de&closebutton=1`,
+        actionUrl: editorUrl(urlsrc, wopiSrc, true),
         accessToken: token,
         accessTokenTtl: expires,
         editorOrigin: new URL(s.url).origin,
@@ -186,6 +217,39 @@ export default defineModule({
         isOwner: file.owner_id === req.user.id,
         grants: officeStore.grants(file.id).map(participant),
         linkAccess: !!file.link_access,
+      };
+    });
+
+    /**
+     * Mail-Anhang nur ansehen: Collabora im Lesemodus, ohne Download und ohne Kopie im Cloud-Speicher. Der Abruf hier
+     * prüft über das Postfach, ob die Person den Anhang sehen darf, und liefert Name und Größe für CheckFileInfo.
+     */
+    app.post('/view/mail', async (req): Promise<OfficeViewSession> => {
+      const s = requireOffice();
+      const ref = parse(
+        z.object({
+          accountId: z.string().min(1).max(200),
+          folderId: z.string().min(1).max(2048),
+          messageId: z.string().min(1).max(2048),
+          attachmentId: z.string().min(1).max(4096),
+        }),
+        req.body,
+      );
+      if (isDecrypted(ref.attachmentId)) {
+        throw new BadRequestError('Entschlüsselte Anhänge zeigt der Office-Editor nicht an – bitte herunterladen');
+      }
+      const d = await discovery();
+      const file = await ctx.mail.getAttachment(req.user.id, ref.accountId, ref.folderId, ref.messageId, ref.attachmentId);
+      const urlsrc = d.edit.get(extOf(file.filename));
+      if (!urlsrc) throw new BadRequestError(`Dateien vom Typ „.${extOf(file.filename) || '?'}“ kann der Office-Editor nicht anzeigen`);
+      const view = officeViews.open(req.user.id, { kind: 'mail', ...ref }, file.filename, file.data.length);
+      const { token, expires } = issueToken(viewTokenId(view.id), req.user.id);
+      return {
+        name: view.name,
+        actionUrl: editorUrl(urlsrc, `${s.wopiBase}/api/office/wopi/views/${encodeURIComponent(view.id)}`, false),
+        accessToken: token,
+        accessTokenTtl: expires,
+        editorOrigin: new URL(s.url).origin,
       };
     });
 
@@ -354,6 +418,48 @@ export default defineModule({
     /** Sperren, Umbenennen, „Speichern unter“ – bewusst nicht angeboten (SupportsLocks/UserCanNotWriteRelative) */
     app.post<WopiReq>('/wopi/files/:fileId', wopi, async (req) => {
       wopiAccess(req);
+      throw new AppError(501, 'not_supported', 'WOPI-Operation wird nicht unterstützt');
+    });
+
+    /* ───────────── Ansichten (nur lesen) ───────────── */
+
+    /** CheckFileInfo: kein Schreibrecht – Collabora öffnet im Lesemodus */
+    app.get<WopiReq>('/wopi/views/:fileId', wopi, async (req) => {
+      const { view, userId } = viewAccess(req);
+      return {
+        BaseFileName: view.name,
+        Size: view.size,
+        OwnerId: view.userId,
+        UserId: userId,
+        UserFriendlyName: users.get(userId)?.name ?? 'Unbekannt',
+        Version: view.id,
+        ReadOnly: true,
+        UserCanWrite: false,
+        UserCanNotWriteRelative: true,
+        UserCanRename: false,
+        SupportsUpdate: false,
+        SupportsLocks: false,
+        SupportsRename: false,
+        PostMessageOrigin: publicOrigin(),
+        EnableOwnerTermination: false,
+      };
+    });
+
+    /** GetFile: frisch aus dem Postfach (Rechte der Person, die die Ansicht geöffnet hat) */
+    app.get<WopiReq>('/wopi/views/:fileId/contents', wopi, async (req, reply) => {
+      const { view } = viewAccess(req);
+      const { accountId, folderId, messageId, attachmentId } = view.source;
+      const file = await fetchOwner.run(view.userId, () => ctx.mail.getAttachment(view.userId, accountId, folderId, messageId, attachmentId));
+      return reply.type('application/octet-stream').send(file.data);
+    });
+
+    /** Speichern, Sperren, Umbenennen – eine Ansicht ist nur zum Lesen */
+    app.post<WopiReq>('/wopi/views/:fileId/contents', wopi, async (req) => {
+      viewAccess(req);
+      throw new AppError(403, 'read_only', 'Dieses Dokument ist nur zum Ansehen geöffnet');
+    });
+    app.post<WopiReq>('/wopi/views/:fileId', wopi, async (req) => {
+      viewAccess(req);
       throw new AppError(501, 'not_supported', 'WOPI-Operation wird nicht unterstützt');
     });
   },

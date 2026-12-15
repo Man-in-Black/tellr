@@ -38,6 +38,18 @@ export interface OfficeSession {
   linkAccess: boolean;
 }
 
+/** Ansicht nur zum Lesen (z. B. Mail-Anhang): Editor-Adresse und Token wie bei OfficeSession, ohne Freigaben */
+export interface OfficeViewSession {
+  name: string;
+  /** Adresse des Editors; per Formular-POST mit access_token laden */
+  actionUrl: string;
+  accessToken: string;
+  /** Ablauf des Tokens in ms seit 1970 */
+  accessTokenTtl: number;
+  /** Ursprung des Editors (für postMessage) */
+  editorOrigin: string;
+}
+
 /** Eintrag der Liste zuletzt geöffneter Dokumente */
 export interface OfficeDocument {
   fileId: string;

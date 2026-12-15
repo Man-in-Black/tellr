@@ -1,17 +1,19 @@
 /**
- * Vorschau einer Datei im Dialog: Bilder, PDF, Audio/Video, Textdateien und
- * (bei hochgeladenen Dateien) .eml-Nachrichten. Für alles andere ein Download-Link.
+ * Vorschau einer Datei im Dialog: Bilder, PDF, Audio/Video, Textdateien,
+ * (bei hochgeladenen Dateien) .eml-Nachrichten und – mit eingerichtetem Office-Editor –
+ * Word-, Excel-, PowerPoint- und OpenDocument-Dateien. Für alles andere ein Download-Link.
  */
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { format } from 'date-fns';
 import { de } from 'date-fns/locale';
 import { Download, ExternalLink, Loader2, Paperclip } from 'lucide-react';
-import type { EmailAddress, MessageDetail } from '@tellr/shared';
+import type { EmailAddress, MessageDetail, OfficeViewSession } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { escapeHtml, formatAddress, formatSize } from '@/lib/utils';
 import { Modal } from '@/components/ui';
 import { ZoomableImage } from '@/components/ZoomableImage';
+import { OfficeViewer } from '@/features/office/OfficeViewer';
 import { buildMailSrcDoc, hasRemoteContent } from '../sanitize';
 import { MailFrame } from './MailFrame';
 
@@ -28,14 +30,19 @@ export interface PreviewFile {
    * stammt aus einer verschlüsselten Nachricht – externe Inhalte werden dann nie geladen (EFAIL).
    */
   message?: { api: string; partUrl: (attachmentId: string, inline?: boolean) => string; encrypted?: boolean };
+  /**
+   * Office-Dokument im Office-Editor ansehen (nur lesen): eindeutiger Schlüssel der Datei und Abruf der Sitzung.
+   * Nur setzen, wenn der Editor den Dateityp kann – greift, wenn es keine eigene Vorschau gibt.
+   */
+  office?: { key: string; load: () => Promise<OfficeViewSession> };
 }
 
-type Kind = 'image' | 'pdf' | 'audio' | 'video' | 'text' | 'message';
+type Kind = 'image' | 'pdf' | 'audio' | 'video' | 'text' | 'message' | 'office';
 
 const TEXT_LIMIT = 2 * 1024 * 1024;
 const TEXT_EXT = /\.(txt|log|csv|tsv|json|xml|md|ini|conf|cfg|yml|yaml|ics|vcf)$/i;
 
-export function previewKind(f: Pick<PreviewFile, 'filename' | 'contentType' | 'size' | 'message'>): Kind | null {
+export function previewKind(f: Pick<PreviewFile, 'filename' | 'contentType' | 'size' | 'message' | 'office'>): Kind | null {
   const ct = f.contentType.toLowerCase();
   const name = f.filename.toLowerCase();
   if (f.message && (ct === 'message/rfc822' || name.endsWith('.eml'))) return 'message';
@@ -45,6 +52,7 @@ export function previewKind(f: Pick<PreviewFile, 'filename' | 'contentType' | 's
   if (ct.startsWith('video/')) return 'video';
   const textual = (ct.startsWith('text/') && !ct.startsWith('text/html')) || /^application\/(json|xml)/.test(ct) || TEXT_EXT.test(name);
   if (textual && (f.size ?? 0) <= TEXT_LIMIT) return 'text';
+  if (f.office) return 'office';
   return null;
 }
 
@@ -98,6 +106,8 @@ function PreviewBody({ file, kind }: { file: PreviewFile; kind: Kind | null }) {
       return <TextPreview url={file.url} />;
     case 'message':
       return <MessagePreview message={file.message!} />;
+    case 'office':
+      return <OfficeViewer viewKey={file.office!.key} load={file.office!.load} />;
     default:
       return <div className="flex h-full min-h-40 items-center justify-center text-sm text-muted">Für diesen Dateityp gibt es keine Vorschau.</div>;
   }

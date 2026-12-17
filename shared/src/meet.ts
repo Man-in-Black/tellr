@@ -27,6 +27,13 @@ export interface MeetJoinResult {
   allowScreenShare: boolean;
   /** Whiteboard erlaubt (Admin-Einstellung) */
   allowWhiteboard: boolean;
+  /**
+   * Fernsteuerung geteilter Bildschirme erlaubt (Admin-Einstellung; die teilende Person muss jede Anfrage
+   * bestätigen und Tellr Desktop nutzen). Fehlt bei älteren Servern = nicht erlaubt.
+   */
+  allowRemoteControl?: boolean;
+  /** Auch Gäste (ohne Konto bzw. Gastkonten) dürfen Steuerung anfragen (Admin-Einstellung) */
+  allowRemoteControlGuests?: boolean;
   /** API-Pfad zum Verlassen (POST) */
   leavePath: string;
   /** Darf den Anruf aufzeichnen (wer ihn gestartet hat bzw. Gruppen-Admins; nur mit eingerichtetem Egress) */
@@ -133,6 +140,7 @@ export const MEET_TOPIC_WHITEBOARD = 'tellr.whiteboard';
 export const MEET_TOPIC_CHAT = 'tellr.chat';
 export const MEET_TOPIC_FRAMING = 'tellr.framing';
 export const MEET_TOPIC_HAND = 'tellr.hand';
+export const MEET_TOPIC_REMOTE = 'tellr.remote';
 
 /** Einstellungen der LiveKit-Anbindung im Admin-Bereich */
 export interface MeetAdminConfig {
@@ -152,6 +160,10 @@ export interface MeetAdminConfig {
   whiteboard: boolean;
   /** Gäste ohne Tellr-Konto per Link einladen erlauben */
   guests: boolean;
+  /** Fernsteuerung geteilter Bildschirme erlauben (nur mit Tellr Desktop bei der teilenden Person) */
+  remoteControl: boolean;
+  /** Fernsteuerung auch durch Gäste (ohne Konto bzw. Gastkonten) */
+  remoteControlGuests: boolean;
   /** Aufzeichnung erlauben (wirkt nur mit eingerichtetem LiveKit Egress) */
   recordings: boolean;
   /** Aufnahmen nach so vielen Tagen automatisch löschen (0 = nie) */
@@ -170,6 +182,8 @@ export interface MeetAdminConfigInput {
   screenShare: boolean;
   whiteboard: boolean;
   guests: boolean;
+  remoteControl?: boolean;
+  remoteControlGuests?: boolean;
   recordings?: boolean;
   recordingRetentionDays?: number;
 }

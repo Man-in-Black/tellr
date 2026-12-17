@@ -38,7 +38,7 @@ Läuft als ein Docker-Container.
 | **API** | REST-API für alle Funktionen, persönliche **API-Tokens** mit Scopes (read/write/admin), interaktive Doku (OpenAPI/Swagger) unter `/api/docs`, **Webhooks** mit HMAC-Signatur (z. B. für n8n, Node-RED) |
 | **mailcow** | Admin: Postfächer, Domains, Aliasse, Quarantäne, Provisionierung (Postfach + Tellr-Konto in einem Schritt). Benutzer: Kontingent, Wegwerf-Adressen, App-Passwörter, Quarantäne, Passwort ändern. Kontotyp „mailcow“ richtet IMAP/SMTP + SOGo-Kalender/Kontakte automatisch ein; mehrere Instanzen, je Instanz allen, einzelnen Benutzern oder Gruppen zugewiesen |
 | **Team-Chat** | Direktnachrichten und Gruppen zwischen Tellr-Benutzern in Echtzeit (SSE): WYSIWYG-Eingabe mit Markdown-Kürzeln, @-Erwähnungen (Personen, @all), Dateien & Bilder, Antworten, Reaktionen, Bearbeiten/Löschen, Lesebestätigungen, „schreibt …“, Online-Status, Suche, Stummschalten/Anheften, Web Push, **E-Mail bei ungelesenen Nachrichten** (offline, nach einstellbarer Wartezeit, über das eigene Postfach), Webhook `chat.message`, **Threads**, **Umfragen und Terminabstimmungen**, **Sprachnachrichten** (mit Wellenform, 1×/1,5×/2×), **Statusnachricht mit Ablauf** (optional automatisch „Im Termin bis …“ bzw. „Im Gespräch“), **als ungelesen** oder **wichtig** markieren (Unterhaltung oder einzelne Nachricht, Filter „Wichtig“), Suche eingrenzbar auf eine Unterhaltung oder eine Person; zusätzlich **Mattermost, Nextcloud Talk und Microsoft Teams** in derselben Oberfläche |
-| **Anrufe** | Audio- und Videoanrufe im Team-Chat (direkt und in Gruppen) über einen selbst gehosteten LiveKit-Server: **Bildschirmfreigabe**, gemeinsames **Whiteboard** (Excalidraw, als Bild in den Chat stellbar), Klingeln mit Annehmen/Ablehnen, Web Push, verpasste Anrufe mit „Zurückrufen“, Anruf-Karte mit Dauer im Verlauf, verkleinerbares Anruf-Fenster, Hintergrund weichzeichnen oder ersetzen, Gesichter in den Kacheln automatisch mittig, **Hand heben**, Ansichten (Auto, Galerie, Sprecher, Fokus, eigenes Bild aus), Zoom in Freigaben, Chat der Unterhaltung neben dem Video, für alle beenden; weitere Personen dazuholen, **Gäste ohne Konto** per Link mit Wartebereich, **Meeting-Links im Kalender**, optional **Aufzeichnung** (LiveKit Egress, MP4 oder nur Ton) mit **Transkript, Zusammenfassung und Aufgaben** |
+| **Anrufe** | Audio- und Videoanrufe im Team-Chat (direkt und in Gruppen) über einen selbst gehosteten LiveKit-Server: **Bildschirmfreigabe** mit **Fernsteuerung** (Tellr Desktop), gemeinsames **Whiteboard** (Excalidraw, als Bild in den Chat stellbar), Klingeln mit Annehmen/Ablehnen, Web Push, verpasste Anrufe mit „Zurückrufen“, Anruf-Karte mit Dauer im Verlauf, verkleinerbares Anruf-Fenster, Hintergrund weichzeichnen oder ersetzen, Gesichter in den Kacheln automatisch mittig, **Hand heben**, Ansichten (Auto, Galerie, Sprecher, Fokus, eigenes Bild aus), Zoom in Freigaben, Chat der Unterhaltung neben dem Video, für alle beenden; weitere Personen dazuholen, **Gäste ohne Konto** per Link mit Wartebereich, **Meeting-Links im Kalender**, optional **Aufzeichnung** (LiveKit Egress, MP4 oder nur Ton) mit **Transkript, Zusammenfassung und Aufgaben** |
 | **Mail-Archiver** | Archiv durchsuchen (Volltext, Zeitraum, Konto, Ordner), Mails lesen, Anhänge/.eml laden, aus dem Archiv weiterleiten oder antworten – per persönlichem API-Schlüssel |
 | **Paperless-ngx** | Eigener Bereich zum Durchsuchen, Ansehen und Versenden per Mail; im Editor Dokumente per Volltext, Korrespondent, Typ und Tag suchen und **anhängen** (Archiv-PDF oder Original) oder als **Freigabelink** mit Ablaufdatum einfügen; Mail-Anhänge per Klick **an Paperless übergeben** (Titel, Korrespondent, Dokumenttyp, Tags optional) – per persönlichem API-Token |
 | **BookStack** | Bereich **Wiki**: Bücher, Kapitel und Seiten durchblättern, durchsuchen und lesen, Seiten per Mail senden (Link oder Inhalt); Wiki-Treffer in der Befehlspalette; im Editor und im Team-Chat **Seitenlinks einfügen**; im **KI-Chat** das Wiki als Quelle („Wiki“) mit klickbaren Zitaten – per persönlichem API-Token |
@@ -526,6 +526,15 @@ Freigaben hineinzoomen (nur für einen selbst) und bei Anrufen aus einer Unterha
 mit Hinweisen und Zähler am Chat-Knopf. Gesichter rücken in den Videokacheln automatisch in die Mitte – das eigene
 Kamerabild wird dafür im Browser ausgewertet, nur die Kopfposition geht an die anderen.
 
+**Fernsteuerung:** Wer zusieht, kann über „Steuerung anfragen“ in der geteilten Kachel Maus und Tastatur übernehmen.
+Die teilende Person bestätigt jede Anfrage („Erlauben“/„Ablehnen“) und kann jederzeit beenden – oben im Anruf oder
+über die rote Leiste, die die Desktop-App solange auf dem Bildschirm zeigt. Gesteuert wird nur ein **ganzer
+Bildschirm**, den jemand aus **Tellr Desktop (ab 1.4.0)** teilt; im Browser lässt sich nichts fernsteuern. Unter macOS
+braucht Tellr dafür die Berechtigung *Bedienungshilfen*, unter Linux mit Wayland fragt das System zusätzlich selbst nach.
+Tasten gehen als physische Taste über (gleiche Tastaturbelegung auf beiden Seiten empfohlen); Strg und Cmd werden
+zwischen Mac und PC getauscht. Steuern kann immer nur eine Person; sie sieht ihren Bildschirm rot umrandet.
+Fernsteuerung und Fernsteuerung durch Gäste lassen sich unter *Admin → Anrufe* einzeln schalten (Vorgabe: an bzw. aus).
+
 **Personen und Gäste einladen** (Knopf 👤+ im Anruf):
 
 - *Person hinzufügen* holt weitere Tellr-Benutzer in den laufenden Anruf – auch aus einer Direktnachricht, ohne dass
@@ -557,8 +566,8 @@ Die Signalisierung reicht Tellr unter `wss://<tellr>/api/meet/lk` an LiveKit dur
 eigene Domain und kein Zertifikat, der Reverse Proxy muss aber **WebSockets** weiterleiten (nginx:
 `proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection $connection_upgrade;`).
 Für die Medien müssen **TCP 7881 und UDP 7882** von außen erreichbar sein. Alternativ lässt sich unter
-*Admin → Anrufe* eine eigene LiveKit-Adresse für Browser eintragen. Dort auch: Verbindungstest, Bildschirmfreigabe und
-Whiteboard an/aus. Anrufe gibt es nur in Tellr-Unterhaltungen; Mattermost/Talk/Teams telefonieren weiter im Dienst.
+*Admin → Anrufe* eine eigene LiveKit-Adresse für Browser eintragen. Dort auch: Verbindungstest, Bildschirmfreigabe,
+Fernsteuerung (auch durch Gäste) und Whiteboard an/aus. Anrufe gibt es nur in Tellr-Unterhaltungen; Mattermost/Talk/Teams telefonieren weiter im Dienst.
 
 **TURN (optional):** Manche Netze (Firmen, Hotels, Gäste-WLAN) lassen nur HTTPS nach außen zu – ohne TURN kommt
 dort kein Ton und kein Bild durch. LiveKit bringt einen TURN-Server mit und gibt den Browsern die Zugangsdaten beim

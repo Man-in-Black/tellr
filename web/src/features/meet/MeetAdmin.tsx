@@ -46,6 +46,8 @@ function ConnectionCard({ data }: { data: MeetAdminConfig }) {
   const [screenShare, setScreenShare] = useState(data.screenShare);
   const [whiteboard, setWhiteboard] = useState(data.whiteboard);
   const [guests, setGuests] = useState(data.guests);
+  const [remoteControl, setRemoteControl] = useState(data.remoteControl);
+  const [remoteControlGuests, setRemoteControlGuests] = useState(data.remoteControlGuests);
   const [recordings, setRecordings] = useState(data.recordings);
   const [retention, setRetention] = useState(String(data.recordingRetentionDays));
   const [testResult, setTestResult] = useState<MeetTestResult | null>(null);
@@ -58,6 +60,8 @@ function ConnectionCard({ data }: { data: MeetAdminConfig }) {
     setScreenShare(data.screenShare);
     setWhiteboard(data.whiteboard);
     setGuests(data.guests);
+    setRemoteControl(data.remoteControl);
+    setRemoteControlGuests(data.remoteControlGuests);
     setRecordings(data.recordings);
     setRetention(String(data.recordingRetentionDays));
   }, [data]);
@@ -68,7 +72,20 @@ function ConnectionCard({ data }: { data: MeetAdminConfig }) {
     mutationFn: () =>
       api<MeetAdminConfig>('/meet/admin/config', {
         method: 'PUT',
-        body: { enabled, url, publicUrl, apiKey, screenShare, whiteboard, guests, recordings, recordingRetentionDays: retentionDays, ...(apiSecret ? { apiSecret } : {}) },
+        body: {
+          enabled,
+          url,
+          publicUrl,
+          apiKey,
+          screenShare,
+          whiteboard,
+          guests,
+          remoteControl,
+          remoteControlGuests,
+          recordings,
+          recordingRetentionDays: retentionDays,
+          ...(apiSecret ? { apiSecret } : {}),
+        },
       }),
     onSuccess: (cfg) => {
       qc.setQueryData(key, cfg);
@@ -153,6 +170,23 @@ function ConnectionCard({ data }: { data: MeetAdminConfig }) {
       <Card title="Funktionen" icon={<Settings2 />} description="Gilt für alle Anrufe. Änderungen wirken beim nächsten Beitritt.">
         <div className="space-y-3">
           <Switch checked={screenShare} onChange={setScreenShare} label="Bildschirmfreigabe erlauben" />
+          <Switch
+            checked={screenShare && remoteControl}
+            onChange={setRemoteControl}
+            disabled={!screenShare}
+            label="Fernsteuerung geteilter Bildschirme erlauben"
+          />
+          <Switch
+            checked={screenShare && remoteControl && remoteControlGuests}
+            onChange={setRemoteControlGuests}
+            disabled={!screenShare || !remoteControl}
+            label="Fernsteuerung auch durch Gäste erlauben"
+          />
+          <p className="text-xs text-muted">
+            Wer zusieht, kann die Steuerung anfragen; die teilende Person muss jede Anfrage bestätigen und kann jederzeit beenden.
+            Gesteuert werden kann nur ein ganzer Bildschirm, den jemand aus der Tellr-Desktop-App (ab 1.4.0) teilt – im Browser
+            geht das nicht. Gäste sind Personen ohne Tellr-Konto bzw. mit Gastkonto; ihr Name ist nicht überprüft.
+          </p>
           <Switch checked={whiteboard} onChange={setWhiteboard} label="Gemeinsames Whiteboard (Excalidraw) erlauben" />
           <Switch checked={guests} onChange={setGuests} label="Gäste ohne Tellr-Konto per Link erlauben" />
           <p className="text-xs text-muted">

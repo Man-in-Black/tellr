@@ -133,6 +133,8 @@ function joinResult(
     guestsAllowed: cfg.guests,
     allowScreenShare: cfg.screenShare,
     allowWhiteboard: cfg.whiteboard,
+    allowRemoteControl: cfg.screenShare && cfg.remoteControl,
+    allowRemoteControlGuests: cfg.screenShare && cfg.remoteControl && cfg.remoteControlGuests,
     leavePath: who.leavePath,
     canRecord: !who.guest && !who.guestAccount && !!j.canRecord && meetConfig.recordingReady(),
   };
@@ -199,6 +201,8 @@ const configSchema = z.object({
   screenShare: z.boolean().default(true),
   whiteboard: z.boolean().default(true),
   guests: z.boolean().default(true),
+  remoteControl: z.boolean().optional(),
+  remoteControlGuests: z.boolean().optional(),
   recordings: z.boolean().optional(),
   recordingRetentionDays: z.number().int().min(0).max(3650).optional(),
 });
@@ -229,6 +233,8 @@ const adminSection: ConfigSection = {
       screenShare: b.screenShare,
       whiteboard: b.whiteboard,
       guests: b.guests,
+      remoteControl: b.remoteControl,
+      remoteControlGuests: b.remoteControlGuests,
       recordings: b.recordings,
       recordingRetentionDays: b.recordingRetentionDays,
     };
@@ -598,6 +604,8 @@ export default defineModule({
         screenShare: b.screenShare,
         whiteboard: b.whiteboard,
         guests: b.guests,
+        remoteControl: b.remoteControl,
+        remoteControlGuests: b.remoteControlGuests,
         recordings: b.recordings,
         recordingRetentionDays: b.recordingRetentionDays,
       };

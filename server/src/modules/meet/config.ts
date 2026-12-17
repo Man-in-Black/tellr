@@ -20,6 +20,8 @@ interface StoredConfig {
   screenShare?: boolean;
   whiteboard?: boolean;
   guests?: boolean;
+  remoteControl?: boolean;
+  remoteControlGuests?: boolean;
   recordings?: boolean;
   recordingRetentionDays?: number;
 }
@@ -38,6 +40,8 @@ function stored(): StoredConfig {
     screenShare: s?.screenShare ?? true,
     whiteboard: s?.whiteboard ?? true,
     guests: s?.guests ?? true,
+    remoteControl: s?.remoteControl ?? true,
+    remoteControlGuests: s?.remoteControlGuests ?? false,
     recordings: s?.recordings ?? true,
     recordingRetentionDays: s?.recordingRetentionDays ?? retentionFromEnv(),
   };
@@ -87,6 +91,8 @@ export const meetConfig = {
       screenShare: s.screenShare !== false,
       whiteboard: s.whiteboard !== false,
       guests: s.guests !== false,
+      remoteControl: s.remoteControl !== false,
+      remoteControlGuests: s.remoteControlGuests === true,
       recordings: s.recordings !== false,
       recordingRetentionDays: s.recordingRetentionDays ?? 30,
       egressConfigured: egressConfig.configured(),
@@ -115,6 +121,8 @@ export const meetConfig = {
       screenShare: input.screenShare,
       whiteboard: input.whiteboard,
       guests: input.guests,
+      remoteControl: input.remoteControl ?? prev.remoteControl,
+      remoteControlGuests: input.remoteControlGuests ?? prev.remoteControlGuests,
       recordings: input.recordings ?? prev.recordings,
       recordingRetentionDays: input.recordingRetentionDays ?? prev.recordingRetentionDays,
     } satisfies StoredConfig);

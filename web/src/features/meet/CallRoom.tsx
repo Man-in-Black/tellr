@@ -108,6 +108,8 @@ import { GUEST_PREFIX, isGuestParticipant, ParticipantLabel, plainName } from '.
 import { RecordButton, RecordingIndicator } from './Recording';
 import { CallOfficeStage, useCallOffice } from '@/features/office/CallOffice';
 import { openCallPopout, type CallPopout } from './popout';
+import { RemoteControlSync } from './remote-control';
+import { RemoteContext, RemoteHostChip, RemoteTileControls, useRemoteNotices, useRemoteState } from './RemoteControl';
 
 const Whiteboard = lazy(() => import('./Whiteboard'));
 
@@ -624,6 +626,15 @@ function CallContent({ call, title, onMiniMove, popout }: { call: ActiveCall; ti
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [hands, title],
   );
+  // Fernsteuerung geteilter Bildschirme (Datenkanal, siehe remote-control.ts)
+  const remote = useMemo(
+    () => new RemoteControlSync(room, { allowed: !!call.allowRemoteControl, guests: !!call.allowRemoteControlGuests }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [room],
+  );
+  useEffect(() => () => remote.dispose(), [remote]);
+  useRemoteNotices(remote, nameOf, title, callFocused);
+
   // Hand gesenkt bzw. Person gegangen: Hinweis schließen
   useEffect(() => {
     const up = new Set(raised.map((h) => h.identity));
@@ -845,6 +856,7 @@ function CallContent({ call, title, onMiniMove, popout }: { call: ActiveCall; ti
           </span>
         </span>
         <RecordingIndicator />
+        <RemoteHostChip sync={remote} nameOf={nameOf} />
         {raised.length > 0 && <HandsChip raised={raised} nameOf={nameOf} />}
         <span className="flex items-center gap-1 text-xs text-white/70" title="Im Anruf">
           <Users className="h-4 w-4" />
@@ -878,7 +890,9 @@ function CallContent({ call, title, onMiniMove, popout }: { call: ActiveCall; ti
       {/* Bühne, daneben (bzw. auf kleinen Bildschirmen darüber) Einladen-Bereich bzw. Chat */}
       <div className="relative flex min-h-0 flex-1 gap-2 px-2 sm:px-3">
         <div className="min-h-0 min-w-0 flex-1">
-          <HandsContext.Provider value={raised}>{stage}</HandsContext.Provider>
+          <HandsContext.Provider value={raised}>
+            <RemoteContext.Provider value={remote}>{stage}</RemoteContext.Provider>
+          </HandsContext.Provider>
         </div>
         {call.people && call.canInvite && (
           <div className="absolute inset-0 z-20 px-2 sm:px-3 md:static md:w-80 md:shrink-0 md:px-0">
@@ -1142,8 +1156,13 @@ function TileBody() {
   const framing = useFraming(trackRef.participant.identity, camera, trackRef.publication?.trackSid);
   const hands = useContext(HandsContext);
   const hand = camera ? hands.findIndex((h) => h.identity === trackRef.participant.identity) : -1;
-  // Geteilten Bildschirm vergrößern – jeder für sich (zoom.tsx); nur auf der Bühne bzw. in der Galerie
-  const zoom = useZoomPan(useContext(ZoomableContext) && trackRef.source === Track.Source.ScreenShare && isTrackReference(trackRef), trackRef.publication?.trackSid);
+  const stageScreen = useContext(ZoomableContext) && trackRef.source === Track.Source.ScreenShare && isTrackReference(trackRef);
+  // Fremden Bildschirm fernsteuern (RemoteControl.tsx) – nur auf der Bühne bzw. in der Galerie; solange ohne Zoom
+  const remoteHost = stageScreen && !trackRef.participant.isLocal ? trackRef.participant.identity : null;
+  const controlling = useRemoteState(useContext(RemoteContext)).controlling;
+  const steering = !!remoteHost && controlling === remoteHost;
+  // Geteilten Bildschirm vergrößern – jeder für sich (zoom.tsx)
+  const zoom = useZoomPan(stageScreen && !steering, trackRef.publication?.trackSid);
   return (
     <>
       {hand >= 0 && (
@@ -1162,6 +1181,7 @@ function TileBody() {
           <AudioTrack trackRef={trackRef} />
         ))}
       <ZoomLayer zoom={zoom} />
+      {remoteHost && <RemoteTileControls host={remoteHost} hostName={plainName(trackRef.participant.name, 'Unbekannt')} />}
       <div className="lk-participant-placeholder">
         <ParticipantPlaceholder />
       </div>

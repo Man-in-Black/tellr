@@ -338,7 +338,9 @@ export default function CallRoom({ call, title }: { call: ActiveCall; title: str
     el.className = 'flex h-full min-h-0 flex-col';
     return el;
   });
-  const slot = useRef<HTMLDivElement>(null);
+  // Als State statt useRef: LiveKitRoom rendert seine Kinder (und damit den Platz) erst, sobald der Raum in seinem
+  // State steht – ohne eigenen Re-Render liefe der Effekt unten nie mit vorhandenem Platz (schwarzes Bild)
+  const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   // Zwischenlager in Tellr: beim Schließen des Fensters sofort raus aus dessen Dokument, bevor es abgebaut wird
   const park = () => {
     let el = document.getElementById('tellr-call-parking');
@@ -351,7 +353,7 @@ export default function CallRoom({ call, title }: { call: ActiveCall; title: str
     el.appendChild(host);
   };
   useLayoutEffect(() => {
-    const target = popout ? popout.root : slot.current;
+    const target = popout ? popout.root : slot;
     if (!target || host.parentNode === target) return;
     target.appendChild(host);
     // Videos laufen nach dem Umzug in ein anderes Dokument nicht in jedem Browser von selbst weiter
@@ -491,7 +493,7 @@ export default function CallRoom({ call, title }: { call: ActiveCall; title: str
       {popout ? (
         <PopoutCard title={title} onReturn={closePopout} onFocus={() => popout.win.focus()} onMiniMove={moveMini} />
       ) : (
-        <div ref={slot} className="flex min-h-0 flex-1 flex-col" />
+        <div ref={setSlot} className="flex min-h-0 flex-1 flex-col" />
       )}
       {/* Inhalt immer über denselben Knoten (host) – so bleibt beim Umzug alles erhalten */}
       {createPortal(

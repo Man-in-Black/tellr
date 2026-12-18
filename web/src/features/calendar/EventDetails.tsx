@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { AccountInfo, Attendee, CalendarEvent, CalendarInfo, EventResponse } from '@tellr/shared';
 import { Avatar, Badge, Button, IconButton } from '@/components/ui';
+import { ContactHoverCard } from '@/components/ContactHoverCard';
 import { cn, safeHttpUrl } from '@/lib/utils';
 import { useExtensions } from '@/modules/context';
 import { getEvent } from './api';
@@ -224,7 +225,9 @@ export function EventDetails({
         {event.organizer && (
           <Row icon={<User />}>
             <div className="text-xs text-muted">Organisator</div>
-            <div className="truncate">{event.organizer.name || event.organizer.address}</div>
+            <ContactHoverCard address={event.organizer.address} name={event.organizer.name} className="block truncate">
+              {event.organizer.name || event.organizer.address}
+            </ContactHoverCard>
           </Row>
         )}
 
@@ -234,11 +237,13 @@ export function EventDetails({
             <ul className="space-y-1.5">
               {event.attendees!.map((a) => (
                 <li key={a.address} className="flex items-center gap-2">
-                  <Avatar name={a.name} email={a.address} size={22} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate">{a.name || a.address}</span>
-                    {a.type === 'optional' && <span className="text-[11px] text-muted">optional</span>}
-                  </span>
+                  <ContactHoverCard address={a.address} name={a.name} className="flex min-w-0 flex-1 items-center gap-2">
+                    <Avatar name={a.name} email={a.address} size={22} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{a.name || a.address}</span>
+                      {a.type === 'optional' && <span className="text-[11px] text-muted">optional</span>}
+                    </span>
+                  </ContactHoverCard>
                   <span title={STATUS_LABEL[a.status ?? 'none']}>
                     <StatusIcon status={a.status} />
                   </span>

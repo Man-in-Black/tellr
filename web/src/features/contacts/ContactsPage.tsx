@@ -86,8 +86,28 @@ export default function ContactsPage() {
     const id = params.get('id');
     if (params.get('new') === '1') {
       const phone = (params.get('phone') ?? '').trim().slice(0, 50);
+      // aus der Kontaktkarte (Teilnehmer, Adress-Chips): /contacts?new=1&email=<Adresse>&name=<Name>
+      const email = (params.get('email') ?? '').trim().slice(0, 320);
+      const name = (params.get('name') ?? '').trim().slice(0, 200);
       setParams({}, { replace: true });
-      setEditor({ initial: phone ? { phones: [{ type: isMobileNumber(phone) ? 'mobile' : 'work', number: phone }] } : {} });
+      const initial: Partial<ContactInput> = {};
+      if (phone) initial.phones = [{ type: isMobileNumber(phone) ? 'mobile' : 'work', number: phone }];
+      if (email) initial.emails = [{ type: 'work', address: email }];
+      if (name) {
+        // Zusätze wie „Max Muster | Firma GmbH“ oder „Max Muster (Firma)“ abtrennen, „Muster, Max“ drehen
+        const clean = name.split(/\s+[|–]\s+|\s*\(/)[0]!.trim() || name;
+        initial.displayName = clean;
+        const [last, first] = clean.includes(',') ? clean.split(',', 2).map((x) => x.trim()) : [];
+        const parts = clean.split(/\s+/);
+        if (first && last) {
+          initial.firstName = first;
+          initial.lastName = last;
+        } else if (parts.length > 1) {
+          initial.firstName = parts.slice(0, -1).join(' ');
+          initial.lastName = parts[parts.length - 1];
+        }
+      }
+      setEditor({ initial });
       return;
     }
     if (q === null && !id) return;

@@ -6,6 +6,7 @@ import type { AddressSuggestion, EmailAddress } from '@tellr/shared';
 import { api } from '@/lib/api';
 import { cn, isValidEmail, parseAddressList } from '@/lib/utils';
 import { Avatar } from './ui';
+import { ContactHoverCard } from './ContactHoverCard';
 
 /**
  * Eingabefeld für E-Mail-Adressen als "Chips" mit Autovervollständigung
@@ -17,12 +18,15 @@ export function AddressInput({
   placeholder,
   autoFocus,
   className,
+  contactCards,
 }: {
   value: EmailAddress[];
   onChange: (v: EmailAddress[]) => void;
   placeholder?: string;
   autoFocus?: boolean;
   className?: string;
+  /** Beim Überfahren eines Chips die Kontaktkarte zeigen (Telefon, Firma, Kopieren …) */
+  contactCards?: boolean;
 }) {
   const [text, setText] = useState('');
   const [debounced, setDebounced] = useState('');
@@ -114,19 +118,22 @@ export function AddressInput({
       <div
         ref={fieldRef}
         className="flex min-h-9 flex-wrap items-center gap-1 rounded-md px-1 py-1 pointer-coarse:min-h-11"
-        onClick={() => inputRef.current?.focus()}
+        // Klicks aus der Kontaktkarte (Portal, bubbelt im React-Baum hierher) nicht als Klick ins Feld werten
+        onClick={(e) => fieldRef.current?.contains(e.target as Node) && inputRef.current?.focus()}
       >
         {value.map((a) => (
           <span
             key={a.address}
-            title={a.address}
+            title={contactCards ? undefined : a.address}
             className={cn(
               'inline-flex max-w-full items-center gap-1 rounded-full border py-0.5 pl-0.5 pr-1.5 text-xs',
               isValidEmail(a.address) ? 'border-border bg-surface-2' : 'border-danger/50 bg-danger/10 text-danger',
             )}
           >
-            <Avatar name={a.name} email={a.address} size={18} />
-            <span className="truncate">{a.name || a.address}</span>
+            <ContactHoverCard address={a.address} name={a.name} disabled={!contactCards} className="inline-flex min-w-0 items-center gap-1">
+              <Avatar name={a.name} email={a.address} size={18} />
+              <span className="truncate">{a.name || a.address}</span>
+            </ContactHoverCard>
             <button
               type="button"
               className="rounded-full p-0.5 text-muted hover:bg-hover hover:text-fg pointer-coarse:p-1.5"

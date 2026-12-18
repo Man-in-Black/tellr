@@ -140,7 +140,7 @@ export function FindTime({
       {/* Teilnehmende */}
       <div className="space-y-2">
         <div className="rounded-md border border-border bg-surface">
-          <AddressInput autoFocus={attendees.length === 0} value={attendees} onChange={onAttendeesChange} placeholder="Personen hinzufügen …" />
+          <AddressInput autoFocus={attendees.length === 0} value={attendees} onChange={onAttendeesChange} placeholder="Personen hinzufügen …" contactCards />
         </div>
         <div className="flex flex-wrap gap-1.5">
           {participants.map((p) => (

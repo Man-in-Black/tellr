@@ -464,7 +464,7 @@ export function EventEditor({
 
         <Field label="Teilnehmer">
           <div className="rounded-md border border-border bg-surface">
-            <AddressInput value={s.attendees} onChange={(v) => set('attendees', v)} placeholder="Personen einladen …" />
+            <AddressInput value={s.attendees} onChange={(v) => set('attendees', v)} placeholder="Personen einladen …" contactCards />
           </div>
         </Field>
         {selection ? (

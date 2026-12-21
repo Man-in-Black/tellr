@@ -209,7 +209,7 @@ function MessagePreview({ message }: { message: NonNullable<PreviewFile['message
           )}
         </div>
       )}
-      <div className="min-h-0 flex-1 overflow-auto rounded border border-border">
+      <div className="min-h-0 flex-1 overflow-auto rounded border border-border [scrollbar-gutter:stable]">
         <MailFrame srcDoc={srcDoc} minHeight={200} title="Nachricht" />
       </div>
     </div>

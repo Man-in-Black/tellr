@@ -309,7 +309,7 @@ export function MessageView({
       </div>
 
       {/* Inhalt */}
-      <div className={embedded ? 'px-4 py-3' : 'min-h-0 flex-1 overflow-y-auto px-5 py-4'}>
+      <div className={embedded ? 'px-4 py-3' : 'min-h-0 flex-1 overflow-y-auto px-5 py-4 [scrollbar-gutter:stable]'}>
         {!embedded && <h1 className="mb-3 text-xl font-semibold leading-snug">{msg.subject || '(ohne Betreff)'}</h1>}
         {hasBadges && (
           <div className="mb-3 flex flex-wrap items-center gap-1.5">

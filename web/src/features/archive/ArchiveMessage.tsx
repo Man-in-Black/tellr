@@ -201,7 +201,7 @@ export function ArchiveMessage({ id, onClose }: { id: number; onClose?: () => vo
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 space-y-4 overflow-auto bg-surface-2/40 px-6 py-5">
+      <div className="min-h-0 flex-1 space-y-4 overflow-auto bg-surface-2/40 px-6 py-5 [scrollbar-gutter:stable]">
         {prepared && prepared.blocked > 0 && !allowRemote && (
           <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-surface px-3.5 py-2.5 text-sm shadow-soft">
             <ImageOff className="h-4 w-4 shrink-0 text-muted" />

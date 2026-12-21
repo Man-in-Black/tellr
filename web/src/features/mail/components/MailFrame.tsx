@@ -7,6 +7,19 @@ import { MAIL_DARK_BG } from '../sanitize';
 import { applyMailZoom, attachMailZoomHandlers, useMailZoom } from '../zoom';
 
 /**
+ * Wächst der Rahmen mit dem Inhalt (kein maxHeight), darf das Dokument im iframe keine eigene
+ * senkrechte Scrollleiste zeigen: Sie nimmt dem Inhalt Breite weg, zentrierte Bilder rutschen um die
+ * halbe Leistenbreite, die Höhe ändert sich, die Leiste verschwindet wieder – der Inhalt springt
+ * dann ständig hin und her (Doppelbild). Waagerecht bleibt Scrollen für breite Mails möglich.
+ * Inline + !important, damit Mail-CSS wie html { overflow-y: scroll } nicht gewinnt.
+ */
+function lockVerticalScroll(doc: Document, lock: boolean) {
+  const s = doc.documentElement.style;
+  if (lock) s.setProperty('overflow-y', 'hidden', 'important');
+  else s.removeProperty('overflow-y');
+}
+
+/**
  * Isolierte Darstellung von Mail-HTML: sandboxed iframe OHNE Skripte
  * (allow-same-origin nur für die Höhenberechnung, Links öffnen in neuem Tab).
  * mailto:-Links öffnen stattdessen eine neue Nachricht in Tellr.
@@ -35,6 +48,8 @@ export function MailFrame({
   const appliedZoom = zoomable ? zoom : 1;
   const zoomRef = useRef(appliedZoom);
   zoomRef.current = appliedZoom;
+  const maxHeightRef = useRef(maxHeight);
+  maxHeightRef.current = maxHeight;
   const [height, setHeight] = useState(minHeight);
   // Das zu messende Dokument. Gesetzt, sobald das srcdoc geparst ist (siehe unten),
   // spätestens aber über den onLoad-Prop: React hängt diesen Listener schon beim
@@ -58,6 +73,7 @@ export function MailFrame({
       if (doc && doc !== previous && doc.readyState !== 'loading' && doc.documentElement) {
         // Zoom gleich hier setzen, damit die Nachricht nicht erst kurz in 100 % erscheint
         applyMailZoom(doc, zoomRef.current);
+        lockVerticalScroll(doc, !maxHeightRef.current);
         setLoadedDoc(doc);
         return;
       }
@@ -76,6 +92,10 @@ export function MailFrame({
   useEffect(() => {
     if (loadedDoc?.documentElement) applyMailZoom(loadedDoc, appliedZoom);
   }, [loadedDoc, appliedZoom]);
+
+  useEffect(() => {
+    if (loadedDoc?.documentElement) lockVerticalScroll(loadedDoc, !maxHeight);
+  }, [loadedDoc, maxHeight]);
 
   useEffect(() => {
     if (!zoomable || !loadedDoc) return;

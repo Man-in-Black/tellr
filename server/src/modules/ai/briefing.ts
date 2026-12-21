@@ -292,6 +292,28 @@ interface Material {
 
 type Entry = { title: string; body: string; url?: string; source: string; sourceId?: string; icon?: string; date?: string; location?: string };
 
+/** Status, der nach Erledigt klingt – auch bei eigenen Statusnamen (z. B. Zammad-Status „Review“ vom Typ offen) */
+const DONE_STATUS = /^(in )?review$|^(geschlossen|abgeschlossen|erledigt|zusammengefasst|closed|merged|resolved|gelöst)$/i;
+
+/** Statusbaustein, der nach Erledigt klingt – geprüft werden nur ganze Bausteine („Kunde · Status · …“), keine Kundennamen */
+function doneLabel(labels: (string | null | undefined)[]): string | null {
+  for (const l of labels) for (const part of (l ?? '').split('·')) if (DONE_STATUS.test(part.trim())) return part.trim();
+  return null;
+}
+
+/**
+ * Eindeutige Statuszeile für Tickets/Leads, damit die KI In-Review- und geschlossene Vorgänge nicht als offene
+ * Aufgaben liest. `open` = Angabe der Quelle, `labels` = Statustexte (Badge, Untertitel, Fundort).
+ */
+function caseStatusLine(open: boolean | undefined, labels: (string | null | undefined)[]): string {
+  const label = doneLabel(labels);
+  if (open === false || label) {
+    const what = label && /review/i.test(label) ? 'In Review (wartet auf Prüfung durch andere)' : 'geschlossen/erledigt';
+    return `Bearbeitungsstand: ${what} – KEIN offener Punkt, nicht unter „Offene Punkte“ aufführen.`;
+  }
+  return open ? 'Bearbeitungsstand: offen – noch zu erledigen.' : '';
+}
+
 /** Konto eines Zeitstrahl-Eintrags (Mail-, Termin- oder Aufgaben-Link), null = ohne Kontobezug */
 function accountOfLink(link: string | null | undefined): string | null {
   const mail = parseMailLink(link);
@@ -443,15 +465,22 @@ async function gather(
   // ── Material in Prompt-Reihenfolge ──
   const entries: Entry[] = [];
   for (const s of sections) entries.push({ title: s.title, body: clip(s.text, SECTION_CHARS), url: s.url, source: s.source, sourceId: s.sourceId, icon: 'database', date: s.date });
-  const timelineItems = [...items.values()].sort((a, b) => Number(!!b.open) - Number(!!a.open) || b.at.localeCompare(a.at));
+  // Wirklich offen = als offen gemeldet und kein Erledigt-Status (In Review, geschlossen …)
+  const reallyOpen = (i: TimelineItem) => !!i.open && !(i.type === 'case' && doneLabel([i.badge, i.subtitle]));
+  const timelineItems = [...items.values()].sort((a, b) => Number(reallyOpen(b)) - Number(reallyOpen(a)) || b.at.localeCompare(a.at));
   for (const i of timelineItems) {
     const kind = TYPE_LABEL[i.type] ?? i.type;
-    const flags = [i.badge, i.open ? 'offen' : null, i.direction === 'in' ? 'eingehend' : i.direction === 'out' ? 'ausgehend' : null].filter(Boolean).join(', ');
-    const body = [i.subtitle, flags ? `Status: ${flags}` : '', mailText.has(i) ? `Inhalt: ${mailText.get(i)}` : ''].filter(Boolean).join('\n');
+    const isCase = i.type === 'case';
+    const flags = [i.badge, !isCase && i.open ? 'offen' : null, i.direction === 'in' ? 'eingehend' : i.direction === 'out' ? 'ausgehend' : null].filter(Boolean).join(', ');
+    const state = isCase ? caseStatusLine(reallyOpen(i), [i.badge, i.subtitle]) : '';
+    const body = [i.subtitle, flags ? `Status: ${flags}` : '', state, mailText.has(i) ? `Inhalt: ${mailText.get(i)}` : ''].filter(Boolean).join('\n');
     entries.push({ title: `${kind}: ${i.title}`, body, url: i.link ?? undefined, source: kind, sourceId: `timeline-${i.type}`, icon: ICON_OF[i.type], date: i.at });
   }
   for (const h of hits) {
-    entries.push({ title: h.title, body: clip(h.text ?? '', KNOWLEDGE_CHARS), url: h.url, source: h.source, sourceId: h.sourceId, icon: h.icon, date: h.date, location: h.location });
+    // Tickets aus den Wissensquellen: Stand ausdrücklich dazuschreiben (nur wenn die Quelle ihn kennt)
+    const state = h.open !== undefined ? caseStatusLine(h.open, [h.location]) : '';
+    const body = [state, clip(h.text ?? '', KNOWLEDGE_CHARS)].filter(Boolean).join('\n');
+    entries.push({ title: h.title, body, url: h.url, source: h.source, sourceId: h.sourceId, icon: h.icon, date: h.date, location: h.location });
   }
 
   const blocks: string[] = [];
@@ -506,7 +535,7 @@ function buildPrompt(userName: string, language: string, ev: MeetingBriefingEven
     '**Worum es geht** – ein bis zwei Sätze zu Anlass und Ziel des Termins.',
     '**Wer kommt** – externe Teilnehmende mit Firma und Rolle, soweit bekannt.',
     '**Letzter Stand** – die wichtigsten jüngsten Berührungspunkte (Mails, Anrufe, Chats, frühere Termine) als kurze Liste, neueste zuerst.',
-    '**Offene Punkte** – offene Tickets, Leads, Aufgaben, Zusagen und unbeantwortete Fragen.',
+    '**Offene Punkte** – offene Tickets, Leads, Aufgaben, Zusagen und unbeantwortete Fragen. Ein Ticket oder Lead zählt nur dann als offen, wenn sein Bearbeitungsstand „offen“ ist. Tickets „In Review“ oder „geschlossen“/erledigt sind KEINE offenen Punkte und keine Aufgaben – sie gehören höchstens kurz unter **Letzter Stand**.',
     '**Kunde & Systeme** – nur wenn Kundendaten vorliegen: kritische Punkte kurz.',
     '**Vorschläge fürs Gespräch** – drei bis fünf konkrete Punkte oder Fragen, die man ansprechen sollte.',
     'Insgesamt höchstens etwa 350 Wörter.',

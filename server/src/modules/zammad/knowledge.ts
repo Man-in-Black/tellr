@@ -82,6 +82,7 @@ async function ticketHits(metaKey: string, instanceId: string, c: ZammadClient, 
       title: `Ticket #${t.number} ${t.title}`,
       url: `/zammad?id=${t.id}&instance=${encodeURIComponent(instanceId)}`,
       date: t.updatedAt ?? t.createdAt ?? undefined,
+      open: t.open,
       location: [t.customer?.name, t.organization, stateDe(t.state), t.group].filter(Boolean).join(' · '),
       text: [
         t.createdAt ? `Angelegt: ${formatDay(t.createdAt, timeZone)}` : '',

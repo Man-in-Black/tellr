@@ -125,6 +125,8 @@ export interface KnowledgeHit {
   text: string;
   /** Datum des Treffers (ISO) – Termin, Nachricht, Aufgabe … */
   date?: string;
+  /** Vorgang (Ticket, Lead …) noch offen? false = erledigt, geschlossen oder in Review; fehlt = keine Angabe */
+  open?: boolean;
 }
 
 /** Zeitraum (ISO-Zeitpunkte, Ende exklusiv) */

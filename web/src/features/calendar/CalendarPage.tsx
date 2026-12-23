@@ -38,6 +38,7 @@ import {
   Copy,
   Eye,
   Layers,
+  ListChecks,
   Menu,
   Pencil,
   Plus,
@@ -211,7 +212,7 @@ export default function CalendarPage() {
       const title = ev.title || '(Ohne Titel)';
       out.push({
         calKey: key,
-        id: `${key}|${ev.id}`,
+        id: fcIdOf(ev),
         // Überlagert: bei Terminen anderer Personen deren Vornamen voranstellen
         title: ev.owner && mode === 'overlay' ? `${shortName(cal?.name ?? ev.owner)}: ${title}` : title,
         start: ev.start,
@@ -238,6 +239,24 @@ export default function CalendarPage() {
     }
     return out;
   }, [evData, peopleResults, visiblePeople, calendarMap, accountMap, mode]);
+
+  /* ───────────── Mehrfachauswahl (Strg/Cmd+Klick) ───────────── */
+
+  /** Ausgewählte Termine (FullCalendar-IDs). Gilt nur für den angezeigten Zeitraum: gelöscht wird nur, was man sieht. */
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set());
+  const clearSelection = useCallback(() => setSelectedIds((s) => (s.size ? new Set() : s)), []);
+  useEffect(clearSelection, [range?.start, range?.end, clearSelection]);
+  const selectedEvents = useMemo(
+    () => (selectedIds.size ? fcEvents.filter((e) => e.editable && selectedIds.has(e.id!)).map((e) => e.extendedProps!.ev as CalendarEvent) : []),
+    [fcEvents, selectedIds],
+  );
+  const shownEvents = useMemo(
+    () =>
+      selectedIds.size
+        ? fcEvents.map((e) => (e.editable && selectedIds.has(e.id!) ? { ...e, classNames: [...(e.classNames as string[]), 'is-selected'] } : e))
+        : fcEvents,
+    [fcEvents, selectedIds],
+  );
 
   /* ───────────── Arbeitszeit: hervorheben und sichtbare Stunden begrenzen ───────────── */
 
@@ -352,6 +371,8 @@ export default function CalendarPage() {
 
   const onSelect = (arg: DateSelectArg, columnKey?: string) => {
     arg.view.calendar.unselect();
+    // Beim Auswählen knapp neben einen Termin geklickt: keinen neuen Termin anlegen
+    if (arg.jsEvent?.ctrlKey || arg.jsEvent?.metaKey) return;
     let end = arg.end;
     // Ein einzelner Klick in der Wochenansicht → 1 Stunde statt 30 Minuten
     if (!arg.allDay && end.getTime() - arg.start.getTime() <= 30 * 60_000) end = addHours(arg.start, 1);
@@ -384,7 +405,58 @@ export default function CalendarPage() {
   const navigate = useNavigate();
   const ctx = useContextMenu();
   const evActions = useEventActions();
+  const canSelect = (ev: CalendarEvent) => !ev.owner && !calendarMap.get(calKeyOfEvent(ev))?.readOnly;
+  const toggleSelected = (ev: CalendarEvent) => {
+    if (!canSelect(ev)) {
+      toast.info('Dieser Termin ist nur lesbar und lässt sich nicht auswählen.');
+      return;
+    }
+    const next = new Set(selectedIds);
+    // Wie im Dateimanager: der zuvor angeklickte (geöffnete) Termin gehört mit zur Auswahl
+    if (detail && !next.size && canSelect(detail)) next.add(fcIdOf(detail));
+    const id = fcIdOf(ev);
+    if (next.has(id) && !(detail && fcIdOf(detail) === id)) next.delete(id);
+    else next.add(id);
+    setDetail(null);
+    setSelectedIds(next);
+  };
+  const removeSelected = async () => {
+    const gone = new Set((await evActions.removeMany(selectedEvents)).map(fcIdOf));
+    if (!gone.size) return;
+    // Was nicht gelöscht werden konnte, bleibt ausgewählt
+    setSelectedIds((s) => new Set([...s].filter((id) => !gone.has(id))));
+    setDetail((d) => (d && gone.has(fcIdOf(d)) ? null : d));
+  };
+
+  // Entf löscht die Auswahl, Esc hebt sie auf
+  const selectionKey = useRef<(e: KeyboardEvent) => void>(() => undefined);
+  selectionKey.current = (e) => {
+    if (!selectedEvents.length || editor || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key !== 'Delete' && e.key !== 'Escape') return;
+    if ((e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+    // Offene Dialoge und Menüs haben Vorrang
+    if (document.querySelector('[role="dialog"], [role="menu"]')) return;
+    e.preventDefault();
+    if (e.key === 'Escape') clearSelection();
+    else void removeSelected();
+  };
+  useEffect(() => {
+    // Capture: vor den Handlern der Dialoge/Menüs, sonst wären diese beim Prüfen schon geschlossen
+    const onKey = (e: KeyboardEvent) => selectionKey.current(e);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
+
   const eventMenu = (ev: CalendarEvent): MenuItem[] => {
+    // Rechtsklick in die Mehrfachauswahl: Aktionen für alle ausgewählten Termine
+    if (selectedEvents.length > 1 && selectedIds.has(fcIdOf(ev))) {
+      return [
+        { label: 'Aus Auswahl entfernen', icon: <ListChecks />, onClick: () => toggleSelected(ev) },
+        { label: 'Auswahl aufheben', icon: <X />, hint: 'Esc', onClick: clearSelection },
+        { divider: true, label: '' },
+        { label: `${selectedEvents.length} Termine löschen`, icon: <Trash2 />, danger: true, hint: 'Entf', onClick: () => void removeSelected() },
+      ];
+    }
     const cal = calendarMap.get(calKeyOfEvent(ev));
     const readOnly = !!cal?.readOnly || !!ev.owner;
     const meeting = eventMeeting(ev);
@@ -392,6 +464,9 @@ export default function CalendarPage() {
     const target = ev.busyOnly ? '' : readOnly ? writableDefault : calKey({ accountId: ev.accountId, calendarId: ev.calendarId });
     return [
       { label: 'Details anzeigen', icon: <Eye />, onClick: () => setDetail(ev) },
+      ...(canSelect(ev)
+        ? [{ label: selectedIds.has(fcIdOf(ev)) ? 'Auswahl aufheben' : 'Auswählen', icon: <ListChecks />, hint: 'Strg+Klick', onClick: () => toggleSelected(ev) }]
+        : []),
       ...(ev.owner
         ? [
             {
@@ -522,7 +597,13 @@ export default function CalendarPage() {
 
   const onEventClick = (arg: EventClickArg) => {
     arg.jsEvent.preventDefault();
-    setDetail(arg.event.extendedProps.ev as CalendarEvent);
+    const ev = arg.event.extendedProps.ev as CalendarEvent;
+    if (arg.jsEvent.ctrlKey || arg.jsEvent.metaKey) {
+      toggleSelected(ev);
+      return;
+    }
+    clearSelection();
+    setDetail(ev);
   };
 
   const onMove = async (arg: EventDropArg | EventResizeDoneArg) => {
@@ -748,7 +829,7 @@ export default function CalendarPage() {
       {!isMobile && <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-surface">{sidebarContent}</aside>}
 
       {/* Hauptbereich */}
-      <section className="flex min-w-0 flex-1 flex-col bg-surface">
+      <section className="relative flex min-w-0 flex-1 flex-col bg-surface">
         {isMobile ? (
           <header className="shrink-0 border-b border-border">
             <div className="flex h-12 items-center gap-1 px-2">
@@ -802,7 +883,7 @@ export default function CalendarPage() {
                 {...baseOptions}
                 initialView={view}
                 initialDate={currentDate.current}
-                events={fcEvents}
+                events={shownEvents}
                 datesSet={onDatesSet}
                 select={(a) => onSelect(a)}
               />
@@ -833,7 +914,7 @@ export default function CalendarPage() {
                         weekNumbers={i === 0 && view !== 'listWeek'}
                         initialView={view}
                         initialDate={currentDate.current}
-                        events={fcEvents.filter((e) => e.calKey === key)}
+                        events={shownEvents.filter((e) => e.calKey === key)}
                         datesSet={i === 0 ? onDatesSet : undefined}
                         select={(a) => onSelect(a, key)}
                       />
@@ -844,6 +925,25 @@ export default function CalendarPage() {
             </div>
           )}
         </div>
+
+        {/* Schwebend statt als Leiste im Fluss: sonst verschöben sich die Termine unter dem Mauszeiger */}
+        {selectedEvents.length > 0 && (
+          <div
+            role="toolbar"
+            aria-label="Ausgewählte Termine"
+            className="absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-xl border border-border bg-surface py-2 pl-4 pr-2 shadow-pop"
+          >
+            <span className="text-sm font-medium" aria-live="polite">
+              {selectedEvents.length === 1 ? '1 Termin' : `${selectedEvents.length} Termine`} ausgewählt
+            </span>
+            <Button size="sm" variant="danger" icon={<Trash2 className="h-4 w-4" />} onClick={() => void removeSelected()}>
+              Löschen
+            </Button>
+            <IconButton label="Auswahl aufheben (Esc)" size="icon-sm" onClick={clearSelection}>
+              <X className="h-4 w-4" />
+            </IconButton>
+          </div>
+        )}
       </section>
 
       <SidebarSheet open={isMobile && navOpen} onClose={() => setNavOpen(false)}>
@@ -893,6 +993,9 @@ export default function CalendarPage() {
     </div>
   );
 }
+
+/** ID eines Termins in FullCalendar – eindeutig über alle Kalender */
+const fcIdOf = (ev: CalendarEvent) => `${calKeyOfEvent(ev)}|${ev.id}`;
 
 function dedupeErrors(errors: AccountError[]): AccountError[] {
   const m = new Map<string, AccountError>();

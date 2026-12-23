@@ -248,6 +248,25 @@
   opacity: 0.88;
 }
 
+/* Mehrfachauswahl (Strg+Klick): Rahmen mit Abstand, damit er auf jeder Kalenderfarbe erkennbar ist */
+.tellr-cal .fc-event.is-selected:not(.fc-list-event) {
+  outline: 2px solid var(--k-fg);
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 3.5px var(--k-surface);
+}
+
+/* Flache Zeilen (Monat, ganztägig, kurze Termine): Rahmen außen, sonst verdeckt er den Text */
+.tellr-cal .fc-daygrid-event.is-selected:not(.fc-list-event),
+.tellr-cal .fc-timegrid-event-short.is-selected:not(.fc-list-event) {
+  outline-width: 1.5px;
+  outline-offset: 0;
+  box-shadow: none;
+}
+
+.tellr-cal .fc-list-event.is-selected td {
+  background: color-mix(in srgb, var(--k-primary) 16%, transparent);
+}
+
 /* Nur Frei/Gebucht bekannt: helle, gestrichelte Kachel in der Farbe der Person (Farben setzt CalendarPage) */
 .tellr-cal .fc-event.is-busy-only {
   border-width: 1px !important;

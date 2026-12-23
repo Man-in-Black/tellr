@@ -22,6 +22,7 @@ import { BadRequestError, HttpError, NotFoundError } from '../../core/errors.js'
 import { buildMime, parseRawMessage, smimeFromContentType } from '../../core/mime.js';
 import type {
   BinaryContent,
+  FolderChangeResult,
   MailProvider,
   PollResult,
   RawSendEnvelope,
@@ -203,7 +204,7 @@ export class GmailProvider implements MailProvider {
     return { id: created.id };
   }
 
-  async renameFolder(folderId: string, name: string): Promise<void> {
+  async renameFolder(folderId: string, name: string): Promise<FolderChangeResult> {
     if (SYSTEM_LABELS.some((s) => s.id === folderId)) throw new BadRequestError('Systemordner können nicht umbenannt werden');
     const { labels = [] } = await this.g.json<{ labels?: GmailLabel[] }>(`${BASE}/labels`);
     const label = labels.find((l) => l.id === folderId);
@@ -211,9 +212,10 @@ export class GmailProvider implements MailProvider {
     const segments = label.name.split('/');
     segments[segments.length - 1] = name.trim();
     await this.relabel(labels, label, segments.join('/'));
+    return { id: folderId, name: name.trim(), moved: [] };
   }
 
-  async moveFolder(folderId: string, parentId: string | null): Promise<{ id: string; moved: { from: string; to: string }[] }> {
+  async moveFolder(folderId: string, parentId: string | null): Promise<FolderChangeResult> {
     if ([folderId, parentId].some((id) => SYSTEM_LABELS.some((s) => s.id === id))) {
       throw new BadRequestError('Bei Gmail lassen sich Labels nur unter andere eigene Labels verschieben');
     }

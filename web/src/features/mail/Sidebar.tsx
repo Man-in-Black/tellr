@@ -29,6 +29,12 @@ const FAV_MIME = 'application/x-tellr-favorite';
 const ACCOUNT_MIME = 'application/x-tellr-account';
 const FOLDER_MIME = 'application/x-tellr-folder';
 
+/** Antwort nach Umbenennen/Verschieben: `moved` nennt alle Ordner mit neuer ID (IMAP: auch Unterordner) */
+interface FolderChange {
+  id: string;
+  moved: { from: string; to: string }[];
+}
+
 /** Gerade gezogener Ordner – der Inhalt von dataTransfer ist während des Ziehens nicht lesbar */
 let draggedFolder: { accountId: string; folder: MailFolder } | null = null;
 
@@ -573,6 +579,17 @@ function AccountSection({
     return true;
   };
 
+  /** Nach Umbenennen/Verschieben: Ordnerliste neu laden und geänderte IDs übernehmen */
+  const foldersChanged = async ({ moved }: FolderChange) => {
+    await qc.invalidateQueries({ queryKey: mailKeys.folders(account.id) });
+    void qc.invalidateQueries({ queryKey: ['mailtools', 'rules'] }); // Zielordner und deren Namen
+    if (!moved.length) return;
+    void qc.invalidateQueries({ queryKey: qk.settings });
+    // Offener Ordner hat eine neue ID: Ansicht mitnehmen (Stand jetzt, nicht beim Auslösen)
+    const open = moved.find((m) => window.location.pathname === folderPath(account.id, m.from));
+    if (open) navigate(folderPath(account.id, open.to), { replace: true });
+  };
+
   const moveFolder = async (folderId: string, name: string, from: string | null, to: string | null, undo = false) => {
     const label = (id: string | null) => {
       const f = id && data?.folders.find((x) => x.id === id);
@@ -580,19 +597,13 @@ function AccountSection({
     };
     const toastId = toast.loading(`Ordner „${name}“ wird verschoben …`);
     try {
-      const res = await api<{ id: string; moved: { from: string; to: string }[] }>(`/mail/accounts/${pathId(account.id)}/folders/move`, {
+      const res = await api<FolderChange>(`/mail/accounts/${pathId(account.id)}/folders/move`, {
         method: 'POST',
         body: { folderId, parentId: to },
       });
       // Zugeklapptes Ziel öffnen, damit der Ordner sichtbar ist
       if (to && collapsed.has(`${account.id}|${to}`)) onToggle(`${account.id}|${to}`);
-      await qc.invalidateQueries({ queryKey: mailKeys.folders(account.id) });
-      if (res.moved.length) {
-        void qc.invalidateQueries({ queryKey: qk.settings });
-        // Offener Ordner hat eine neue ID: Ansicht mitnehmen (Stand jetzt, nicht beim Ablegen)
-        const open = res.moved.find((m) => window.location.pathname === folderPath(account.id, m.from));
-        if (open) navigate(folderPath(account.id, open.to), { replace: true });
-      }
+      await foldersChanged(res);
       toast.success(`Ordner „${name}“ ${label(to)} verschoben`, {
         id: toastId,
         action: undo ? undefined : { label: 'Rückgängig', onClick: () => void moveFolder(res.id, name, to, from, true) },
@@ -660,8 +671,8 @@ function AccountSection({
             initial: f.name,
             submit: async (name) => {
               try {
-                await api(`/mail/accounts/${pathId(account.id)}/folders`, { method: 'PATCH', body: { folderId: f.id, name } });
-                void qc.invalidateQueries({ queryKey: mailKeys.folders(account.id) });
+                const res = await api<FolderChange>(`/mail/accounts/${pathId(account.id)}/folders`, { method: 'PATCH', body: { folderId: f.id, name } });
+                await foldersChanged(res);
               } catch (err) {
                 toast.error(errorMessage(err));
               }

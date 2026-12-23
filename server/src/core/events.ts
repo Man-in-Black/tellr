@@ -15,11 +15,13 @@ export interface MailMutation {
   targetFolderId?: string;
 }
 
-/** Ordner wurden verschoben und haben dabei neue IDs bekommen (IMAP: die ID ist der Pfad, auch bei Unterordnern) */
+/** Ordner wurden verschoben oder umbenannt und haben dabei neue IDs bekommen (IMAP: die ID ist der Pfad, auch bei Unterordnern) */
 export interface FolderIdChange {
   userId: string;
   accountId: string;
   moved: { from: string; to: string }[];
+  /** Umbenannter Ordner (neue ID) mit neuem Namen – auch wenn sich keine ID geändert hat */
+  renamed?: { id: string; name: string };
 }
 
 export interface InternalEvents {

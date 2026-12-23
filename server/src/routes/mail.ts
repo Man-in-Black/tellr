@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { SERVER_RULE_LIMITS, type FolderRole, type MailFolder, type MessageSummary, type OutgoingMessage, type Paged, type ThreadResult } from '@tellr/shared';
 import { BadRequestError, NotFoundError } from '../core/errors.js';
 import type { AccountRecord, ModuleContext } from '../core/module.js';
-import type { MailProvider } from '../core/providers.js';
+import type { FolderChangeResult, MailProvider } from '../core/providers.js';
 import type { MailMutation } from '../core/events.js';
 import { users } from '../core/users.js';
 import { buildInviteReply, buildInviteReplyMime, emlFilename, findIcs, parseRawMessage } from '../core/mime.js';
@@ -163,6 +163,19 @@ export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
   const { accounts } = ctx;
   const mail = (userId: string, accountId: string): MailProvider => accounts.require(userId, accountId, 'mail');
   const mutated = (m: MailMutation) => ctx.bus.internal.emit('mail.mutated', m);
+  /** Ordner haben neue IDs oder Namen: Favoriten hier mitziehen, Regeln, Wiedervorlagen usw. in ihren Modulen */
+  const foldersChanged = (userId: string, accountId: string, { id, name, moved }: FolderChangeResult) => {
+    const renamed = name ? { id, name } : undefined;
+    if (!moved.length && !renamed) return;
+    const to = new Map(moved.map((x) => [x.from, x.to]));
+    const { favoriteFolders } = users.getSettings(userId);
+    if (favoriteFolders.some((f) => f.accountId === accountId && to.has(f.folderId))) {
+      users.saveSettings(userId, {
+        favoriteFolders: favoriteFolders.map((f) => (f.accountId === accountId ? { ...f, folderId: to.get(f.folderId) ?? f.folderId } : f)),
+      });
+    }
+    ctx.bus.internal.emit('mail.folders.moved', { userId, accountId, moved, renamed });
+  };
 
   /* ───────────── Ordner & Listen ───────────── */
 
@@ -177,10 +190,13 @@ export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
 
   app.patch<AccParams>('/api/mail/accounts/:accountId/folders', async (req) => {
     const body = parse(z.object({ folderId: z.string(), name: z.string().min(1) }), req.body);
-    const m = mail(req.user.id, req.params.accountId);
+    const { accountId } = req.params;
+    const m = mail(req.user.id, accountId);
     if (!m.renameFolder) throw new BadRequestError('Umbenennen wird nicht unterstützt');
-    await m.renameFolder(body.folderId, body.name);
-    return { ok: true };
+    const res = await m.renameFolder(body.folderId, body.name);
+    foldersChanged(req.user.id, accountId, res);
+    ctx.bus.publish(req.user.id, { type: 'mail.changed', accountId });
+    return res;
   });
 
   app.post<AccParams>('/api/mail/accounts/:accountId/folders/move', async (req) => {
@@ -190,17 +206,7 @@ export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
     if (!m.moveFolder) throw new BadRequestError('Ordner verschieben wird nicht unterstützt');
     checkFolderMove((await m.listFolders()).folders, body.folderId, body.parentId);
     const res = await m.moveFolder(body.folderId, body.parentId);
-    if (res.moved.length) {
-      // Gespeicherte Verweise mitziehen: Favoriten hier, Regeln, Wiedervorlagen usw. in ihren Modulen
-      const to = new Map(res.moved.map((x) => [x.from, x.to]));
-      const { favoriteFolders } = users.getSettings(req.user.id);
-      if (favoriteFolders.some((f) => f.accountId === accountId && to.has(f.folderId))) {
-        users.saveSettings(req.user.id, {
-          favoriteFolders: favoriteFolders.map((f) => (f.accountId === accountId ? { ...f, folderId: to.get(f.folderId) ?? f.folderId } : f)),
-        });
-      }
-      ctx.bus.internal.emit('mail.folders.moved', { userId: req.user.id, accountId, moved: res.moved });
-    }
+    foldersChanged(req.user.id, accountId, res);
     ctx.bus.publish(req.user.id, { type: 'mail.changed', accountId });
     return res;
   });

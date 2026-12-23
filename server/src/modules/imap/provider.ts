@@ -20,7 +20,7 @@ import type {
 import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
 import { buildMime, parseRawMessage, type ParsedRaw } from '../../core/mime.js';
 import type { AccountContext } from '../../core/module.js';
-import type { BinaryContent, MailProvider, PollResult, RawSendEnvelope, ResolvedOutgoingMessage } from '../../core/providers.js';
+import type { BinaryContent, FolderChangeResult, MailProvider, PollResult, RawSendEnvelope, ResolvedOutgoingMessage } from '../../core/providers.js';
 import { imapOptions, smtpTransport, type ImapConfig, type ImapSecrets } from './config.js';
 import { ImapConnection, ImapIdleWatcher } from './connection.js';
 import {
@@ -195,12 +195,15 @@ export class ImapMailProvider implements MailProvider {
     return { id: res.path };
   }
 
-  async renameFolder(folderId: string, name: string): Promise<void> {
+  async renameFolder(folderId: string, name: string): Promise<FolderChangeResult> {
+    // RENAME von INBOX verschiebt laut RFC 3501 nur die Nachrichten in einen neuen Ordner
+    if (folderId.toUpperCase() === 'INBOX') throw new BadRequestError('Der Posteingang kann nicht umbenannt werden');
     const { delimiter } = await this.loadFolders();
-    const idx = folderId.lastIndexOf(delimiter);
-    const parent = idx >= 0 ? folderId.slice(0, idx + 1) : '';
-    await this.conn.run((c) => c.mailboxRename(folderId, `${parent}${name.replaceAll(delimiter, '-').trim()}`));
-    this.folderCache = null;
+    const clean = name.replaceAll(delimiter, '-').trim();
+    if (!clean) throw new BadRequestError('Ordnername fehlt');
+    const target = folderId.slice(0, folderId.lastIndexOf(delimiter) + 1) + clean;
+    if (target === folderId) return { id: folderId, name: clean, moved: [] };
+    return { ...(await this.changePath(folderId, delimiter, () => target)), name: clean };
   }
 
   async deleteFolder(folderId: string): Promise<void> {
@@ -209,14 +212,22 @@ export class ImapMailProvider implements MailProvider {
     this.folderCache = null;
   }
 
-  async moveFolder(folderId: string, parentId: string | null): Promise<{ id: string; moved: { from: string; to: string }[] }> {
+  async moveFolder(folderId: string, parentId: string | null): Promise<FolderChangeResult> {
     const { delimiter } = await this.loadFolders();
     const name = folderId.split(delimiter).pop()!;
-    const res = await this.conn.run(async (c) => {
+    return this.changePath(folderId, delimiter, (c) => {
       // Server wie Courier führen alle Ordner unter „INBOX.“ – oberste Ebene ist dort dieses Präfix
       const root = c.namespace?.prefix ?? '';
       const target = parentId ? `${parentId}${delimiter}${name}` : `${root}${name}`;
       if (target === folderId) throw new BadRequestError('Der Ordner liegt bereits auf der obersten Ebene, die dieser Mailserver zulässt');
+      return target;
+    });
+  }
+
+  /** RENAME samt Unterordnern: alte und neue Pfade ermitteln, Abonnements mitziehen */
+  private async changePath(folderId: string, delimiter: string, targetOf: (c: ImapFlow) => string): Promise<FolderChangeResult> {
+    const res = await this.conn.run(async (c) => {
+      const target = targetOf(c);
       const before = (await c.list()).filter((l) => l.path === folderId || l.path.startsWith(folderId + delimiter));
       const { newPath } = await c.mailboxRename(folderId, target);
       const moved = before.map((l) => ({ from: l.path, to: newPath + l.path.slice(folderId.length), subscribed: l.subscribed }));

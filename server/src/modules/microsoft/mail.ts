@@ -30,7 +30,7 @@ import { AppError, BadRequestError, NotFoundError, NotSupportedError } from '../
 import { apiFetch } from '../../core/http.js';
 import { referencedCids } from '../../core/mime.js';
 import type { AccountContext } from '../../core/module.js';
-import type { BinaryContent, MailProvider, PollResult, RawSendEnvelope, ResolvedOutgoingMessage } from '../../core/providers.js';
+import type { BinaryContent, FolderChangeResult, MailProvider, PollResult, RawSendEnvelope, ResolvedOutgoingMessage } from '../../core/providers.js';
 import {
   assertDownloadSize,
   decId,
@@ -585,9 +585,10 @@ export class GraphMailProvider implements MailProvider {
     return { id: encId('me', f.id) };
   }
 
-  async renameFolder(folderId: string, name: string): Promise<void> {
+  async renameFolder(folderId: string, name: string): Promise<FolderChangeResult> {
     const f = decId(folderId);
-    await this.graph.json(`${mbPath(f.mb)}/mailFolders/${enc(f.id)}`, { method: 'PATCH', body: { displayName: name } });
+    const res = await this.graph.json<GFolder>(`${mbPath(f.mb)}/mailFolders/${enc(f.id)}`, { method: 'PATCH', body: { displayName: name } });
+    return { id: folderId, name: res.displayName ?? name, moved: [] };
   }
 
   async deleteFolder(folderId: string): Promise<void> {
@@ -595,7 +596,7 @@ export class GraphMailProvider implements MailProvider {
     await this.graph.raw(`${mbPath(f.mb)}/mailFolders/${enc(f.id)}`, { method: 'DELETE' });
   }
 
-  async moveFolder(folderId: string, parentId: string | null): Promise<{ id: string; moved: { from: string; to: string }[] }> {
+  async moveFolder(folderId: string, parentId: string | null): Promise<FolderChangeResult> {
     const f = decId(folderId);
     const parent = parentId ? decId(parentId) : null;
     if (parent && parent.mb !== f.mb) throw new BadRequestError('Ordner können nur innerhalb desselben Postfachs verschoben werden');

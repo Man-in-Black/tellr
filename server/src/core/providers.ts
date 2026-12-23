@@ -79,6 +79,14 @@ export interface PollResult {
   newMessages: MessageSummary[];
 }
 
+/** Ergebnis von Umbenennen/Verschieben: neue ID des Ordners und alle geänderten IDs */
+export interface FolderChangeResult {
+  id: string;
+  /** Nur beim Umbenennen: der tatsächlich vergebene Name */
+  name?: string;
+  moved: { from: string; to: string }[];
+}
+
 export interface MailProvider {
   listFolders(): Promise<FolderListResult>;
   listMessages(query: MessageListQuery): Promise<Paged<MessageSummary>>;
@@ -116,13 +124,14 @@ export interface MailProvider {
 
   /** Ordnerverwaltung (optional) */
   createFolder?(name: string, parentId?: string | null): Promise<{ id: string }>;
-  renameFolder?(folderId: string, name: string): Promise<void>;
+  /** `moved` nennt alle Ordner, deren ID sich dadurch geändert hat (IMAP: auch Unterordner) */
+  renameFolder?(folderId: string, name: string): Promise<FolderChangeResult>;
   deleteFolder?(folderId: string): Promise<void>;
   /**
    * Ordner samt Unterordnern unter einen anderen hängen (null = oberste Ebene). `moved` nennt alle Ordner,
    * deren ID sich dadurch geändert hat.
    */
-  moveFolder?(folderId: string, parentId: string | null): Promise<{ id: string; moved: { from: string; to: string }[] }>;
+  moveFolder?(folderId: string, parentId: string | null): Promise<FolderChangeResult>;
 
   /**
    * Optional, für den Suchindex: Texte (und Anhangnamen) mehrerer Nachrichten in einem Abruf.

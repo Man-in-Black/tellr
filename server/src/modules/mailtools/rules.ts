@@ -127,14 +127,21 @@ export const rulesStore = {
     return this.get(userId, id);
   },
 
-  /** Zielordner von „Verschieben“ nach dem Umhängen eines Ordners anpassen – sonst liefen die Regeln ins Leere */
-  moveFolders({ userId, accountId, moved }: FolderIdChange) {
+  /** Zielordner von „Verschieben“ nach dem Umhängen oder Umbenennen eines Ordners anpassen – sonst liefen die Regeln ins Leere */
+  moveFolders({ userId, accountId, moved, renamed }: FolderIdChange) {
     const to = new Map(moved.map((m) => [m.from, m.to]));
     const save = getDb().prepare('UPDATE mail_rules SET actions_json = ? WHERE id = ? AND user_id = ?');
     for (const r of this.list(userId)) {
-      if (!r.actions.some((a) => a.type === 'move' && a.accountId === accountId && to.has(a.folderId))) continue;
-      const actions = r.actions.map((a) => (a.type === 'move' && a.accountId === accountId ? { ...a, folderId: to.get(a.folderId) ?? a.folderId } : a));
-      save.run(JSON.stringify(actions), r.id, userId);
+      let changed = false;
+      const actions = r.actions.map((a) => {
+        if (a.type !== 'move' || a.accountId !== accountId) return a;
+        const folderId = to.get(a.folderId) ?? a.folderId;
+        const folderName = renamed?.id === folderId ? renamed.name : a.folderName;
+        if (folderId === a.folderId && folderName === a.folderName) return a;
+        changed = true;
+        return { ...a, folderId, folderName };
+      });
+      if (changed) save.run(JSON.stringify(actions), r.id, userId);
     }
     cache.delete(userId);
   },

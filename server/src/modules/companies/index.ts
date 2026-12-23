@@ -86,6 +86,9 @@ interface MarkRow {
   viewed_at: string | null;
 }
 
+/** Firmenseiten je Mandant */
+const MAX_PROFILES = 5000;
+
 const factSchema = z.object({ label: z.string().trim().min(1).max(80), value: z.string().trim().max(500) });
 const profileSchema = z.object({
   name: z.string().trim().max(200).nullish(),
@@ -165,13 +168,21 @@ export default defineModule({
       const q = parse(z.object({ q: z.string().trim().max(200).optional() }), req.query);
       const byDomain = await contactsByCompanyDomain(ctx, req.user);
       const tenantId = tenant(req.user.id);
+      // Ohne Notizen und Angaben – hier zählt nur, ob es welche gibt
       const profiles = new Map(
-        (db.prepare('SELECT * FROM company_profiles WHERE tenant_id = ?').all(tenantId) as ProfileRow[]).map((r) => [r.domain, r]),
+        (
+          db
+            .prepare(
+              `SELECT domain, name, (trim(notes, ' ' || char(9, 10, 13)) <> '' OR facts_json <> '[]') AS filled
+               FROM company_profiles WHERE tenant_id = ? ORDER BY updated_at DESC LIMIT ?`,
+            )
+            .all(tenantId, MAX_PROFILES) as { domain: string; name: string | null; filled: number }[]
+        ).map((r) => [r.domain, r]),
       );
       const marks = new Map((db.prepare('SELECT domain, favorite, viewed_at FROM company_user_marks WHERE user_id = ?').all(req.user.id) as MarkRow[]).map((r) => [r.domain, r]));
 
       const domains = new Set<string>([...byDomain.keys(), ...marks.keys()]);
-      for (const [d, p] of profiles) if (p.notes.trim() || parseFacts(p.facts_json).length || p.name) domains.add(d);
+      for (const [d, p] of profiles) if (p.filled || p.name) domains.add(d);
 
       const term = normalizeName(q.q ?? '');
       const out: CompanySummary[] = [];
@@ -188,7 +199,7 @@ export default defineModule({
           contactCount: uniqueContacts(contacts).length,
           favorite: !!m?.favorite,
           lastViewedAt: m?.viewed_at ?? null,
-          hasProfile: !!p && (!!p.notes.trim() || parseFacts(p.facts_json).length > 0),
+          hasProfile: !!p?.filled,
         });
       }
       return out.sort((a, b) => Number(b.favorite) - Number(a.favorite) || a.name.localeCompare(b.name, 'de', { sensitivity: 'base' })).slice(0, MAX_LIST);
@@ -249,6 +260,10 @@ export default defineModule({
       const b = parse(profileSchema, req.body);
       const tenantId = tenant(req.user.id);
       const facts = b.facts.filter((f) => f.label);
+      if (!profileRow(tenantId, domain)) {
+        const { n } = db.prepare('SELECT COUNT(*) AS n FROM company_profiles WHERE tenant_id = ?').get(tenantId) as { n: number };
+        if (n >= MAX_PROFILES) throw new BadRequestError(`Es sind höchstens ${MAX_PROFILES} Firmenseiten möglich`);
+      }
       db.prepare(
         `INSERT INTO company_profiles (tenant_id, domain, name, notes, facts_json, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ${NOW})
          ON CONFLICT(tenant_id, domain) DO UPDATE SET name = excluded.name, notes = excluded.notes, facts_json = excluded.facts_json,

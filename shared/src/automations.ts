@@ -74,6 +74,8 @@ export interface AutomationRuleInput {
   enabled: boolean;
   trigger: AutomationTrigger;
   actions: AutomationAction[];
+  /** Aktuelles Passwort – nötig für neue oder wieder eingeschaltete Webhook-Aktionen (Fehler password_required) */
+  password?: string;
 }
 
 /** Ein Lauf (Protokoll je Regel) */

@@ -63,6 +63,8 @@ export interface CalendarEvent {
   etag?: string;
   /** Termin aus dem Kalender einer anderen Person (deren Adresse) – nur lesend, keine eigene Antwort */
   owner?: string;
+  /** Beschreibung und Teilnehmer fehlen, weil die Liste zu groß geworden wäre – vor dem Anzeigen/Bearbeiten einzeln laden */
+  detailsOmitted?: boolean;
   /** Nur Frei/Gebucht bekannt (keine Freigabe der Details) – Titel ist dann eine Statusbezeichnung */
   busyOnly?: boolean;
 }

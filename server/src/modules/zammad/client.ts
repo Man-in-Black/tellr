@@ -5,6 +5,7 @@
  * JSON `{ error, error_human }`.
  */
 import { config } from '../../config.js';
+import { boundedJson } from '../../core/bounded-json.js';
 import { AppError, BadRequestError, HttpError } from '../../core/errors.js';
 import { safeFetch } from '../../core/safe-fetch.js';
 import { filenameFromDisposition } from '../paperless/client.js';
@@ -110,12 +111,12 @@ export class ZammadClient {
 
   async json<T>(path: string, query?: Query, timeoutMs?: number): Promise<T> {
     const res = await this.fetch(path, { query, timeoutMs });
-    return (await res.json()) as T;
+    return this.restricted ? boundedJson<T>(res, 'Zammad') : ((await res.json()) as T);
   }
 
   async send<T>(method: 'POST' | 'PUT', path: string, json: unknown, timeoutMs?: number): Promise<T> {
     const res = await this.fetch(path, { method, json, timeoutMs });
-    return (await res.json()) as T;
+    return this.restricted ? boundedJson<T>(res, 'Zammad') : ((await res.json()) as T);
   }
 
   async binary(path: string, query?: Query): Promise<{ data: Buffer; contentType: string; filename?: string }> {

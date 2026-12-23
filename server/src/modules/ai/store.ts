@@ -54,6 +54,11 @@ export const migrations = [
     id: 'ai-004-knowledge-sources',
     sql: `ALTER TABLE ai_chats ADD COLUMN knowledge_sources TEXT;`,
   },
+  {
+    // KI-Server, an den der Verlauf ging – Fortsetzungen bleiben dort
+    id: 'ai-010-chat-server',
+    sql: `ALTER TABLE ai_chats ADD COLUMN server_id TEXT;`,
+  },
 ];
 
 interface Row {
@@ -68,6 +73,7 @@ interface Row {
   search_knowledge: number;
   knowledge_sources: string | null;
   model: string | null;
+  server_id: string | null;
   messages_json: string;
   message_count: number;
   created_at: string;
@@ -94,6 +100,7 @@ const toRecord = (r: Row): AiChatRecord => ({
   searchKnowledge: !!r.search_knowledge,
   knowledgeSources: json<string[]>(r.knowledge_sources) ?? (r.search_knowledge ? ['bookstack'] : []),
   model: r.model,
+  serverId: r.server_id,
   messages: json<AiChatStoredMessage[]>(r.messages_json) ?? [],
   createdAt: r.created_at,
   updatedAt: r.updated_at,
@@ -159,6 +166,7 @@ export const chatStore = {
         knowledge: c.searchKnowledge ? 1 : 0,
         sources: c.knowledgeSources ? JSON.stringify(c.knowledgeSources) : null,
         model: c.model ?? null,
+        serverId: c.serverId ?? null,
         messages: JSON.stringify(c.messages),
         count: c.messages.length,
         createdAt: existing?.created_at ?? now,
@@ -177,13 +185,13 @@ export const chatStore = {
         throw new AppError(413, 'ai_chat_quota', `Gespeicherte KI-Chats belegen mehr als ${MAX_CHAT_TOTAL_BYTES / 1024 / 1024} MB – bitte ältere Chats löschen`);
       }
       db.prepare(
-        `INSERT INTO ai_chats (id, user_id, title, title_manual, context_key, context_json, reply_ref_json, search_mailbox, search_knowledge, knowledge_sources, model, messages_json, message_count, size_bytes, created_at, updated_at)
-         VALUES (@id, @userId, @title, @titleManual, @contextKey, @context, @replyRef, @search, @knowledge, @sources, @model, @messages, @count, @size, @createdAt, @now)
+        `INSERT INTO ai_chats (id, user_id, title, title_manual, context_key, context_json, reply_ref_json, search_mailbox, search_knowledge, knowledge_sources, model, server_id, messages_json, message_count, size_bytes, created_at, updated_at)
+         VALUES (@id, @userId, @title, @titleManual, @contextKey, @context, @replyRef, @search, @knowledge, @sources, @model, @serverId, @messages, @count, @size, @createdAt, @now)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title, title_manual = excluded.title_manual, context_key = excluded.context_key,
            context_json = excluded.context_json, reply_ref_json = excluded.reply_ref_json, search_mailbox = excluded.search_mailbox,
            search_knowledge = excluded.search_knowledge, knowledge_sources = excluded.knowledge_sources,
-           model = excluded.model, messages_json = excluded.messages_json, message_count = excluded.message_count,
+           model = excluded.model, server_id = COALESCE(excluded.server_id, server_id), messages_json = excluded.messages_json, message_count = excluded.message_count,
            size_bytes = excluded.size_bytes, updated_at = excluded.updated_at`,
       ).run(row);
       return true;

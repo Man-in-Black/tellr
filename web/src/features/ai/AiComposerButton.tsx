@@ -60,6 +60,8 @@ export function AiComposerButton(props: ComposerExtensionProps) {
       html: action !== 'subject',
       // Absenderkonto bestimmt den KI-Server (Modell setzt der Server)
       accountId: props.draft.accountId,
+      // Original aus einem anderen Postfach: Der Server lehnt ab, wenn dessen KI-Server ein anderer ist
+      sourceAccountId: props.draft.sourceAccountId,
     });
   };
 

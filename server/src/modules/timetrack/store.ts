@@ -166,16 +166,23 @@ export const migrations = [
   },
 ];
 
-/* Obergrenzen (Datenbank nicht beliebig füllbar): Stammdaten instanzweit gezählt (über alle Mandanten), Einträge je Benutzer */
+/* Obergrenzen (Datenbank nicht beliebig füllbar): Stammdaten je Mandant (ein voller Mandant sperrt die anderen nicht), dazu eine
+   höhere für die ganze Instanz; Einträge je Benutzer */
 export const MAX_MASTER_ROWS = 20_000;
+export const MAX_MASTER_ROWS_TOTAL = 500_000;
 export const MAX_ENTRIES_PER_USER = 200_000;
 
-export function masterFull(table: 'tt_customers' | 'tt_projects' | 'tt_activities'): boolean {
-  return (db().prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n >= MAX_MASTER_ROWS;
+type MasterTable = 'tt_customers' | 'tt_projects' | 'tt_activities';
+
+/** So viele Stammdaten dieser Art passen im Mandanten (own) und in der ganzen Instanz (total) noch */
+export function masterRoom(table: MasterTable, tenantId: string): { own: number; total: number } {
+  const r = db().prepare(`SELECT (SELECT COUNT(*) FROM ${table} WHERE tenant_id = ?) AS own, (SELECT COUNT(*) FROM ${table}) AS total`).get(tenantId) as { own: number; total: number };
+  return { own: MAX_MASTER_ROWS - r.own, total: MAX_MASTER_ROWS_TOTAL - r.total };
 }
 
-function assertMasterRoom(table: 'tt_customers' | 'tt_projects' | 'tt_activities') {
-  if (masterFull(table)) throw new AppError(413, 'tt_quota', `Höchstens ${MAX_MASTER_ROWS} Einträge je Stammdatenart möglich`);
+function assertMasterRoom(table: MasterTable, tenantId: string) {
+  const room = masterRoom(table, tenantId);
+  if (room.own <= 0 || room.total <= 0) throw new AppError(413, 'tt_quota', `Höchstens ${MAX_MASTER_ROWS} Einträge je Stammdatenart möglich`);
 }
 
 export function assertEntryRoom(userId: string, add: number) {
@@ -326,7 +333,7 @@ export const masterData = {
         .prepare(`UPDATE tt_customers SET name=?, number=?, comment=?, color=?, currency=?, hourly_rate=?, visible=?, updated_at=${NOW} WHERE id=? AND tenant_id=?`)
         .run(...vals, id, tenantId);
     } else {
-      assertMasterRoom('tt_customers');
+      assertMasterRoom('tt_customers', tenantId);
       id = uuid();
       db().prepare('INSERT INTO tt_customers (name, number, comment, color, currency, hourly_rate, visible, id, tenant_id) VALUES (?,?,?,?,?,?,?,?,?)').run(...vals, id, tenantId);
     }
@@ -346,7 +353,7 @@ export const masterData = {
         )
         .run(...vals, id);
     } else {
-      assertMasterRoom('tt_projects');
+      assertMasterRoom('tt_projects', tenantId);
       id = uuid();
       db()
         .prepare('INSERT INTO tt_projects (customer_id, name, number, order_number, comment, color, hourly_rate, billable, visible, id, tenant_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
@@ -371,7 +378,7 @@ export const masterData = {
         .prepare(`UPDATE tt_activities SET project_id=?, name=?, comment=?, color=?, hourly_rate=?, billable=?, visible=?, updated_at=${NOW} WHERE id=?`)
         .run(...vals, id);
     } else {
-      assertMasterRoom('tt_activities');
+      assertMasterRoom('tt_activities', tenantId);
       id = uuid();
       db().prepare('INSERT INTO tt_activities (project_id, name, comment, color, hourly_rate, billable, visible, id, tenant_id) VALUES (?,?,?,?,?,?,?,?,?)').run(...vals, id, tenantId);
     }

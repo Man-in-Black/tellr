@@ -4,6 +4,7 @@
  * je Benutzer (in BookStack unter „Mein Konto → Zugriff & Sicherheit → API-Token“, benötigt die
  * Rolle mit der Berechtigung „Auf System-API zugreifen“). Fehler kommen als { error: { message, code } }.
  */
+import { boundedJson } from '../../core/bounded-json.js';
 import { AppError, BadRequestError, HttpError } from '../../core/errors.js';
 import { safeFetch } from '../../core/safe-fetch.js';
 
@@ -96,7 +97,7 @@ export class BookStackClient {
 
   async json<T>(path: string, query?: Query): Promise<T> {
     const res = await this.fetch(path, { query });
-    return (await res.json()) as T;
+    return this.restricted ? boundedJson<T>(res, 'BookStack') : ((await res.json()) as T);
   }
 
   async text(path: string, query?: Query): Promise<string> {
@@ -109,7 +110,8 @@ export class BookStackClient {
     const out: T[] = [];
     for (let offset = 0; offset < max; offset += 500) {
       const r = await this.json<{ data: T[]; total: number }>(path, { ...query, count: 500, offset });
-      out.push(...r.data);
+      // Nie mehr als max – auch wenn der Server count nicht beachtet
+      for (const row of r.data.slice(0, max - out.length)) out.push(row);
       if (out.length >= r.total || r.data.length < 500) break;
     }
     return out;

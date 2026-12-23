@@ -8,10 +8,15 @@
 import type { CheckmkHost, CheckmkMapping, CheckmkProblem, CheckmkState } from '@tellr/shared';
 import { AppError } from '../../core/errors.js';
 import type { ResolvedInstance } from '../../core/service-instances.js';
+import { cutText, trimSlashes } from '../../core/text.js';
 import type { CheckmkClient } from './client.js';
 
 const TTL = 60_000;
 const MAX_CACHE = 200;
+/** Hosts bzw. Service-Probleme je Abruf und Zeilen im gesamten Zwischenspeicher */
+const MAX_ROWS = 20_000;
+const MAX_CACHE_ROWS = 200_000;
+const MAX_LABELS = 200;
 
 interface RawRow {
   extensions?: Record<string, unknown>;
@@ -54,6 +59,8 @@ const HOST_BASE = ['name', 'alias', 'state', 'state_type', 'has_been_checked', '
 const HOST_EXTRA = ['labels', 'groups'];
 const SERVICE_COLS = ['host_name', 'description', 'state', 'state_type', 'plugin_output', 'last_state_change', 'acknowledged', 'scheduled_downtime_depth', 'host_scheduled_downtime_depth'];
 
+/** Text der Gegenseite, gekürzt (bleibt im Zwischenspeicher) */
+const cut = (v: unknown, max = 500) => cutText(str(v), max);
 const str = (v: unknown) => (typeof v === 'string' ? v : v === null || v === undefined ? '' : String(v));
 const num = (v: unknown) => (typeof v === 'number' ? v : Number(v) || 0);
 const iso = (v: unknown) => {
@@ -64,65 +71,70 @@ const iso = (v: unknown) => {
 /** „/wato/kunden/muster/hosts.mk“ → „kunden/muster“ */
 export function folderOf(filename: string): string {
   const m = /^\/wato\/(.*?)\/?hosts\.mk$/.exec(filename);
-  return (m?.[1] ?? '').replace(/^\/+|\/+$/g, '');
+  return trimSlashes(m?.[1] ?? '');
 }
 
 function labelsOf(v: unknown): Record<string, string> {
   if (v && typeof v === 'object' && !Array.isArray(v)) {
     const out: Record<string, string> = {};
-    for (const [k, x] of Object.entries(v as Record<string, unknown>)) out[k] = str(x);
+    for (const [k, x] of Object.entries(v as Record<string, unknown>).slice(0, MAX_LABELS)) out[cutText(k, 500)] = cut(x);
     return out;
   }
   return {};
 }
 
-const rows = (r: unknown): Record<string, unknown>[] =>
-  r && typeof r === 'object' && Array.isArray((r as { value?: unknown }).value) ? ((r as { value: RawRow[] }).value.map((x) => x.extensions ?? {}) as Record<string, unknown>[]) : [];
+/** Zeilen einer Antwort; ohne den Schlüssel (Name) sind sie unbrauchbar, zu viele lehnen wir ab */
+function rows(r: unknown, key: string): Record<string, unknown>[] {
+  const value = r && typeof r === 'object' ? (r as { value?: unknown }).value : undefined;
+  if (!Array.isArray(value)) return [];
+  if (value.length > MAX_ROWS) throw new AppError(502, 'checkmk_too_large', `Checkmk liefert zu viele Einträge (höchstens ${MAX_ROWS})`);
+  return (value as (RawRow | null)[]).map((x) => x?.extensions ?? {}).filter((x) => str(x[key]));
+}
 
 async function loadHosts(c: CheckmkClient): Promise<HostInfo[]> {
   let list: Record<string, unknown>[];
   try {
-    list = rows(await c.json('domain-types/host/collections/all', { columns: [...HOST_BASE, ...HOST_EXTRA] }, 45_000));
+    list = rows(await c.json('domain-types/host/collections/all', { columns: [...HOST_BASE, ...HOST_EXTRA] }, 45_000), 'name');
   } catch (err) {
     // Ältere Versionen ohne Labels/Gruppen in der Host-Tabelle
     if (!(err instanceof AppError) || err.status !== 400) throw err;
-    list = rows(await c.json('domain-types/host/collections/all', { columns: HOST_BASE }, 45_000));
+    list = rows(await c.json('domain-types/host/collections/all', { columns: HOST_BASE }, 45_000), 'name');
   }
   return list.map((h) => {
     const checked = h.has_been_checked === undefined ? true : num(h.has_been_checked) > 0;
     return {
-      name: str(h.name),
-      alias: str(h.alias) && str(h.alias) !== str(h.name) ? str(h.alias) : null,
+      name: cut(h.name),
+      alias: str(h.alias) && str(h.alias) !== str(h.name) ? cut(h.alias) : null,
       state: checked ? (HOST_STATES[num(h.state)] ?? 'unreachable') : 'pending',
       stateType: num(h.state_type),
-      output: str(h.plugin_output),
+      output: cut(h.plugin_output, 2000),
       since: iso(h.last_state_change),
       acknowledged: num(h.acknowledged) > 0,
       downtime: num(h.scheduled_downtime_depth) > 0,
-      folder: folderOf(str(h.filename)),
+      folder: folderOf(cut(h.filename, 1000)),
       labels: labelsOf(h.labels),
-      groups: Array.isArray(h.groups) ? h.groups.map(str) : [],
+      groups: Array.isArray(h.groups) ? h.groups.slice(0, MAX_LABELS).map((g) => cut(g)) : [],
     };
   });
 }
 
 async function loadServiceProblems(c: CheckmkClient): Promise<ServiceProblem[]> {
   const query = JSON.stringify({ op: '!=', left: 'state', right: '0' });
-  const list = rows(await c.json('domain-types/service/collections/all', { query, columns: SERVICE_COLS }, 45_000));
+  const list = rows(await c.json('domain-types/service/collections/all', { query, columns: SERVICE_COLS }, 45_000), 'host_name');
   return list
     .filter((s) => num(s.state_type) === 1)
     .map((s) => ({
-      host: str(s.host_name),
-      service: str(s.description),
+      host: cut(s.host_name),
+      service: cut(s.description),
       state: SERVICE_STATES[num(s.state)] ?? 'unknown',
-      output: str(s.plugin_output),
+      output: cut(s.plugin_output, 2000),
       since: iso(s.last_state_change),
       acknowledged: num(s.acknowledged) > 0,
       downtime: num(s.scheduled_downtime_depth) > 0 || num(s.host_scheduled_downtime_depth) > 0,
     }));
 }
 
-const cache = new Map<string, { at: number; data: Promise<Snapshot> }>();
+const cache = new Map<string, { at: number; data: Promise<Snapshot>; rows: number }>();
 
 /** Hosts und Service-Probleme einer Instanz (aus Sicht des Benutzers), kurz zwischengespeichert */
 export function snapshot(instanceId: string, userId: string, c: CheckmkClient, fresh = false): Promise<Snapshot> {
@@ -132,7 +144,20 @@ export function snapshot(instanceId: string, userId: string, c: CheckmkClient, f
   const hit = cache.get(key);
   if (hit && !fresh) return hit.data;
   const data = Promise.all([loadHosts(c), loadServiceProblems(c)]).then(([hosts, services]) => ({ hosts, services, at: Date.now() }));
-  cache.set(key, { at: now, data });
+  const entry = { at: now, data, rows: 0 };
+  cache.set(key, entry);
+  void data
+    .then((s) => {
+      entry.rows = s.hosts.length + s.services.length;
+      let total = 0;
+      for (const v of cache.values()) total += v.rows;
+      for (const [k, v] of cache) {
+        if (total <= MAX_CACHE_ROWS) break;
+        cache.delete(k); // älteste zuerst
+        total -= v.rows;
+      }
+    })
+    .catch(() => undefined);
   if (cache.size > MAX_CACHE) cache.delete(cache.keys().next().value!);
   data.catch(() => {
     if (cache.get(key)?.data === data) cache.delete(key);
@@ -147,16 +172,32 @@ export function forgetSnapshots(instanceId: string) {
 
 /* ───────────────────────────── Zuordnung ───────────────────────────── */
 
-function globMatch(pattern: string, value: string): boolean {
-  if (!pattern.includes('*')) return pattern.toLowerCase() === value.toLowerCase();
-  const re = new RegExp(`^${pattern.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 'i');
-  return re.test(value);
+/**
+ * „*“ = beliebig viele Zeichen, Groß-/Kleinschreibung egal. Ohne RegExp: Viele Sternchen ergeben dort exponentiell bzw.
+ * polynomiell viele Versuche, und eine Zuordnung gilt für alle Benutzer der Instanz. Der jeweils früheste Treffer genügt.
+ */
+export function globMatch(pattern: string, value: string): boolean {
+  const parts = pattern.toLowerCase().split('*');
+  const v = value.toLowerCase();
+  if (parts.length === 1) return parts[0] === v;
+  const first = parts[0]!;
+  const last = parts[parts.length - 1]!;
+  if (v.length < first.length + last.length || !v.startsWith(first) || !v.endsWith(last)) return false;
+  const end = v.length - last.length;
+  let pos = first.length;
+  for (const part of parts.slice(1, -1)) {
+    if (!part) continue;
+    const i = v.indexOf(part, pos);
+    if (i < 0 || i + part.length > end) return false;
+    pos = i + part.length;
+  }
+  return true;
 }
 
 export function hostMatches(h: HostInfo, m: Pick<CheckmkMapping, 'kind' | 'value'>): boolean {
   switch (m.kind) {
     case 'folder': {
-      const f = m.value.replace(/^\/+|\/+$/g, '');
+      const f = trimSlashes(m.value);
       return !!f && (h.folder === f || h.folder.startsWith(`${f}/`));
     }
     case 'label': {

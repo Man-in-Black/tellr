@@ -187,19 +187,25 @@ export function bodyOf(m: Pick<ChatMessage, 'body' | 'cards'>): string {
   return m.body.trim() ? m.body : cardsText(m.cards);
 }
 
+/** So viel einer Nachricht wird für die Vorschau ausgewertet (eigene Nachrichten: höchstens 10 000 Zeichen) */
+const PREVIEW_INPUT = 20_000;
+
 /** Einzeilige Vorschau (Liste, Antwortzitat, Benachrichtigung); attachments: Anzahl oder Liste (erkennt Sprachnachrichten) */
 export function previewOf(body: string, attachments: number | Pick<ChatAttachment, 'voice'>[] = 0): string {
   const count = typeof attachments === 'number' ? attachments : attachments.length;
+  // Nur [ \t] statt \s am Zeilenanfang/-ende: \s passt auch auf Zeilenumbrüche, viele Leerzeilen kosten sonst kubische Zeit.
+  // Eine einzige Nachricht hielte sonst bei jedem Laden der Chatliste den Browser an.
   const text = body
+    .slice(0, PREVIEW_INPUT)
     .replace(/```[\s\S]*?```/g, '[Code]')
     // Tabellen: Trennzeilen und Trennlinien weg, Zellen mit · trennen
-    .replace(/^\s*\|?(?:\s*:?-{3,}:?\s*\|?)+\s*$/gm, '')
-    .replace(/^\s*[*_](?:\s*[*_]){2,}\s*$/gm, '')
-    .replace(/^\s*\|(.*?)\|?\s*$/gm, (_, inner: string) => inner.split('|').map((c) => c.trim()).join(' · '))
+    .replace(/^[ \t]*(?:\|[ \t]*)?:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)*(?:\|[ \t]*)?$/gm, '')
+    .replace(/^[ \t]*[*_](?:[ \t]*[*_]){2,}[ \t]*$/gm, '')
+    .replace(/^[ \t]*\|(.*)$/gm, (_, inner: string) => inner.trimEnd().replace(/\|$/, '').split('|').map((c) => c.trim()).join(' · '))
     .replace(/^\s{0,3}#{1,6}\s+/gm, '')
     .replace(/^>\s?/gm, '')
     .replace(/^\s{0,3}(?:[-*•]|\d{1,9}[.)])\s+/gm, '')
-    .replace(/!?\[([^\]\n]+)\]\([^\s)]+\)/g, '$1')
+    .replace(/!?\[([^\]\n]{1,1000})\]\([^\s)]{1,2000}\)/g, '$1')
     .replace(/\\([`*_[\]|~#>])/g, '$1')
     .replace(/(\*\*|~~|`)/g, '')
     // _kursiv_ / *kursiv* → kursiv (Unterstriche in Wörtern wie snake_case bleiben)

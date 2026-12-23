@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { FastifyBaseLogger } from 'fastify';
 import type { AccountInfo, AccountSettings, AccountStatus, Capability } from '@tellr/shared';
 import { getDb } from './db.js';
@@ -7,6 +8,7 @@ import type { AccountContext, AccountRecord, AccountSetupResult } from './module
 import type { ProviderSet } from './providers.js';
 import type { Registry } from './registry.js';
 import type { EventBus } from './events.js';
+import { loginIdentity } from './login-identity.js';
 
 const PALETTE = ['#2563eb', '#16a34a', '#dc2626', '#9333ea', '#ea580c', '#0891b2', '#ca8a04', '#db2777', '#4f46e5', '#059669'];
 
@@ -29,9 +31,11 @@ interface AccountRow {
   status: AccountStatus;
   status_message: string | null;
   sort: number;
+  login_identity: string | null;
 }
 
 function rowToRecord(r: AccountRow): AccountRecord {
+  const config = JSON.parse(r.config_json || '{}');
   return {
     id: r.id,
     userId: r.user_id,
@@ -39,13 +43,14 @@ function rowToRecord(r: AccountRow): AccountRecord {
     name: r.name,
     email: r.email,
     color: r.color,
-    config: JSON.parse(r.config_json || '{}'),
+    config,
     settings: { ...DEFAULT_SETTINGS, ...JSON.parse(r.settings_json || '{}') },
     secrets: decryptJson(r.secrets_enc),
     enabled: !!r.enabled,
     status: r.status,
     statusMessage: r.status_message,
     sort: r.sort,
+    loginProven: !!r.login_identity && r.login_identity === loginIdentity(r.type, config, r.email),
   };
 }
 
@@ -129,22 +134,26 @@ export class AccountService {
 
   /* ───────────── Schreiben ───────────── */
 
-  /** opts (Konfigurationsimport): ID, Status und Reihenfolge übernehmen */
+  /**
+   * opts (Konfigurationsimport): ID, Status und Reihenfolge übernehmen. loginProven: Die Anmeldung mit diesen Daten hat
+   * gerade geklappt bzw. die Administration bürgt dafür – ohne Angabe gilt das Konto als nicht nachgewiesen.
+   */
   create(
     userId: string,
     type: string,
     setup: AccountSetupResult,
-    opts: { id?: string; enabled?: boolean; status?: AccountStatus; statusMessage?: string | null; sort?: number } = {},
+    opts: { id?: string; enabled?: boolean; status?: AccountStatus; statusMessage?: string | null; sort?: number; loginProven?: boolean } = {},
   ): AccountRecord {
     const def = this.registry.getAccountType(type);
     if (!def) throw new AppError(400, 'unknown_type', `Unbekannter Kontotyp: ${type}`);
     const existing = this.list(userId);
     const id = opts.id ?? uuid();
+    void this.invalidate(id); // übernommene ID: nie Verbindungen eines früheren Kontos weiterverwenden
     const color = setup.color ?? PALETTE[existing.length % PALETTE.length];
     getDb()
       .prepare(
-        `INSERT INTO accounts (id, user_id, type, name, email, color, config_json, settings_json, secrets_enc, sort, enabled, status, status_message)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO accounts (id, user_id, type, name, email, color, config_json, settings_json, secrets_enc, sort, enabled, status, status_message, login_identity)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -160,24 +169,27 @@ export class AccountService {
         opts.enabled === false ? 0 : 1,
         opts.status ?? 'ok',
         opts.statusMessage ?? null,
+        opts.loginProven ? loginIdentity(type, setup.config, setup.email) : null,
       );
     const acc = this.findById(id)!;
     this.bus.internal.emit('account.created', acc);
     return acc;
   }
 
-  /** Bestehendes Konto (gleicher Typ + E-Mail) neu verbinden statt doppelt anlegen. */
+  /** Nach erfolgreicher Anmeldung (OAuth): bestehendes Konto (gleicher Typ + E-Mail) neu verbinden statt doppelt anlegen. */
   createOrReconnect(userId: string, type: string, setup: AccountSetupResult, accountId?: string): AccountRecord {
     const match = accountId
       ? this.get(userId, accountId)
       : this.list(userId).find((a) => a.type === type && a.email.toLowerCase() === setup.email.toLowerCase());
-    if (!match) return this.create(userId, type, setup);
+    if (!match) return this.create(userId, type, setup, { loginProven: true });
     this.update(userId, match.id, {
       config: { ...match.config, ...(setup.config ?? {}) },
       secrets: { ...match.secrets, ...setup.secrets },
       status: 'ok',
       statusMessage: null,
     });
+    // Nachgewiesen ist die Identität, die der Anbieter gerade gemeldet hat – nicht die Adresse des bisherigen Kontos
+    this.setLoginIdentity(match.id, loginIdentity(type, { ...match.config, ...(setup.config ?? {}) }, setup.email));
     return this.findById(match.id)!;
   }
 
@@ -215,6 +227,9 @@ export class AccountService {
         next.sort,
         id,
       );
+    // Neue Zugangsdaten: Der bisherige Nachweis gilt nicht mehr, bis die Anmeldung damit klappt (setzt der Aufrufer bzw. der nächste Ordnerabruf)
+    // – Änderungen an Anmeldename oder Server fallen schon beim Vergleich auf (rowToRecord)
+    if (patch.secrets && !isDeepStrictEqual(patch.secrets, acc.secrets)) this.setLoginIdentity(id, null);
     const connectionRelevant = patch.config || patch.secrets || patch.enabled !== undefined || patch.settings?.sharedMailboxes;
     if (connectionRelevant) void this.invalidate(id);
     const updated = this.findById(id)!;
@@ -222,10 +237,20 @@ export class AccountService {
     return updated;
   }
 
+  /** Anmeldung mit den Daten dieses Datensatzes hat geklappt (nur, wenn sie seither unverändert sind, gilt der Nachweis) */
+  markLoginProven(acc: Pick<AccountRecord, 'id' | 'type' | 'config' | 'email'>) {
+    this.setLoginIdentity(acc.id, loginIdentity(acc.type, acc.config, acc.email));
+  }
+
+  private setLoginIdentity(id: string, identity: string | null) {
+    getDb().prepare('UPDATE accounts SET login_identity = ? WHERE id = ?').run(identity, id);
+  }
+
   async delete(userId: string, id: string) {
     const acc = this.get(userId, id);
     await this.invalidate(id);
     getDb().prepare('DELETE FROM accounts WHERE id = ?').run(id);
+    void this.invalidate(id); // während des Abmeldens neu entstandene Verbindungen
     this.bus.internal.emit('account.deleted', acc);
   }
 
@@ -299,9 +324,21 @@ export class AccountService {
       const def = this.registry.getAccountType(acc.type);
       if (!def) throw new AppError(500, 'unknown_type', `Kontotyp ${acc.type} ist nicht geladen (Modul deaktiviert?)`);
       const raw = def.createProviders(this.context(acc.id));
-      set = {};
+      // IMAP: Ein gelungener Ordnerabruf belegt Anmeldenamen und Server (z. B. nach einem Import oder einer Störung) –
+      // solange dieses Provider-Set gilt, denn jede Änderung am Konto verwirft es. Bei OAuth steht der Name nur in der
+      // Konfiguration; dort belegt ihn erst die Neuanmeldung beim Anbieter.
+      const current: ProviderSet = {};
+      // Lehnt der Mailserver die Anmeldung ab, erlischt der Nachweis (der Status allein genügt nicht: Ein gleichzeitig
+      // gelungener anderer Aufruf setzt ihn wieder auf „ok“).
+      const onLogin = (ok: boolean) => {
+        const now = this.findById(acc.id);
+        if (!now || now.loginProven === ok || (now.type !== 'imap' && now.type !== 'mailcow') || this.cache.get(acc.id) !== current) return;
+        if (ok) this.markLoginProven(now);
+        else this.setLoginIdentity(now.id, null);
+      };
+      set = current;
       for (const [k, v] of Object.entries(raw)) {
-        if (v) (set as Record<string, unknown>)[k] = this.wrap(acc.id, v as object);
+        if (v) (set as Record<string, unknown>)[k] = this.wrap(acc.id, v as object, k === 'mail' ? onLogin : undefined);
       }
       this.cache.set(acc.id, set);
     }
@@ -315,8 +352,8 @@ export class AccountService {
     return p as NonNullable<ProviderSet[K]>;
   }
 
-  /** Proxy: Auth-Fehler → Status "reauth", erfolgreiche Aufrufe → Status "ok" */
-  private wrap<T extends object>(accountId: string, provider: T): T {
+  /** Proxy: Auth-Fehler → Status "reauth", erfolgreiche Aufrufe → Status "ok"; onLogin: Anmeldung am Mailserver geklappt (Ordner abgerufen) bzw. abgelehnt */
+  private wrap<T extends object>(accountId: string, provider: T, onLogin?: (ok: boolean) => void): T {
     const svc = this;
     return new Proxy(provider, {
       get(target, prop, receiver) {
@@ -335,10 +372,12 @@ export class AccountService {
               (v) => {
                 const acc = svc.findById(accountId);
                 if (acc && acc.status !== 'ok') svc.setStatus(accountId, 'ok', null);
+                if (prop === 'listFolders') onLogin?.(true);
                 return v;
               },
               (err) => {
                 svc.onProviderError(accountId, err);
+                if (err instanceof AuthError && prop !== 'send' && prop !== 'sendRaw') onLogin?.(false); // Versand: eigene Anmeldung (SMTP)
                 throw err;
               },
             );

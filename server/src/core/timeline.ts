@@ -9,6 +9,7 @@ import { domainMatchable, domainOf } from './freemail.js';
 import type { TimelineQuery, TimelineSource } from './hooks.js';
 import type { ModuleContext } from './module.js';
 import { within } from './contact-search.js';
+import { isEmailAddress as isEmail } from './text.js';
 
 /* ───────────────────────────── Vergleich ───────────────────────────── */
 
@@ -226,7 +227,6 @@ const MAX_EMAILS = 20;
 const MAX_PHONES = 20;
 
 const cleanEmail = (v: string) => v.trim().toLowerCase().replace(/^mailto:/, '');
-const isEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) && v.length <= 320;
 
 function pushUnique(list: string[], v: string | null | undefined, max: number, key: (s: string) => string | null = (s) => s) {
   if (!v || list.length >= max) return;

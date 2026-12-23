@@ -24,6 +24,7 @@ import { audit } from '../../core/audit.js';
 import { BadRequestError, NotFoundError } from '../../core/errors.js';
 import { defineModule } from '../../core/module.js';
 import { uploads } from '../../core/uploads.js';
+import { isEmailAddress, replyPrefixStripper } from '../../core/text.js';
 import { parse, sendFile } from '../../routes/util.js';
 import { zammadKnowledgeSource } from './knowledge.js';
 import { zammad } from './store.js';
@@ -139,7 +140,8 @@ function uploadAttachments(userId: string, ids: string[]) {
   });
 }
 
-const cleanSubject = (s: string) => s.replace(/^\s*((re|aw|wg|fw|fwd|antw|sv|vs)\s*(\[\d+\])?\s*:\s*)+/i, '').trim() || s;
+const withoutReplyPrefix = replyPrefixStripper(['re', 'aw', 'wg', 'fw', 'fwd', 'antw', 'sv', 'vs']);
+const cleanSubject = (s: string) => withoutReplyPrefix(s).trim() || s;
 const addressLabel = (a: { name?: string; address: string }) => (a.name && a.name !== a.address ? `${a.name} <${a.address}>` : a.address);
 
 export default defineModule({
@@ -169,7 +171,7 @@ export default defineModule({
         if (action.kind !== 'zammad') throw new BadRequestError('Falsche Aktion');
         const o = zammad.open(userId, action.instanceId || null);
         const customer = render(action.customer).trim();
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer)) throw new BadRequestError(`Kein gültiger Kunde für das Ticket („${customer.slice(0, 100)}“)`);
+        if (!isEmailAddress(customer)) throw new BadRequestError(`Kein gültiger Kunde für das Ticket („${customer.slice(0, 100)}“)`);
         const title = render(action.title).trim().slice(0, 250) || event.subject.slice(0, 250) || 'Automation';
         const lines = Object.entries(event.data)
           .filter(([, v]) => v)

@@ -25,6 +25,7 @@ import { getDb } from '../core/db.js';
 import { sameTenant } from '../core/tenants.js';
 import { users } from '../core/users.js';
 import { BadRequestError } from '../core/errors.js';
+import { isEmailAddress } from '../core/text.js';
 import { contactMatches } from '../core/contact-search.js';
 import { autocompletePlaces, placeDetails } from '../core/places.js';
 import { SOURCE_BOOK_ID, type ContactSource } from '../core/hooks.js';
@@ -142,7 +143,7 @@ const personAddress = z
   .trim()
   .toLowerCase()
   .max(254)
-  .regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, 'Ungültige E-Mail-Adresse');
+  .refine(isEmailAddress, 'Ungültige E-Mail-Adresse');
 
 const domainOf = (address: string) => address.slice(address.lastIndexOf('@') + 1).toLowerCase();
 

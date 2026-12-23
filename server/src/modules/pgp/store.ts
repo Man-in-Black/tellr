@@ -3,14 +3,18 @@
  * gespeichert – wie bei S/MIME) und öffentliche Schlüssel von Empfängern (je Adresse einer).
  */
 import * as openpgp from 'openpgp';
-import type { PgpContactKey, PgpKeyInfo } from '@tellr/shared';
+import type { PgpContactKey, PgpKeyConflict, PgpKeyInfo } from '@tellr/shared';
 import { decrypt, encrypt, uuid } from '../../core/crypto.js';
 import { getDb } from '../../core/db.js';
-import { BadRequestError, NotFoundError } from '../../core/errors.js';
+import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
 
 const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
 const MAX_OWN = 50;
 const MAX_CONTACTS = 10_000;
+/** Adressen je fremdem Schlüssel – je Adresse wird der ganze Schlüssel gespeichert */
+const MAX_KEY_EMAILS = 50;
+/** Empfänger-Schlüssel je Benutzer (Zeichen, armored) */
+const MAX_CONTACT_CHARS = 100_000_000;
 
 export const migrations = [
   {
@@ -79,7 +83,7 @@ const db = () => getDb();
 export function emailsOf(key: openpgp.Key): string[] {
   const out = new Set<string>();
   for (const u of key.getUserIDs()) {
-    const m = /<([^<>\s]+@[^<>\s]+)>/.exec(u) ?? /^([^\s<>]+@[^\s<>]+)$/.exec(u.trim());
+    const m = /<([^<>\s@]+@[^<>\s]+)>/.exec(u) ?? /^([^\s<>@]+@[^\s<>]+)$/.exec(u.trim());
     if (m?.[1]) out.add(m[1].toLowerCase());
   }
   return [...out];
@@ -232,14 +236,50 @@ export const pgpStore = {
     return (db().prepare('SELECT * FROM pgp_contacts WHERE user_id = ? ORDER BY email').all(userId) as ContactRow[]).map(toContact);
   },
 
-  /** Öffentlichen Schlüssel für seine Adressen (bzw. nur `only`) speichern; liefert die gespeicherten Einträge */
+  /**
+   * Öffentlichen Schlüssel für seine Adressen (bzw. nur `only`) speichern; liefert die gespeicherten Einträge.
+   * Einen anderen schon gespeicherten Schlüssel ersetzt er nur, wenn der Fingerabdruck des neuen in `confirmed` steht
+   * (nach Rückfrage), sonst pgp_key_replace – auch bei mehreren Schlüsseln, bevor der erste gespeichert ist.
+   */
+  async saveContacts(userId: string, keys: openpgp.Key[], source: PgpContactKey['source'], only?: string, confirmed: string[] = []): Promise<PgpContactKey[]> {
+    const wanted = new Map<string, string>();
+    const usableKeys = only ? keys.filter((k) => emailsOf(k).includes(only.toLowerCase())) : keys;
+    for (const k of usableKeys) {
+      for (const e of only ? [only.toLowerCase()] : emailsOf(k)) {
+        const f = k.getFingerprint();
+        if (wanted.has(e) && wanted.get(e) !== f) throw new BadRequestError(`Mehrere verschiedene Schlüssel für ${e} – bitte nur den richtigen einfügen`);
+        wanted.set(e, f);
+      }
+    }
+    const old = db()
+      .prepare('SELECT email, fingerprint FROM pgp_contacts WHERE user_id = ? AND email IN (SELECT value FROM json_each(?))')
+      .all(userId, JSON.stringify([...wanted.keys()])) as { email: string; fingerprint: string }[];
+    const ok = new Set(confirmed.map((f) => f.toLowerCase()));
+    const conflicts: PgpKeyConflict[] = old
+      .map((o) => ({ email: o.email, oldFingerprint: o.fingerprint, newFingerprint: wanted.get(o.email)! }))
+      .filter((c) => c.oldFingerprint !== c.newFingerprint && !ok.has(c.newFingerprint.toLowerCase()));
+    if (conflicts.length) {
+      throw new AppError(409, 'pgp_key_replace', `Für ${conflicts.map((c) => c.email).join(', ')} ist schon ein anderer Schlüssel gespeichert`, { conflicts });
+    }
+    const saved: PgpContactKey[] = [];
+    for (const k of usableKeys) saved.push(...(await this.saveContact(userId, k, source, only)));
+    return saved;
+  },
+
+  /** Ohne Rückfrage speichern – nur über saveContacts bzw. für Adressen ohne Schlüssel aufrufen */
   async saveContact(userId: string, key: openpgp.Key, source: PgpContactKey['source'], only?: string): Promise<PgpContactKey[]> {
     const pub = key.isPrivate() ? key.toPublic() : key;
     let emails = emailsOf(pub);
     if (only) emails = emails.filter((e) => e === only.toLowerCase());
     if (!emails.length) throw new BadRequestError(only ? `Der Schlüssel gehört nicht zu ${only}` : 'Der Schlüssel enthält keine E-Mail-Adresse');
-    const { n } = db().prepare('SELECT COUNT(*) AS n FROM pgp_contacts WHERE user_id = ?').get(userId) as { n: number };
+    if (emails.length > MAX_KEY_EMAILS) throw new BadRequestError(`Der Schlüssel enthält zu viele Adressen (höchstens ${MAX_KEY_EMAILS})`);
+    const armored = pub.armor();
+    const userIds = JSON.stringify(pub.getUserIDs());
+    const { n, chars } = db()
+      .prepare('SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(public_armored) + LENGTH(user_ids_json)), 0) AS chars FROM pgp_contacts WHERE user_id = ?')
+      .get(userId) as { n: number; chars: number };
     if (n + emails.length > MAX_CONTACTS) throw new BadRequestError(`Höchstens ${MAX_CONTACTS} Empfänger-Schlüssel`);
+    if (chars + emails.length * (armored.length + userIds.length) > MAX_CONTACT_CHARS) throw new BadRequestError('Der Speicherplatz für Empfänger-Schlüssel ist aufgebraucht – bitte nicht mehr benötigte löschen');
     const exp = await expiry(pub);
     const ins = db().prepare(
       `INSERT INTO pgp_contacts (user_id, email, fingerprint, key_id, user_ids_json, public_armored, source, expires_at, updated_at)
@@ -248,7 +288,7 @@ export const pgpStore = {
          public_armored = excluded.public_armored, source = excluded.source, expires_at = excluded.expires_at, updated_at = excluded.updated_at`,
     );
     db().transaction(() => {
-      for (const e of emails) ins.run(userId, e, pub.getFingerprint(), pub.getKeyID().toHex(), JSON.stringify(pub.getUserIDs()), pub.armor(), source, exp);
+      for (const e of emails) ins.run(userId, e, pub.getFingerprint(), pub.getKeyID().toHex(), userIds, armored, source, exp);
     })();
     return emails.map((e) => toContact(db().prepare('SELECT * FROM pgp_contacts WHERE user_id = ? AND email = ?').get(userId, e) as ContactRow));
   },

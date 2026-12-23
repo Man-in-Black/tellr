@@ -151,7 +151,7 @@ export async function accountRoutes(app: FastifyInstance, ctx: ModuleContext) {
     if (def.auth !== 'form' || !def.setup) throw new BadRequestError('Dieser Kontotyp wird per OAuth verbunden');
     checkPolicy(req.user.id, body.type, true);
     const result = await def.setup(body.values, { userId: req.user.id });
-    const acc = accounts.create(req.user.id, body.type, result);
+    const acc = accounts.create(req.user.id, body.type, result, { loginProven: true }); // setup hat sich angemeldet
     audit.log('account.added', { req, details: { type: acc.type, email: acc.email } });
     return accounts.toInfo(acc);
   });
@@ -203,6 +203,7 @@ export async function accountRoutes(app: FastifyInstance, ctx: ModuleContext) {
       status: 'ok',
       statusMessage: null,
     });
+    accounts.markLoginProven(updated); // setup hat sich mit diesen Daten angemeldet
     // Ohne Secrets: nur, welche Felder geändert wurden
     audit.log('account.credentials_changed', {
       req,

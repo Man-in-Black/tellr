@@ -31,3 +31,10 @@ export interface PgpLookupResult {
   /** Wo gesucht wurde, z. B. „WKD“, „keys.openpgp.org“ */
   searched: string[];
 }
+
+/** Ein anderer Schlüssel ist schon gespeichert (Fehler pgp_key_replace, details.conflicts) – Ersetzen erst nach Rückfrage */
+export interface PgpKeyConflict {
+  email: string;
+  oldFingerprint: string;
+  newFingerprint: string;
+}

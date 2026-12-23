@@ -12,13 +12,11 @@ import type { PgpContactKey, PgpKeyInfo, PgpLookupResult } from '@tellr/shared';
 import { Badge, Button, Card, Checkbox, EmptyState, Field, IconButton, Input, Modal, PageHeader, Select, Skeleton, Spinner, Textarea, useConfirm } from '@/components/ui';
 import { api, apiUrl, errorMessage } from '@/lib/api';
 import { useAccountsWith, useAppInfo } from '@/lib/queries';
+import { fp, saveKeyWithConfirm } from './replace';
 
 const pk = { keys: ['pgp', 'keys'] as const, contacts: ['pgp', 'contacts'] as const };
 
 const SOURCE: Record<PgpContactKey['source'], string> = { import: 'importiert', wkd: 'WKD', keyserver: 'Schlüsselserver', mail: 'aus Mail' };
-
-/** Fingerabdruck in Vierergruppen */
-const fp = (f: string) => f.replace(/(.{4})/g, '$1 ').trim();
 
 export function PgpSection() {
   const qc = useQueryClient();
@@ -46,7 +44,8 @@ export function PgpSection() {
     if (!email) return;
     setSearching(true);
     try {
-      const r = await api<PgpLookupResult>('/pgp/lookup', { method: 'POST', body: { email, keyserver } });
+      const r = await saveKeyWithConfirm((confirmed) => api<PgpLookupResult>('/pgp/lookup', { method: 'POST', body: { email, keyserver, confirmed } }), confirm);
+      if (!r) return;
       if (r.found.length) toast.success(`Schlüssel für ${email} gefunden und gespeichert`);
       else toast.info(`Kein Schlüssel gefunden (gesucht: ${r.searched.join(', ')})`);
       refresh();
@@ -218,6 +217,7 @@ function ImportDialog({ mode, onClose, onDone }: { mode: 'own' | 'contact' | nul
   const [passphrase, setPassphrase] = useState('');
   const [busy, setBusy] = useState(false);
   const own = mode === 'own';
+  const { confirm, dialog } = useConfirm();
   const close = () => {
     setArmored('');
     setPassphrase('');
@@ -226,7 +226,8 @@ function ImportDialog({ mode, onClose, onDone }: { mode: 'own' | 'contact' | nul
   const run = async () => {
     setBusy(true);
     try {
-      await api(own ? '/pgp/keys/import' : '/pgp/contacts', { method: 'POST', body: own ? { armored, passphrase: passphrase || undefined } : { armored } });
+      if (own) await api('/pgp/keys/import', { method: 'POST', body: { armored, passphrase: passphrase || undefined } });
+      else if (!(await saveKeyWithConfirm((confirmed) => api<PgpContactKey[]>('/pgp/contacts', { method: 'POST', body: { armored, confirmed } }), confirm))) return;
       toast.success('Schlüssel importiert');
       onDone();
       close();
@@ -256,6 +257,7 @@ function ImportDialog({ mode, onClose, onDone }: { mode: 'own' | 'contact' | nul
       }
     >
       <div className="space-y-3">
+        {dialog}
         <input type="file" accept=".asc,.gpg,.pgp,.key,text/plain,application/pgp-keys" onChange={(e) => void readFile(e.target.files?.[0])} className="text-sm" />
         <Textarea value={armored} onChange={(e) => setArmored(e.target.value)} className="min-h-48 font-mono text-xs" spellCheck={false} />
         {own && (

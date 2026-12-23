@@ -80,6 +80,13 @@ export function signatureHeaders(secret: string, body: string, timestamp = Math.
   };
 }
 
+/**
+ * Weitere Wege, über die Ereignisse eines Benutzers dauerhaft nach außen fließen (z. B. Webhook-Aktionen der
+ * Automationen). Module tragen hier eine Funktion ein, die sie abschaltet und die Anzahl liefert – so gilt jeder
+ * Entzug (Passwort, „überall abmelden“, Sperren, SSO …) für alle Wege gemeinsam.
+ */
+export const outboundRevokers: ((userId: string) => number)[] = [];
+
 export const webhooks = {
   list(userId: string): Webhook[] {
     return (getDb().prepare('SELECT * FROM webhooks WHERE user_id = ? ORDER BY created_at').all(userId) as WebhookRow[]).map(toWebhook);
@@ -114,10 +121,11 @@ export const webhooks = {
 
   /**
    * Alle aktiven Webhooks eines Benutzers abschalten (nicht löschen) – zusammen mit dem Widerruf seiner API-Tokens
-   * (Passwortwechsel, Zurücksetzen, „überall abmelden“, Sperren). Liefert die Anzahl abgeschalteter Webhooks.
+   * (Passwortwechsel, Zurücksetzen, „überall abmelden“, Sperren), samt outboundRevokers. Liefert die Anzahl.
    */
   deactivateAllForUser(userId: string): number {
-    return getDb().prepare('UPDATE webhooks SET active = 0 WHERE user_id = ? AND active = 1').run(userId).changes;
+    const own = getDb().prepare('UPDATE webhooks SET active = 0 WHERE user_id = ? AND active = 1').run(userId).changes;
+    return outboundRevokers.reduce((n, revoke) => n + revoke(userId), own);
   },
 
   /** Zustellung mit bis zu 3 Versuchen; Ergebnis wird am Webhook vermerkt */

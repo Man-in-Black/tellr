@@ -393,10 +393,14 @@ export const bookingStore = {
     ).n;
   },
 
-  /** Bestätigte (nicht stornierte) Buchungen der letzten Zeit je Seite (Schutz vor Massenbuchungen über viele Adressen) */
+  /**
+   * Neue Buchungen der letzten Zeit je Seite (Schutz vor Massenbuchungen über viele Adressen). Vom Besucher stornierte
+   * zählen mit – sonst gäbe Buchen und sofort Stornieren das Kontingent zurück, und jede Runde verschickt zwei Mails.
+   * Nur Absagen des Inhabers geben den Platz frei.
+   */
   recentCount(pageId: string, sinceMs: number): number {
     return (
-      db().prepare(`SELECT COUNT(*) AS n FROM booking_bookings WHERE page_id = ? AND status = 'confirmed' AND created_at >= ?`).get(pageId, new Date(Date.now() - sinceMs).toISOString()) as {
+      db().prepare(`SELECT COUNT(*) AS n FROM booking_bookings WHERE page_id = ? AND (status = 'confirmed' OR cancelled_by IS NOT 'owner') AND created_at >= ?`).get(pageId, new Date(Date.now() - sinceMs).toISOString()) as {
         n: number;
       }
     ).n;

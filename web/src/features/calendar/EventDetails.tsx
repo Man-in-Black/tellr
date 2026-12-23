@@ -23,7 +23,7 @@ import { Avatar, Badge, Button, IconButton } from '@/components/ui';
 import { ContactHoverCard } from '@/components/ContactHoverCard';
 import { cn, safeHttpUrl } from '@/lib/utils';
 import { useExtensions } from '@/modules/context';
-import { getEvent } from './api';
+import { getEvent, withDetails } from './api';
 import { useEventActions } from './event-actions';
 import { MeetingPrep } from '@/features/timeline/MeetingPrep';
 import { BriefingCard } from '@/features/ai/briefing';
@@ -76,7 +76,7 @@ function Row({ icon, children }: { icon: ReactNode; children: ReactNode }) {
 
 /** Seitliches Detail-Panel eines Termins. */
 export function EventDetails({
-  event,
+  event: listed,
   calendar,
   account,
   onClose,
@@ -97,6 +97,14 @@ export function EventDetails({
 }) {
   const navigate = useNavigate();
   const actions = useEventActions();
+  // Beschreibung und Teilnehmer fehlen in der Liste (sehr große Serie) → einzeln laden
+  const full = useQuery({
+    queryKey: ['calendar', 'events', 'details', listed.accountId, listed.calendarId, listed.id],
+    queryFn: () => withDetails(listed),
+    enabled: !!listed.detailsOmitted,
+    retry: false,
+  });
+  const event = (listed.detailsOmitted && full.data) || listed;
   const [busy, setBusy] = useState<string | null>(null);
   const color = eventColor(event, calendar, account);
   const description = eventDescription(event);

@@ -2,13 +2,13 @@
  * TipTap-Erweiterungen für den Mail-Editor.
  */
 import { Node, mergeAttributes, type Editor, type Extensions } from '@tiptap/react';
-import StarterKit from '@tiptap/starter-kit';
 import { TextStyle, Color, FontFamily, FontSize } from '@tiptap/extension-text-style';
 import { Highlight } from '@tiptap/extension-highlight';
 import { TextAlign } from '@tiptap/extension-text-align';
 import { Image, type ImageOptions } from '@tiptap/extension-image';
 import { Table, TableRow, TableHeader, TableCell } from '@tiptap/extension-table';
 import { Placeholder } from '@tiptap/extensions';
+import { SafeStarterKit } from './starter-kit';
 import { BLOCKED_IMAGE_ATTR, BLOCKED_IMAGE_PLACEHOLDER, isEditorImageAllowed, remoteImageHref, type TrustedImages } from './remote-content';
 
 /**
@@ -196,7 +196,7 @@ export interface EditorExtensionOptions {
 
 export function buildExtensions(placeholder?: string, opts: EditorExtensionOptions = {}): Extensions {
   return [
-    StarterKit.configure({
+    SafeStarterKit.configure({
       heading: { levels: [1, 2, 3] },
       link: {
         openOnClick: false,

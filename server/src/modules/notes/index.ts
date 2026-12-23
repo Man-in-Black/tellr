@@ -15,6 +15,7 @@ import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
 import { defineModule } from '../../core/module.js';
 import type { TimelineQuery } from '../../core/hooks.js';
 import { addressTerms, likeTerm as timelineLike } from '../../core/timeline.js';
+import { replaceTags } from '../../core/text.js';
 import { parse } from '../../routes/util.js';
 import { notesKnowledgeSource } from './knowledge.js';
 
@@ -65,10 +66,10 @@ const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"'
 
 /** Grober Klartext aus Editor-HTML – reicht für Suche und Vorschau */
 export function htmlToText(html: string): string {
-  return html
-    .replace(/<img\b[^>]*>/gi, ' ')
-    .replace(/<(br|\/p|\/li|\/h[1-6]|\/blockquote|\/pre|\/tr|\/div)\b[^>]*>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
+  let text = replaceTags(html, /<img\b[^>]*>/gi, ' ');
+  text = replaceTags(text, /<(br|\/p|\/li|\/h[1-6]|\/blockquote|\/pre|\/tr|\/div)\b[^>]*>/gi, '\n');
+  text = replaceTags(text, /<[^>]+>/g, '');
+  return text
     .replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m, e: string) => {
       if (e[0] === '#') {
         const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);

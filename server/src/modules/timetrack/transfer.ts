@@ -20,9 +20,8 @@ import { getDb } from '../../core/db.js';
 import { uuid } from '../../core/crypto.js';
 import { parseSection, type ConfigImportContext, type ConfigSection } from '../../core/config-transfer.js';
 import { DEFAULT_TENANT_ID, tenants } from '../../core/tenants.js';
-import { MAX_ENTRIES_PER_USER, MAX_MASTER_ROWS, cleanTagList, masterFull, ttAdmin, ttTenant } from './store.js';
+import { MAX_ENTRIES_PER_USER, MAX_MASTER_ROWS, MAX_MASTER_ROWS_TOTAL, cleanTagList, masterRoom, ttAdmin, ttTenant } from './store.js';
 
-const MAX_MASTER = 20_000;
 const MAX_ENTRIES = 200_000;
 
 const str = (max: number) => z.string().max(max);
@@ -276,13 +275,31 @@ function importMaster(
 ): IdMaps & { missing: number } {
   const db = getDb();
   const maps: IdMaps = { customers: new Map(), projects: new Map(), activities: new Map() };
-  const customers = rows(customerSchema, file.customers, MAX_MASTER, 'Kunden', ctx);
-  const projects = rows(projectSchema, file.projects, MAX_MASTER, 'Projekte', ctx);
-  const activities = rows(activitySchema, file.activities, MAX_MASTER, 'Tätigkeiten', ctx);
+  // Die Systemsicherung enthält die Stammdaten aller Mandanten in einer Liste, die persönliche nur die eines Benutzers
+  const listMax = opts.tenant ? MAX_MASTER_ROWS : MAX_MASTER_ROWS_TOTAL;
+  const customers = rows(customerSchema, file.customers, listMax, 'Kunden', ctx);
+  const projects = rows(projectSchema, file.projects, listMax, 'Projekte', ctx);
+  const activities = rows(activitySchema, file.activities, listMax, 'Tätigkeiten', ctx);
   let missing = 0;
-  /** Wegen der globalen Stammdaten-Obergrenze übersprungen (eigene Warnung statt „ohne zugehörigen Kunden“) */
+  /** Wegen der Stammdaten-Obergrenze übersprungen (eigene Warnung statt „ohne zugehörigen Kunden“) */
   let full = 0;
   const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
+  /** Freie Plätze je Art und Mandant sowie je Art insgesamt (einmal gezählt, dann mitgeführt) */
+  const room = new Map<string, number>();
+  const takeRoom = (table: 'tt_customers' | 'tt_projects' | 'tt_activities', tenant: string): boolean => {
+    const key = `${table}|${tenant}`;
+    if (!room.has(key)) {
+      const r = masterRoom(table, tenant);
+      room.set(key, r.own);
+      if (!room.has(table)) room.set(table, r.total);
+    }
+    const own = room.get(key)!;
+    const total = room.get(table)!;
+    if (own <= 0 || total <= 0) return false;
+    room.set(key, own - 1);
+    room.set(table, total - 1);
+    return true;
+  };
 
   /** Mandant eines Datensatzes aus der Datei (fester Mandant oder tenantId, unbekannte → Standardmandant) */
   const tenantFor = (r: { tenantId?: string | null }) => opts.tenant ?? (r.tenantId && tenants.exists(r.tenantId) ? r.tenantId : DEFAULT_TENANT_ID);
@@ -335,8 +352,8 @@ function importMaster(
            ext_source=COALESCE(?, ext_source), ext_id=COALESCE(?, ext_id), updated_at=${NOW} WHERE id=?`,
       ).run(...vals, id);
     } else if (!id) {
-      // Stammdaten sind global begrenzt (wiederholte Importe mit neuen IDs füllten sonst die Tabellen)
-      if (masterFull('tt_customers')) {
+      // Stammdaten sind je Mandant begrenzt (wiederholte Importe mit neuen IDs füllten sonst die Tabellen)
+      if (!takeRoom('tt_customers', tenant)) {
         full++;
         continue;
       }
@@ -369,8 +386,8 @@ function importMaster(
            ext_source=COALESCE(?, ext_source), ext_id=COALESCE(?, ext_id), updated_at=${NOW} WHERE id=?`,
       ).run(...vals, id);
     } else if (!id) {
-      // Stammdaten sind global begrenzt (wiederholte Importe mit neuen IDs füllten sonst die Tabellen)
-      if (masterFull('tt_projects')) {
+      // Stammdaten sind je Mandant begrenzt (wiederholte Importe mit neuen IDs füllten sonst die Tabellen)
+      if (!takeRoom('tt_projects', tenant)) {
         missing++;
         full++;
         continue;
@@ -405,8 +422,8 @@ function importMaster(
            ext_source=COALESCE(?, ext_source), ext_id=COALESCE(?, ext_id), updated_at=${NOW} WHERE id=?`,
       ).run(...vals, id);
     } else if (!id) {
-      // Stammdaten sind global begrenzt (wiederholte Importe mit neuen IDs füllten sonst die Tabellen)
-      if (masterFull('tt_activities')) {
+      // Stammdaten sind je Mandant begrenzt (wiederholte Importe mit neuen IDs füllten sonst die Tabellen)
+      if (!takeRoom('tt_activities', tenant)) {
         missing++;
         full++;
         continue;
@@ -418,7 +435,7 @@ function importMaster(
     maps.activities.set(a.id, target);
   }
 
-  if (full) ctx.warn(`${full} Stammdatensätze nicht angelegt: höchstens ${MAX_MASTER_ROWS} je Art (Kunden, Projekte, Tätigkeiten)`);
+  if (full) ctx.warn(`${full} Stammdatensätze nicht angelegt: höchstens ${MAX_MASTER_ROWS} je Art (Kunden, Projekte, Tätigkeiten) und Mandant`);
   // missing enthält die vollen Projekte/Tätigkeiten, die Kundenzählung die vollen Kunden – beides steckt in full
   return { ...maps, missing: missing - full + customers.filter((c) => !maps.customers.has(c.id)).length };
 }
@@ -566,11 +583,14 @@ export const transferSections: ConfigSection[] = [
       const projects = db.prepare(`SELECT * FROM tt_projects WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(projectIds)) as ProjectRow[];
       const customerIds = [...new Set(projects.map((p) => p.customer_id))];
       const customers = db.prepare(`SELECT * FROM tt_customers WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(customerIds)) as CustomerRow[];
+      // Nach einem Mandantenwechsel verweisen eigene Einträge noch auf Stammdaten des alten Mandanten: davon nur das, was
+      // die Eintragsliste ohnehin zeigt (Name), keine Nummern, Kommentare und Stundensätze
+      const tenant = ttTenant(userId);
       return {
         data: {
-          customers: customers.map(customerOut),
-          projects: projects.map(projectOut),
-          activities: activities.map(activityOut),
+          customers: customers.map((c) => (c.tenant_id === tenant ? customerOut(c) : { id: c.id, name: c.name })),
+          projects: projects.map((p) => (p.tenant_id === tenant ? projectOut(p) : { id: p.id, customerId: p.customer_id, name: p.name })),
+          activities: activities.map((a) => (a.tenant_id === tenant ? activityOut(a) : { id: a.id, projectId: a.project_id, name: a.name })),
           entries: list.map(entryOut),
         },
       };

@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import { loginIdentity } from './login-identity.js';
+import { linkHost } from './text.js';
 import { config } from '../config.js';
 
 export type DB = Database.Database;
@@ -353,7 +355,73 @@ const coreMigrations: { id: string; sql: string; run?: (d: DB) => void }[] = [
       );
     `,
   },
+  {
+    // Nachweis der letzten erfolgreichen Anmeldung je Konto (core/login-identity.ts). Bestand: eingeschaltete Konten,
+    // deren Anmeldung der Anbieter nicht ablehnt, gelten als nachgewiesen – sonst müssten alle Benutzer ihre Konten neu verbinden.
+    id: 'core-011-login-identity',
+    sql: `ALTER TABLE accounts ADD COLUMN login_identity TEXT;`,
+    run(d) {
+      const rows = d.prepare(`SELECT id, type, email, config_json FROM accounts WHERE enabled = 1 AND status <> 'reauth'`).all() as {
+        id: string;
+        type: string;
+        email: string;
+        config_json: string;
+      }[];
+      const upd = d.prepare('UPDATE accounts SET login_identity = ? WHERE id = ?');
+      for (const r of rows) {
+        try {
+          upd.run(loginIdentity(r.type, JSON.parse(r.config_json || '{}') as Record<string, unknown>, r.email), r.id);
+        } catch {
+          /* unlesbare Konfiguration: ohne Nachweis */
+        }
+      }
+    },
+  },
+  {
+    // Adresse, an die Mails für Gäste gehen dürfen (siehe chat/mail-notify.ts). Bestand: die jetzige, außer der Gast hat
+    // sie laut Protokoll selbst geändert – dann erst wieder nach Bestätigung durch die Administration.
+    id: 'core-012-guest-mail-address',
+    sql: `
+      ALTER TABLE users ADD COLUMN guest_mail_address TEXT;
+      UPDATE users SET guest_mail_address = email WHERE is_guest = 1 AND (email_self_set = 0 OR id NOT IN (
+        SELECT actor_id FROM audit_log WHERE actor_id IS NOT NULL AND action = 'profile.email_changed'
+      ));
+    `,
+  },
+  {
+    // Webhook- und Buchungslinks sind selbst Zugangsdaten und stehen nicht mehr im Protokoll (das auch
+    // Mandanten-Admins lesen) – Altbestand bereinigen, vom Link bleibt der Hostname.
+    id: 'core-013-audit-links',
+    sql: '',
+    run(d) {
+      const rows = d
+        .prepare(
+          `SELECT id, details_json FROM audit_log WHERE details_json IS NOT NULL AND action IN ('api.webhook_created',
+             'api.webhook_updated', 'booking.page_created', 'booking.page_link_renewed', 'booking.page_deleted',
+             'ai.server_created', 'ai.server_updated', 'ai.server_deleted', 'meet.config_updated')`,
+        )
+        .all() as { id: number; details_json: string }[];
+      const upd = d.prepare('UPDATE audit_log SET details_json = ? WHERE id = ?');
+      for (const r of rows) upd.run(JSON.stringify(withoutLinks(r.details_json)), r.id);
+    },
+  },
 ];
+
+/** Protokoll-Details ohne Links (abgeschnittene Einträge enthalten einen Textausschnitt → ganz verwerfen) */
+function withoutLinks(json: string): Record<string, unknown> {
+  try {
+    const { url, shareUrl, slug, oldSlug, start, baseUrl, publicUrl, ...rest } = JSON.parse(json) as Record<string, unknown>;
+    const link = shareUrl ?? url;
+    const host = typeof link === 'string' ? linkHost(link) : undefined;
+    const others = Object.fromEntries(
+      Object.entries({ baseUrl, publicUrl }).flatMap(([k, v]) => (typeof v === 'string' && linkHost(v) ? [[k, linkHost(v)]] : [])),
+    );
+    return { ...rest, ...others, ...(host ? { host } : {}) };
+  } catch {
+    return {};
+  }
+}
+
 
 /** SHA-256 als Hex (Sitzungs-IDs in der Datenbank) */
 export function sha256Hex(value: string): string {

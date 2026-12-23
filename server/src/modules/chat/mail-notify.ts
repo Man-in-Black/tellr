@@ -15,8 +15,10 @@
  *
  * Gäste (Richtlinie chatMailGuests) haben kein Postfach in Tellr: Ihre Mail geht über das Postfach der Person, die sie
  * eingeladen hat, sonst über das einer Person, die ihnen geschrieben hat – an die Adresse, die der Gast bei der
- * Einladung selbst angegeben hat. Weil diese Adresse nicht bestätigt ist, enthält die Mail an Gäste keine
- * Nachrichtentexte, nur wer wie viele Nachrichten geschickt hat, und den Link.
+ * Einladung selbst angegeben hat. Ändert er sie später selbst, gibt es keine Mails, bis die Administration die neue
+ * bestätigt (users.guest_mail_address). Weil die Adresse nicht bestätigt ist, enthält die Mail an Gäste keine
+ * Nachrichtentexte, nur wer wie viele Nachrichten geschickt hat, und den Link; Namen anderer Gäste (selbst gewählt)
+ * stehen nicht darin.
  */
 import { CHAT_MAIL_DELAY_MAX, CHAT_MAIL_DELAY_MIN, DEFAULT_CHAT_SETTINGS, type ChatSettings } from '@tellr/shared';
 import { config } from '../../config.js';
@@ -100,10 +102,11 @@ function preview(r: LastRow | undefined): string {
   return '';
 }
 
-/** Anzeigename eines Absenders (Gäste wählen ihren Namen selbst → gekennzeichnet) */
-function senderName(userId: string | null): string {
+/** Anzeigename eines Absenders (Gäste wählen ihren Namen selbst → gekennzeichnet, in Mails an Gäste ganz ohne) */
+function senderName(userId: string | null, hideGuests = false): string {
   const u = userId ? users.get(userId) : undefined;
   if (!u) return 'Jemand';
+  if (u.isGuest && hideGuests) return 'Gast';
   return u.isGuest ? `Gast: ${u.name}` : u.name;
 }
 
@@ -169,7 +172,7 @@ function summarize(userId: string, rows: PendingRow[], opts: { withPreview: bool
            FROM chat_messages m WHERE m.seq = ?`,
       )
       .get(r.max_seq) as LastRow | undefined;
-    const senders = senderIds.map(senderName);
+    const senders = senderIds.map((id) => senderName(id, !opts.withPreview));
     out.push({
       conversationId: r.conversation_id,
       kind: conv.kind,
@@ -265,6 +268,8 @@ export async function mailNotifyTick(ctx: ModuleContext, chatSettings: (userId: 
     if (!row || row.disabled || (row.is_guest && !policy.chatMailGuests)) continue;
     const settings = { ...DEFAULT_CHAT_SETTINGS, ...chatSettings(userId) };
     if (settings.mailNotify === false) continue;
+    // Gast hat seine Adresse selbst geändert: nichts über das Postfach anderer dorthin schicken
+    if (row.is_guest && row.guest_mail_address?.toLowerCase() !== row.email.toLowerCase()) continue;
     const delayMs = effectiveDelayMin(settings, policy.chatMailDelayMin) * 60_000;
     if (!list.some((r) => now - new Date(r.first_at).getTime() >= delayMs)) continue;
     const state = db().prepare('SELECT sent_at FROM chat_mail_notify WHERE user_id = ?').get(userId) as { sent_at: string } | undefined;
@@ -300,7 +305,7 @@ export async function mailNotifyTick(ctx: ModuleContext, chatSettings: (userId: 
           subject: mail.subject,
           html: mail.html,
           text: mail.text,
-        });
+        }, { recordRecipients: false });
       } else {
         await ctx.mail.deliver(userId, acc.id, {
           from: { name: config.appName, address: acc.email },
@@ -308,7 +313,7 @@ export async function mailNotifyTick(ctx: ModuleContext, chatSettings: (userId: 
           subject: mail.subject,
           html: mail.html,
           text: mail.text,
-        });
+        }, { recordRecipients: false });
       }
       ctx.log.info({ userId, conversations: convs.length }, 'Chat-Mail über ungelesene Nachrichten verschickt');
     } catch (err) {

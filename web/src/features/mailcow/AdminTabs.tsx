@@ -523,9 +523,10 @@ export function LinksTab({ instance }: P) {
     const managed = l.mailAccess === 'managed';
     if (managed && !(await confirm(<>Verknüpfung lösen? Das für <strong>{l.userEmail}</strong> eingerichtete Konto <strong>{l.mailbox}</strong> wird aus Tellr entfernt und das App-Passwort in mailcow gelöscht. Die E-Mails im Postfach bleiben erhalten.</>, { danger: true }))) return;
     try {
-      await api('/mailcow/links', { method: 'DELETE', query: { userId: l.userId, instanceId: instance.id, mailbox: l.mailbox, ...(managed ? { revoke: '1' } : {}) } });
+      const res = await api<{ accountRemains?: boolean }>('/mailcow/links', { method: 'DELETE', query: { userId: l.userId, instanceId: instance.id, mailbox: l.mailbox, ...(managed ? { revoke: '1' } : {}) } });
       qc.invalidateQueries({ queryKey: mk.links });
-      if (managed) toast.success('Verknüpfung und Mailzugriff entfernt');
+      if (res.accountRemains) toast.warning(`Verknüpfung gelöst – ${l.userEmail} hat für ${l.mailbox} aber noch ein eigenes Konto in Tellr. Zum Entziehen das Postfach-Passwort ändern und die App-Passwörter prüfen.`);
+      else if (managed) toast.success('Verknüpfung und Mailzugriff entfernt – selbst angelegte App-Passwörter bleiben in mailcow bestehen');
     } catch (err) {
       toast.error(errorMessage(err));
     }

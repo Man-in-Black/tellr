@@ -17,6 +17,7 @@ import type { FastifyRequest } from 'fastify';
 import type { MeetAdminConfig, MeetCallState, MeetJoinResult, MeetKnockResult, MeetLinkInfo, MeetLobbyStatus, MeetMeeting, MeetRecording, MeetTestResult } from '@tellr/shared';
 import { cleanDisplayName, DISPLAY_NAME_MAX } from '@tellr/shared';
 import { audit } from '../../core/audit.js';
+import { linkHost } from '../../core/text.js';
 import { AppError, BadRequestError } from '../../core/errors.js';
 import { defineModule, type ModuleContext } from '../../core/module.js';
 import { parseSection, tryDecrypt, type ConfigSection } from '../../core/config-transfer.js';
@@ -623,8 +624,8 @@ export default defineModule({
         req,
         details: {
           enabled: input.enabled,
-          url: input.url,
-          publicUrl: input.publicUrl,
+          url: input.url ? linkHost(input.url) : input.url,
+          publicUrl: input.publicUrl ? linkHost(input.publicUrl) : input.publicUrl,
           apiKey: input.apiKey,
           guests: input.guests,
           recordings: input.recordings,

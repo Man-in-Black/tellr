@@ -92,6 +92,8 @@ export const priorityDe = (p: string | null | undefined) => (p ? (PRIORITY_DE[p.
 /* ───────────────────────────── Stammdaten ───────────────────────────── */
 
 const META_TTL = 5 * 60_000;
+/** Höchstzahl Status, Prioritäten bzw. Gruppen (Fremddaten, werden je Ticket durchsucht) */
+const MAX_META = 1_000;
 const metaCache = new Map<string, { at: number; meta: Promise<ZammadMeta> }>();
 
 /** Stammdaten je Instanz und Benutzer (5 min) */
@@ -134,18 +136,20 @@ async function fetchMeta(c: ZammadClient): Promise<ZammadMeta> {
     const create = await c.json<{ assets?: Assets }>('ticket_create').catch(() => null);
     groups = Object.values(create?.assets?.Group ?? {});
   }
-  const ids = Object.keys(groupAccess);
+  const ids = new Set(Object.keys(groupAccess));
   const active = (x: RawNamed) => x.active !== false;
   const byName = (a: ZammadNamed, b: ZammadNamed) => a.name.localeCompare(b.name, 'de');
   return {
     me: mapMe(me),
     states: (statesRes.status === 'fulfilled' && Array.isArray(statesRes.value) ? statesRes.value : [])
       .filter(active)
+      .slice(0, MAX_META)
       .map((s): ZammadState => ({ id: s.id, name: s.name, type: stateType(s) })),
-    priorities: (prioRes.status === 'fulfilled' && Array.isArray(prioRes.value) ? prioRes.value : []).filter(active).map((p) => ({ id: p.id, name: p.name })),
+    priorities: (prioRes.status === 'fulfilled' && Array.isArray(prioRes.value) ? prioRes.value : []).filter(active).slice(0, MAX_META).map((p) => ({ id: p.id, name: p.name })),
     // Nur Gruppen, in denen der Benutzer arbeitet (falls Zammad die Zugriffe nennt)
     groups: groups
-      .filter((g) => active(g) && (!ids.length || ids.includes(String(g.id))))
+      .filter((g) => active(g) && (!ids.size || ids.has(String(g.id))))
+      .slice(0, MAX_META)
       .map((g) => ({ id: g.id, name: g.name }))
       .sort(byName),
   };

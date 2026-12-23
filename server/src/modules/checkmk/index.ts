@@ -14,6 +14,7 @@ import { CHECKMK_STATE_LABELS } from '@tellr/shared';
 import { audit } from '../../core/audit.js';
 import { BadRequestError } from '../../core/errors.js';
 import { defineModule } from '../../core/module.js';
+import { trimSlashes } from '../../core/text.js';
 import type { TimelineSource } from '../../core/hooks.js';
 import { parse } from '../../routes/util.js';
 import { normalizeCompanyDomain } from '../companies/index.js';
@@ -146,7 +147,7 @@ export default defineModule({
       const folderList =
         folders.status === 'fulfilled'
           ? (folders.value.value ?? [])
-              .map((f) => (f.extensions?.path ?? (f.id ?? '').replace(/~/g, '/')).replace(/^\/+|\/+$/g, ''))
+              .map((f) => trimSlashes(f.extensions?.path ?? (f.id ?? '').replace(/~/g, '/')))
               .filter(Boolean)
           : [];
       const groupList = groups.status === 'fulfilled' ? (groups.value.value ?? []).map((g) => g.id ?? '').filter(Boolean) : [];

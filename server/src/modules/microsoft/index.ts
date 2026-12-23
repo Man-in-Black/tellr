@@ -16,6 +16,7 @@ import { config } from '../../config.js';
 import { BadRequestError, NotFoundError } from '../../core/errors.js';
 import { defineModule, type AccountTypeDefinition } from '../../core/module.js';
 import { kvSection } from '../../core/config-transfer.js';
+import { isEmailAddress } from '../../core/text.js';
 import { requireAdmin } from '../../routes/admin.js';
 import { parse } from '../../routes/util.js';
 import { GraphCalendarProvider } from './calendar.js';
@@ -89,7 +90,7 @@ export default defineModule({
         }),
         req.body ?? {},
       );
-      if (body.adminEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.adminEmail)) throw new BadRequestError('Bitte eine gültige E-Mail-Adresse angeben');
+      if (body.adminEmail && !isEmailAddress(body.adminEmail)) throw new BadRequestError('Bitte eine gültige E-Mail-Adresse angeben');
       return startProvisioning(ctx, { userId: req.user.id, adminEmail: body.adminEmail || undefined, audience: body.audience, displayName: body.displayName });
     });
 

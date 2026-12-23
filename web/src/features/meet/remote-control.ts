@@ -169,7 +169,9 @@ export class RemoteControlSync {
       this.publish({ t: 'cancel' }, [host]);
       this.patch({ requested: null });
       for (const fn of this.deniedListeners) fn(host, 'timeout');
-    }, REQUEST_TIMEOUT_MS + 2_000);
+      // Länger als bei der teilenden Person: Nach „Erlauben“ kann dort noch der Systemdialog (Wayland, macOS) offen sein.
+      // Reagiert sie gar nicht, meldet ihr Tellr den Ablauf nach REQUEST_TIMEOUT_MS selbst.
+    }, REQUEST_TIMEOUT_MS + 60_000);
   }
 
   cancelRequest() {
@@ -366,9 +368,18 @@ export class RemoteControlSync {
         const { [from]: _, ...rest } = this.state.controlledBy;
         const controlledBy = who ? { ...rest, [from]: who } : rest;
         const me = this.room.localParticipant.identity;
-        if (who === me) {
-          window.clearTimeout(this.requestTimer);
-          this.patch({ controlledBy, controlling: from, requested: this.state.requested === from ? null : this.state.requested });
+        if (who === me && this.state.controlling !== from) {
+          // Steuern beginnt nur als Antwort auf die eigene, noch offene Anfrage – sonst könnte jede Person im Anruf
+          // ungefragt Tastatur und Maus auf sich umlenken. Andernfalls (z. B. inzwischen zurückgezogen) gleich abgeben.
+          if (this.state.requested === from && this.canRequest()) {
+            window.clearTimeout(this.requestTimer);
+            this.patch({ controlledBy, controlling: from, requested: null });
+          } else {
+            this.patch({ controlledBy });
+            this.publish({ t: 'cancel' }, [from]);
+          }
+        } else if (who === me) {
+          this.patch({ controlledBy });
         } else if (this.state.controlling === from) {
           this.patch({ controlledBy, controlling: null });
           this.emitEnded('viewer', from, 'stopped');

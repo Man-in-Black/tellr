@@ -15,7 +15,7 @@ import { finishSso, linkSsoToUser, passwordLoginAllowed, pendingIsLink, resolveS
 import { generateRecoveryCodes, generateSecret, otpauthUrl, verifyTotp } from '../core/totp.js';
 import { apiTokens } from '../core/tokens.js';
 import { webhooks } from '../core/webhooks.js';
-import { confirmCurrentPassword, deviceCookie, lockedError, loginGuard, loginMailLimit, reauthGuard, sessions, toUser, users } from '../core/users.js';
+import { confirmCurrentPassword, deviceCookie, lockedError, loginGuard, loginMailLimit, reauthCodeGuard, reauthGuard, sessions, toUser, users } from '../core/users.js';
 import { parse } from './util.js';
 
 /**
@@ -32,8 +32,11 @@ const PUBLIC_BODY_LIMIT = 64 * 1024;
 /** Freitexte im Audit-Log kürzen (E-Mail-Adressen höchstens 254 Zeichen) */
 const clip = (v: string | undefined, max = 254) => (v === undefined ? undefined : v.slice(0, max));
 
-/** Kurzlebige Tickets zwischen Passwort- und 2FA-Schritt (guardKey: Sperr-Schlüssel des Passwortschritts – Konto oder Gerät) */
-const loginTickets = new Map<string, { userId: string; created: number; attempts: number; guardKey: string }>();
+/**
+ * Kurzlebige Tickets zwischen Passwort- und 2FA-Schritt (guardKey: Sperr-Schlüssel des Passwortschritts – Konto oder
+ * Gerät; passwordHash: Stand des Passworts, nach einem Wechsel gilt das Ticket nicht mehr)
+ */
+const loginTickets = new Map<string, { userId: string; created: number; attempts: number; guardKey: string; passwordHash: string | null }>();
 /** Noch nicht bestätigte 2FA-Geheimnisse während der Einrichtung */
 const pendingSecrets = new Map<string, { secret: string; created: number }>();
 /**
@@ -179,7 +182,7 @@ export async function authRoutes(app: FastifyInstance, ctx: ModuleContext) {
         throw new AppError(503, 'busy', 'Zu viele Anmeldungen gleichzeitig – bitte in einigen Minuten erneut versuchen');
       }
       const ticket = randomId(24);
-      loginTickets.set(ticket, { userId: row.id, created: Date.now(), attempts: 0, guardKey: key });
+      loginTickets.set(ticket, { userId: row.id, created: Date.now(), attempts: 0, guardKey: key, passwordHash: row.password_hash });
       return { twoFactorRequired: true, ticket };
     }
     loginGuard.reset(key);
@@ -192,6 +195,12 @@ export async function authRoutes(app: FastifyInstance, ctx: ModuleContext) {
     const body = parse(z.object({ ticket: z.string().max(100), code: z.string().min(6).max(20) }), req.body);
     const t = loginTickets.get(body.ticket);
     if (!t || t.created < Date.now() - TICKET_TTL_MS) {
+      loginTickets.delete(body.ticket);
+      throw new AppError(401, 'ticket_expired', 'Anmeldung abgelaufen – bitte erneut mit Passwort anmelden');
+    }
+    // Inzwischen neues Passwort, gesperrt oder nur noch SSO: Der Passwortschritt gilt nicht mehr
+    const row = users.row(t.userId);
+    if (!row || row.disabled || row.password_hash !== t.passwordHash || !passwordLoginAllowed(row)) {
       loginTickets.delete(body.ticket);
       throw new AppError(401, 'ticket_expired', 'Anmeldung abgelaufen – bitte erneut mit Passwort anmelden');
     }
@@ -346,10 +355,14 @@ export async function authRoutes(app: FastifyInstance, ctx: ModuleContext) {
     // checkPassword zählt Fehlversuche und sperrt (reauth:<id>)
     if (!(await users.checkPassword(req.user.id, body.current))) throw new AppError(400, 'invalid_password', 'Aktuelles Passwort ist falsch');
     if (body.current === body.next) throw new BadRequestError('Das neue Passwort muss sich vom alten unterscheiden');
+    const before = users.row(req.user.id);
+    const device = before ? deviceCookie.forUser(req, before) : null;
     await users.setPassword(req.user.id, body.next, { keepSessionId: req.auth.type === 'session' ? req.auth.sessionId : undefined });
     reauthGuard.reset(req.user.id);
     // Geräte-Cookies gelten nach dem Wechsel nicht mehr (Passwort-Stempel) – dieser Browser bleibt bekanntes Gerät
-    if (req.auth.type === 'session') deviceCookie.issue(req, reply, req.user.id);
+    // mit derselben Kennung. Mit 2FA kein neues Gerät: Jede neue Kennung hätte eigene Fehlversuche, wer Sitzung und
+    // Passwort hat, könnte per Passwortwechsel beliebig weiter Codes raten (die nächste volle Anmeldung stellt es aus).
+    if (req.auth.type === 'session' && (device || !users.totp(req.user.id).enabled)) deviceCookie.issue(req, reply, req.user.id, device ?? undefined);
     const tokensRevoked = body.revokeTokens ? apiTokens.deleteAllForUser(req.user.id) : 0;
     // Webhooks wie Tokens behandeln: sonst flössen Ereignisse (neue Mails …) weiter an ein Ziel, das ein Angreifer
     // eingetragen haben könnte. Nur deaktivieren (nicht löschen) – der Benutzer kann sie nach Prüfung wieder einschalten.
@@ -409,27 +422,29 @@ export async function authRoutes(app: FastifyInstance, ctx: ModuleContext) {
     if (!(await users.checkPassword(req.user.id, body.password))) throw new AppError(400, 'invalid_password', 'Passwort ist falsch');
     if (users.totp(req.user.id).enabled) {
       if (!body.code?.trim()) throw new AppError(400, 'code_required', 'Bitte einen Code aus der Authenticator-App oder einen Wiederherstellungscode angeben');
+      reauthCodeGuard.assertNotLocked(req.user.id);
       if (!checkSecondFactor(req.user.id, body.code)) {
-        reauthGuard.fail(req.user.id);
+        reauthCodeGuard.fail(req.user.id);
         audit.log('auth.2fa_failed', { req, details: { context: '2fa_disable' } });
         throw new AppError(400, 'invalid_code', 'Code ungültig');
       }
     }
     users.disableTotp(req.user.id);
     reauthGuard.reset(req.user.id);
+    reauthCodeGuard.reset(req.user.id);
     audit.log('auth.2fa_disabled', { req });
     return { ok: true };
   });
 
   app.post('/api/auth/2fa/recovery-codes', { config: reauthLimit }, async (req) => {
     const body = parse(z.object({ code: z.string().max(40) }), req.body);
-    reauthGuard.assertNotLocked(req.user.id);
+    reauthCodeGuard.assertNotLocked(req.user.id);
     if (!checkSecondFactor(req.user.id, body.code)) {
-      reauthGuard.fail(req.user.id);
+      reauthCodeGuard.fail(req.user.id);
       audit.log('auth.2fa_failed', { req, details: { context: 'recovery_codes' } });
       throw new AppError(400, 'invalid_code', 'Code ungültig');
     }
-    reauthGuard.reset(req.user.id);
+    reauthCodeGuard.reset(req.user.id);
     const codes = generateRecoveryCodes();
     users.setRecoveryCodes(req.user.id, codes);
     audit.log('auth.2fa_recovery_regenerated', { req });

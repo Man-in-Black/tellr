@@ -8,7 +8,7 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { ArrowLeft, FileText, Link2, MessagesSquare, RotateCw, Search, Share2, Users, X } from 'lucide-react';
-import type { OfficeSession } from '@tellr/shared';
+import type { OfficeChatGrant, OfficeSession } from '@tellr/shared';
 import { Avatar, Button, EmptyState, IconButton, Input, Modal, Skeleton, Spinner, Switch, Textarea, copyText } from '@/components/ui';
 import { api, errorMessage } from '@/lib/api';
 import { useAppInfo, useFeature } from '@/lib/queries';
@@ -195,6 +195,21 @@ function ChatTab({ session, onDone }: { session: OfficeSession; onDone: () => vo
   const [selected, setSelected] = useState<string | null>(null);
   const [comment, setComment] = useState('');
   const [sending, setSending] = useState(false);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const qc = useQueryClient();
+
+  const unshare = async (g: OfficeChatGrant) => {
+    setRemoving(g.id);
+    try {
+      const res = await api<{ chatGrants: OfficeChatGrant[] }>(`/office/files/${encodeURIComponent(session.fileId)}/chat/${encodeURIComponent(g.id)}`, { method: 'DELETE' });
+      qc.setQueryData<OfficeSession>(officeKeys.session(session.fileId), (s) => (s ? { ...s, chatGrants: res.chatGrants } : s));
+      toast.success(`Freigabe für „${g.name}“ entfernt`);
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setRemoving(null);
+    }
+  };
 
   const list = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -215,6 +230,7 @@ function ChatTab({ session, onDone }: { session: OfficeSession; onDone: () => vo
         await chatApi.send(selected, comment.trim() ? `${comment.trim()}\n\n${text}` : text);
       } else {
         await api(`/office/files/${encodeURIComponent(session.fileId)}/chat`, { body: { conversationId: selected, comment: comment.trim() || undefined } });
+        void qc.invalidateQueries({ queryKey: officeKeys.session(session.fileId) });
       }
       const name = list.find((x) => x.c.id === selected)?.name;
       toast.success(name ? `In „${name}“ geteilt` : 'Geteilt', { action: { label: 'Zum Chat', onClick: () => navigate(chatPath(selected)) } });
@@ -228,6 +244,21 @@ function ChatTab({ session, onDone }: { session: OfficeSession; onDone: () => vo
 
   return (
     <div className="flex h-full flex-col">
+      {session.chatGrants.length > 0 && (
+        <div className="shrink-0 border-b border-border px-4 py-2.5">
+          <div className="mb-1.5 text-xs text-muted">Freigegeben in – alle Mitglieder können mitbearbeiten:</div>
+          <div className="flex max-h-24 flex-wrap gap-1.5 overflow-auto">
+            {session.chatGrants.map((g) => (
+              <span key={g.id} className="inline-flex max-w-full items-center gap-1 rounded-full bg-surface-2 py-0.5 pl-2.5 pr-1 text-xs">
+                <span className="truncate">{g.name}</span>
+                <IconButton label={`Freigabe für „${g.name}“ entfernen`} size="icon-sm" className="h-5 w-5" disabled={removing === g.id} onClick={() => void unshare(g)}>
+                  <X className="h-3 w-3" />
+                </IconButton>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="shrink-0 border-b border-border px-4 py-2.5">
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />

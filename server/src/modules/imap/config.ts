@@ -156,6 +156,9 @@ export function imapOptions(config: ImapConfig, secrets: ImapSecrets): ImapFlowO
   };
 }
 
+/** Obergrenze je SMTP-Verbindung – das Leerlauflimit allein umgeht ein Server, der ab und zu ein Byte schickt */
+const SMTP_MAX_MS = 10 * 60_000;
+
 export function smtpTransport(config: ImapConfig, secrets: ImapSecrets): Transporter {
   return createTransport({
     host: config.smtpHost,
@@ -184,6 +187,9 @@ export function smtpTransport(config: ImapConfig, secrets: ImapSecrets): Transpo
       try {
         const sock = safeConnect(config.smtpHost, config.smtpPort, () => finish(null, sock));
         sock.once('error', (err) => finish(err));
+        const limit = setTimeout(() => sock.destroy(new Error('Zeitüberschreitung: SMTP-Verbindung zu lange offen')), SMTP_MAX_MS);
+        limit.unref();
+        sock.once('close', () => clearTimeout(limit));
       } catch (err) {
         finish(err as Error);
       }

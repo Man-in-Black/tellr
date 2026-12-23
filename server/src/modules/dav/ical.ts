@@ -247,6 +247,24 @@ export function isSafeRrule(rule: string): boolean {
  */
 const RECUR_CALL_LIMIT_MS = 100;
 const RECUR_TOTAL_LIMIT_MS = 1_000;
+/** Ende des gemeinsamen Zeitbudgets (performance.now()), siehe withRecurBudget; undefined = kein Budget aktiv */
+let recurDeadline: number | undefined;
+
+/**
+ * Führt fn mit einem gemeinsamen Zeitbudget für ALLE Serien- und Zeitzonenregeln aus. Die Grenzen je Iterator
+ * reichen allein nicht: Eine VTIMEZONE darf viele Regeln enthalten, deren Kosten sich addieren. Ist das Budget
+ * aufgebraucht, wirft ical.js beim nächsten Schritt. fn muss synchron sein.
+ */
+export function withRecurBudget<T>(ms: number, fn: () => T): T {
+  const outer = recurDeadline;
+  const until = performance.now() + ms;
+  recurDeadline = outer === undefined ? until : Math.min(outer, until);
+  try {
+    return fn();
+  } finally {
+    recurDeadline = outer;
+  }
+}
 {
   type Guarded = { __kvSince?: number; __kvSpent?: number; __kvSteps?: number };
   type Method = (this: Guarded, ...args: unknown[]) => unknown;
@@ -255,7 +273,9 @@ const RECUR_TOTAL_LIMIT_MS = 1_000;
     const orig = proto[name]!;
     proto[name] = function (...args) {
       if (this.__kvSince !== undefined) return orig.apply(this, args); // verschachtelter Aufruf
-      this.__kvSince = performance.now();
+      const now = performance.now();
+      if (recurDeadline !== undefined && now > recurDeadline) throw new Error('Serien- und Zeitzonenregeln zu aufwendig – abgebrochen');
+      this.__kvSince = now;
       try {
         return orig.apply(this, args);
       } finally {
@@ -292,8 +312,137 @@ const PARSE_BUDGET_MS = 2_000;
  * Objekte einer Kalenderabfrage). Ist es aufgebraucht, werden weitere Serien nicht mehr entfaltet –
  * Kalender mit vielen teuren Serien (bewusst oder nicht) blockieren den Server so nur begrenzt.
  */
-export function newParseBudget(ms = PARSE_BUDGET_MS): { until: number } {
-  return { until: performance.now() + ms };
+/** Umfang aller Serieninstanzen einer Kalenderabfrage – eine Serie mit 1000 Teilnehmern ergäbe sonst über 30 MB */
+const SERIES_MAX_CHARS = 8 * 1024 * 1024;
+
+export function newParseBudget(ms = PARSE_BUDGET_MS): ParseBudget {
+  return { until: performance.now() + ms, zoneMs: ZONES_BUDGET_MS, zones: new Map(), chars: SERIES_MAX_CHARS };
+}
+
+export interface ParseBudget {
+  /** verbleibender Umfang für Serien (Zeichen): Jede Instanz enthält Teilnehmer und Beschreibung erneut, danach ohne (detailsOmitted) */
+  chars: number;
+  /** Ende der Rechenzeit für Serien (performance.now()) */
+  until: number;
+  /** verbleibende Rechenzeit (ms) für mitgelieferte Zeitzonen */
+  zoneMs: number;
+  /** schon entfaltete Zeitzonen (Regeln als Text → Umstellungen, null = zu teuer) – meist nutzen alle Objekte dieselben */
+  zones: Map<string, ZoneChange[] | null>;
+}
+
+/** Eine Zeitumstellung, wie ical.js sie an ICAL.Timezone ablegt */
+interface ZoneChange {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+}
+
+/** Von ical.js nicht veröffentlichte Felder an ICAL.Timezone bzw. ICAL.Component */
+interface ZoneInternals {
+  changes: ZoneChange[];
+  expandedUntilYear: number;
+  _timezoneCache?: Map<string, unknown>;
+}
+
+/** Rechenzeit für mitgelieferte Zeitzonen: je Zone bzw. für alle Objekte eines Budgets */
+const ZONE_LIMIT_MS = 300;
+const ZONES_BUDGET_MS = 1_500;
+/** Mehr verwendete Zeitzonen je Objekt werden nicht ausgewertet */
+const MAX_ZONES = 100;
+/** Bis zu diesem Jahr werden Zeitumstellungen entfaltet; danach gilt die letzte weiter */
+const ZONE_LAST_YEAR = 2100;
+/** Größte Zeitzone (Zeichen), die im Budget gemerkt wird, und Höchstzahl */
+const ZONE_CACHE_CHARS = 20_000;
+const ZONE_CACHE_SIZE = 500;
+
+/** Entfaltet eine Zeitzone mit begrenzter Rechenzeit; false = zu teuer, kaputt oder ohne brauchbare Umstellungen */
+function expandZone(vcal: Component, vtimezone: Component, tzid: string, budget: ParseBudget): boolean {
+  if (budget.zoneMs <= 0 && !budget.zones.size) return false;
+  const key = JSON.stringify(vtimezone.getAllSubcomponents().map((c) => c.toJSON()));
+  const known = budget.zones.get(key);
+  if (known === null || (known === undefined && budget.zoneMs <= 0)) return false;
+  const start = performance.now();
+  let changes: ZoneChange[] | null = known ?? null;
+  try {
+    const zone = vcal.getTimeZoneByID(tzid) as unknown as (ZoneInternals & { utcOffset(t: ICalTime): number }) | null;
+    if (!zone) return false;
+    if (known) zone.changes = known;
+    else {
+      const probe = ICAL.Time.fromData({ year: ZONE_LAST_YEAR, month: 1, day: 1 });
+      withRecurBudget(Math.min(ZONE_LIMIT_MS, budget.zoneMs), () => zone.utcOffset(probe));
+      if (zone.changes.length && !tooDense(zone.changes)) changes = zone.changes;
+    }
+    if (changes) zone.expandedUntilYear = Infinity; // nicht je Umrechnung erneut entfalten
+  } catch {
+    changes = null; // zu teuer oder kaputt
+  }
+  if (known) return true;
+  budget.zoneMs -= performance.now() - start;
+  if (key.length <= ZONE_CACHE_CHARS && budget.zones.size < ZONE_CACHE_SIZE) budget.zones.set(key, changes);
+  return !!changes;
+}
+
+/** Viele Umstellungen auf engem Raum: ical.js geht sie bei jeder Umrechnung einzeln durch */
+function tooDense(changes: ZoneChange[]): boolean {
+  // + 400 Jahre (gleicher Kalender): Date.UTC deutet die Jahre 0–99 sonst als 1900–1999
+  const at = changes.map((c) => Date.UTC(c.year + 400, c.month - 1, c.day, c.hour, c.minute, c.second));
+  return at.some((t, i) => i >= 10 && t - at[i - 10]! < 2 * DAY_MS);
+}
+
+/** Zeitzonen, auf die sich Termine und Aufgaben des Objekts beziehen */
+function usedTzids(vcal: Component): Set<string> {
+  const out = new Set<string>();
+  for (const c of vcal.getAllSubcomponents()) {
+    if (c.name === 'vtimezone') continue;
+    for (const p of c.getAllProperties()) {
+      const tz = p.getParameter('tzid');
+      if (typeof tz === 'string') out.add(tz);
+    }
+  }
+  return out;
+}
+
+/**
+ * Entfaltet die verwendeten Zeitzonen eines Objekts einmal vorab mit begrenzter Rechenzeit. ical.js täte das sonst bei
+ * der ersten Zeitumrechnung – unbegrenzt und außerhalb des Budgets für Serien – und für jedes spätere Jahr erneut.
+ * Zu teure Zonen werden aus dem (nur gelesenen) Objekt entfernt: Die Zeiten löst timeToDate dann über den Namen der
+ * Zone auf, Termine bleiben also sichtbar.
+ */
+function prepareZones(vcal: Component, budget: ParseBudget) {
+  const zones = vcal.getAllSubcomponents('vtimezone');
+  if (!zones.length) return;
+  const used = usedTzids(vcal);
+  const done = new Set<string>();
+  for (const z of zones) {
+    const tzid = z.getFirstPropertyValue('tzid');
+    if (typeof tzid === 'string' && done.has(tzid)) continue; // doppelte Definition: ical.js nimmt die erste
+    if (typeof tzid === 'string' && used.has(tzid) && used.size <= MAX_ZONES && expandZone(vcal, z, tzid, budget)) {
+      done.add(tzid);
+      continue;
+    }
+    vcal.removeSubcomponent(z);
+    // ical.js merkt sich aufgelöste Zonen am Kalender
+    if (typeof tzid === 'string') (vcal as unknown as ZoneInternals)._timezoneCache?.delete(tzid);
+  }
+}
+
+/** Wie prepareZones für Objekte, die zurückgeschrieben werden: nichts entfernen, bei zu teuren Zonen Fehler */
+function assertZones(vcal: Component) {
+  const zones = vcal.getAllSubcomponents('vtimezone');
+  if (!zones.length) return;
+  const used = usedTzids(vcal);
+  const budget = newParseBudget();
+  for (const z of zones) {
+    const tzid = z.getFirstPropertyValue('tzid');
+    if (typeof tzid !== 'string' || !used.has(tzid)) continue;
+    used.delete(tzid); // doppelte Definition: ical.js nimmt die erste
+    if (!expandZone(vcal, z, tzid, budget)) throw new BadRequestError('Der Termin enthält eine nicht unterstützte Zeitzone und lässt sich hier nicht ändern');
+  }
+  // Nicht definierte Zonen gleich als unbekannt merken – ical.js durchsucht sonst je Termin alle Definitionen
+  for (const tzid of used) (vcal as unknown as ZoneInternals)._timezoneCache?.set(tzid, null);
 }
 
 /** RRULE-Werte einer Komponente (als Text, wie ical.js sie entfaltet) */
@@ -316,12 +465,36 @@ function recurrenceIsSafe(vevent: Component): boolean {
 /** Längster zulässiger TZID-Parameter – time.ts (normalizeTzid) sucht darin per Regex quadratisch nach „Region/Ort“ */
 const MAX_TZID_LENGTH = 200;
 
-function assertSaneTzids(comp: Component) {
+/** Längste zulässige Dauer (DURATION) in Sekunden – ical.js zählt sie monatsweise ab („P9000000000D“ ≈ 4 s) */
+const MAX_DURATION_SECONDS = 100 * 366 * 86_400;
+/** Höchstzahl Eigenschaften je Zeitzonen-Abschnitt – ical.js durchsucht sie für jedes RDATE erneut (quadratisch) */
+const MAX_TZ_PROPERTIES = 500;
+/** Höchste Verschachtelung (VCALENDAR > VEVENT > VALARM = 3) – ical.js geht je Eigenschaft alle Ebenen hoch */
+const MAX_COMPONENT_DEPTH = 10;
+
+/** Nur überlange Dauern ablehnen; unlesbare (z. B. leere) bleiben erlaubt, sonst verschwänden ganze Kalenderobjekte */
+function assertSaneDurations(comp: Component) {
+  for (const p of comp.getAllProperties('duration')) {
+    let v: unknown;
+    try {
+      v = p.getFirstValue();
+    } catch {
+      continue; // nicht lesbar
+    }
+    if (!(v instanceof ICAL.Duration)) continue;
+    // Beträge addieren: Bei gemischten Vorzeichen („P9000000000D-216000000000H“) hebt sich die Summe sonst auf
+    const seconds = ((Math.abs(v.weeks) * 7 + Math.abs(v.days)) * 24 + Math.abs(v.hours)) * 3600 + Math.abs(v.minutes) * 60 + Math.abs(v.seconds);
+    if (seconds > MAX_DURATION_SECONDS) throw new Error('Ungültige Dauer');
+  }
+}
+
+function assertSaneTzids(comp: Component, depth = 1) {
+  if (depth > MAX_COMPONENT_DEPTH) throw new Error('Kalenderobjekt zu tief verschachtelt');
   for (const p of comp.getAllProperties()) {
     const tz = p.getParameter('tzid');
     if (typeof tz === 'string' && tz.length > MAX_TZID_LENGTH) throw new Error('Ungültige Zeitzone');
   }
-  for (const sub of comp.getAllSubcomponents()) assertSaneTzids(sub);
+  for (const sub of comp.getAllSubcomponents()) assertSaneTzids(sub, depth + 1);
 }
 
 /**
@@ -332,9 +505,11 @@ export function parseCalendar(ics: string): Component {
   assertParseableIcs(ics);
   const vcal = new ICAL.Component(ICAL.parse(ics));
   assertSaneTzids(vcal);
+  for (const sub of vcal.getAllSubcomponents()) assertSaneDurations(sub);
   for (const vtz of vcal.getAllSubcomponents('vtimezone')) {
     let ruled = 0;
     for (const part of vtz.getAllSubcomponents()) {
+      if (part.getAllProperties().length > MAX_TZ_PROPERTIES) throw new Error('Zeitzone zu umfangreich');
       const rules = rruleStrings(part);
       if (!rules.length) continue;
       // Umstellungsregeln sind jährlich; ical.js entfaltet sie ab DTSTART (oft 1601) bis zum gesuchten Jahr
@@ -375,8 +550,13 @@ const PARTSTAT_OUT: Record<AttendeeStatus, string> = {
 
 const mailto = (v: unknown) => (typeof v === 'string' ? v.replace(/^mailto:/i, '').trim() : '');
 
+/** Teilnehmer je Komponente: Alle Instanzen einer Serie teilen sich eine Liste (nicht verändern) */
+const attendeesOf = new WeakMap<Component, Attendee[]>();
+
 function readAttendees(vevent: Component): Attendee[] {
-  return vevent.getAllProperties('attendee').map((p) => {
+  const known = attendeesOf.get(vevent);
+  if (known) return known;
+  const list = vevent.getAllProperties('attendee').map((p) => {
     const cutype = String(p.getParameter('cutype') ?? '').toUpperCase();
     const role = String(p.getParameter('role') ?? '').toUpperCase();
     const cn = p.getParameter('cn');
@@ -387,9 +567,12 @@ function readAttendees(vevent: Component): Attendee[] {
       type: cutype === 'RESOURCE' || cutype === 'ROOM' ? 'resource' : role === 'OPT-PARTICIPANT' ? 'optional' : 'required',
     } satisfies Attendee;
   });
+  attendeesOf.set(vevent, list);
+  return list;
 }
 
 function writeAttendees(vevent: Component, attendees: Attendee[], organizerEmail?: string) {
+  attendeesOf.delete(vevent);
   vevent.removeAllProperties('attendee');
   for (const a of attendees) {
     if (!a.address) continue;
@@ -424,7 +607,7 @@ export interface ParseContext {
   /** eigene Adressen (Organisator/Teilnehmer-Erkennung) */
   ownEmails: string[];
   /** gemeinsames Zeitbudget fürs Entfalten (newParseBudget); ohne: eigenes je Aufruf */
-  budget?: { until: number };
+  budget?: ParseBudget;
 }
 
 function tzidOf(vevent: Component, prop = 'dtstart'): string | undefined {
@@ -520,6 +703,22 @@ function mapEvent(
   };
 }
 
+/** Termin behalten (belegte Zeit!), aber ohne die womöglich großen Angaben */
+function omitDetails(e: CalendarEvent) {
+  delete e.description;
+  delete e.attendees;
+  e.title = e.title.slice(0, 300);
+  if (e.location) e.location = e.location.slice(0, 300);
+  e.detailsOmitted = true;
+}
+
+/** Ungefährer Umfang eines Termins in der Antwort */
+function eventChars(e: CalendarEvent): number {
+  let n = 600 + e.title.length + (e.description?.length ?? 0) + (e.location?.length ?? 0) + (e.recurrence?.length ?? 0);
+  for (const a of e.attendees ?? []) n += 60 + a.address.length + (a.name?.length ?? 0);
+  return n;
+}
+
 /**
  * Liest alle Termine eines Kalenderobjekts und expandiert Serien im Zeitraum.
  * Instanzen erhalten die ID "<objekt-url>#<recurrence-id als ISO>".
@@ -533,6 +732,8 @@ export function parseEvents(ics: string, ctx: ParseContext, range: { start: Date
   }
   const vevents = vcal.getAllSubcomponents('vevent');
   if (!vevents.length) return [];
+  const budget = ctx.budget ?? newParseBudget();
+  prepareZones(vcal, budget);
   const masters = vevents.filter((v) => !v.getFirstProperty('recurrence-id'));
   const exceptions = vevents.filter((v) => v.getFirstProperty('recurrence-id'));
   // Ausnahmen je UID einmal gruppieren (sonst Termine × Ausnahmen)
@@ -545,7 +746,6 @@ export function parseEvents(ics: string, ctx: ParseContext, range: { start: Date
   }
   const out: CalendarEvent[] = [];
   const overlaps = (s: Date, e: Date) => e > range.start && s < range.end;
-  const budget = ctx.budget ?? newParseBudget();
 
   for (const master of masters) {
     // Ein kaputtes Ereignis (z. B. RRULE, an der ical.js scheitert) darf nicht den ganzen Kalender unlesbar machen
@@ -617,6 +817,8 @@ export function parseEvents(ics: string, ctx: ParseContext, range: { start: Date
       // Serienregel vom Master übernehmen, damit die Oberfläche die Serie erkennt
       mapped.recurrence = ev.component.getFirstPropertyValue('rrule')?.toString() ?? mapped.recurrence;
       if (mapped.status === 'cancelled') continue;
+      if (budget.chars <= 0) omitDetails(mapped);
+      else budget.chars -= eventChars(mapped);
       out.push(mapped);
       emitted++;
     }
@@ -649,6 +851,7 @@ export function parseMasterEvent(ics: string, ctx: ParseContext): CalendarEvent 
   } catch {
     return undefined;
   }
+  prepareZones(vcal, ctx.budget ?? newParseBudget());
   const master = findMaster(vcal);
   if (!master) return undefined;
   // Wie in parseEvents: unsichere Serie als Einzeltermin (vcal ist eine eigene Kopie)
@@ -858,6 +1061,7 @@ export function updateEventIcs(
   opts: { recurrenceIso?: string; organizerEmail?: string },
 ): string {
   const vcal = parseCalendar(ics);
+  assertZones(vcal);
   const master = findMaster(vcal);
   if (!master) throw new Error('Kein VEVENT im Objekt gefunden');
 
@@ -950,6 +1154,7 @@ function dropOverridesAfterUntil(vcal: Component, master: Component) {
 /** Entfernt eine einzelne Instanz einer Serie (EXDATE + Ausnahme löschen). */
 export function excludeOccurrence(ics: string, recurrenceIso: string): string {
   const vcal = parseCalendar(ics);
+  assertZones(vcal);
   const master = findMaster(vcal);
   if (!master) throw new Error('Kein VEVENT im Objekt gefunden');
   const exc = findException(vcal, master, recurrenceIso);
@@ -1000,13 +1205,14 @@ function importanceToPriority(i: Task['importance']): number {
   return i === 'high' ? 1 : i === 'low' ? 9 : 5;
 }
 
-export function parseTodos(ics: string, ctx: { accountId: string; listId: string; url: string; etag?: string }): Task[] {
+export function parseTodos(ics: string, ctx: { accountId: string; listId: string; url: string; etag?: string; budget?: ParseBudget }): Task[] {
   let vcal: Component;
   try {
     vcal = parseCalendar(ics);
   } catch {
     return [];
   }
+  prepareZones(vcal, ctx.budget ?? newParseBudget());
   return vcal
     .getAllSubcomponents('vtodo')
     .filter((t) => !t.getFirstProperty('recurrence-id'))

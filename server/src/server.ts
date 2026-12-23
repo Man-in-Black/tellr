@@ -546,7 +546,7 @@ export async function buildServer(): Promise<{ app: FastifyInstance; ctx: Module
 
   app.addHook('onClose', async () => {
     clearInterval(housekeeping);
-    mail.stopScheduler();
+    await mail.stopScheduler();
     for (const mod of registry.modules) await mod.shutdown?.();
     for (const acc of accounts.listAllEnabled({ includeDisabledUsers: true })) await accounts.invalidate(acc.id);
     getDb().close();

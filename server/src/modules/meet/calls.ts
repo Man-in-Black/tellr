@@ -880,9 +880,13 @@ export const meetCalls = {
     }, REAP_START_MS);
     reapTimer.unref();
     // Mitglied aus der Gruppe entfernt bzw. ausgetreten: sofort abgleichen (und hinauswerfen), nicht erst beim nächsten Takt
-    callHooks.membersChanged = (conversationId) => {
+    callHooks.membersChanged = (conversationId, removedUserId) => {
       const c = calls.get(convKey(conversationId));
-      if (c) void sync(c);
+      if (!c) return;
+      // Aus der Unterhaltung entfernt: Eine Einladung („Person hinzufügen“) bzw. der Beitritt per Link hält den Zugang nicht offen
+      c.invited.delete(removedUserId);
+      c.linkJoined.delete(removedUserId);
+      void sync(c);
     };
   },
 
@@ -1034,6 +1038,8 @@ export const meetCalls = {
   invite(callId: string, byUserId: string, userIds: string[]): { notRung: string[] } {
     const c = requireCall(callId);
     requireParticipant(c, byUserId);
+    // Anruf einer Gruppe: nach einem Umzug niemanden aus dem neuen Mandanten hereinholen
+    if (c.conversationId && chatStore.conversationRow(c.conversationId).kind === 'group') chatStore.requireInviteTo(c.conversationId, byUserId);
     const caller = callerName(byUserId);
     const now = Date.now();
     let win = inviteRingWindows.get(byUserId);

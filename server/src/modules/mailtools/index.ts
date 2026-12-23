@@ -39,7 +39,7 @@ import { parse } from '../../routes/util.js';
 import { LOCAL_TASKS_SOURCE_ID } from '../localtasks/index.js';
 import { pushStore } from '../notifications/push.js';
 import { followupStore, isReply, LOCATE_DELAYS_MS, toFollowUp, type FollowUpRow, type TaskLink } from './followup.js';
-import { newsletterStore, parseListUnsubscribe, parseMailto, PROBE_MAX_AGE_MS, unsubscribeTarget } from './newsletter.js';
+import { newsletterStore, parseListUnsubscribe, parseMailto, PROBE_MAX_AGE_MS, unsubscribeMail, unsubscribeTarget } from './newsletter.js';
 import { evaluate, ruleInputSchema, rulesConfigSection, rulesStore } from './rules.js';
 import { snoozeStore } from './snooze.js';
 import { lower, messageUrl, migrations, normSubject, parseJson } from './store.js';
@@ -795,7 +795,7 @@ export default defineModule({
 
     app.post('/newsletter/unsubscribe', { config: unsubscribeRateLimit }, async (req): Promise<UnsubscribeResult> => {
       const body = parse(
-        z.object({ accountId: z.string().min(1).max(200), address: z.string().trim().min(3).max(320), confirmTarget: z.string().max(400).optional() }),
+        z.object({ accountId: z.string().min(1).max(200), address: z.string().trim().min(3).max(320), confirmTarget: z.string().max(400).optional(), confirmText: z.string().max(3000).optional() }),
         req.body,
       );
       const userId = req.user.id;
@@ -831,6 +831,15 @@ export default defineModule({
       if (!method && info.mailto) {
         const target = parseMailto(info.mailto);
         if (target) {
+          const out = unsubscribeMail(target);
+          if (out.custom && body.confirmText !== out.confirmText) {
+            throw new AppError(409, 'unsubscribe_confirm_text', `Die Abmeldung schickt eine E-Mail mit vorgegebenem Text an ${target.address}. Bitte den Inhalt prüfen und bestätigen.`, {
+              address: target.address,
+              subject: out.subject,
+              text: out.text,
+              confirmText: out.confirmText,
+            });
+          }
           const identities = await mail.listIdentities().catch(() => []);
           const identity = identities.find((i) => !i.shared) ?? identities[0];
           if (!identity) throw new BadRequestError('Keine Absenderadresse für dieses Konto gefunden');
@@ -841,8 +850,8 @@ export default defineModule({
               identityId: identity.id,
               from: { name: identity.name, address: identity.address },
               to: [{ address: target.address }],
-              subject: target.subject || 'unsubscribe',
-              text: target.body || 'unsubscribe',
+              subject: out.subject,
+              text: out.text,
             },
             identities,
             { strictFrom: true },

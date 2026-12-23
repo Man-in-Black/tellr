@@ -10,12 +10,12 @@ import type { ArchiverAttachment, ArchiverEmailDetail, UploadInfo } from '@tellr
 import { api, errorMessage } from '@/lib/api';
 import { useSettings } from '@/lib/queries';
 import { escapeHtml, formatSize, parseAddressList, textToHtml } from '@/lib/utils';
-import { EMOJI_FONT_FACES, EMOJI_FONT_STACK, wrapEmoji } from '@/lib/emoji-font';
+import { EMOJI_FONT_FACES, EMOJI_FONT_STACK, EMOJI_FONT_URLS, wrapEmoji } from '@/lib/emoji-font';
 import { openCompose } from '@/features/mail/compose-api';
 import { MailFrame } from '@/features/mail/components/MailFrame';
 import { MailZoomBar } from '@/features/mail/zoom';
 import { AttachmentPreview, previewKind, type PreviewFile } from '@/features/mail/components/AttachmentPreview';
-import { stripRemoteContent } from '@/features/mail/sanitize';
+import { cspSources, stripRemoteContent } from '@/features/mail/sanitize';
 import { pathId } from '@/features/mail/api';
 import { stripRemoteResources } from '@/components/editor/remote-content';
 import { Avatar, Badge, Button, EmptyState, IconButton, Skeleton } from '@/components/ui';
@@ -80,9 +80,11 @@ function prepareHtml(html: string, allowRemote: boolean, forDisplay = true): { h
 }
 
 function frameDocument(body: string, allowRemote: boolean): string {
-  const img = allowRemote ? "img-src data: https: http: 'self'" : "img-src data: 'self'";
+  // Kein 'self': Das Archiv setzt keine Inline-Anlagen ein, und eine Mail soll per Bildverweis keine Tellr-Adressen
+  // mit dem Sitzungs-Cookie abrufen können (s. buildMailSrcDoc)
+  const img = allowRemote ? 'img-src data: https: http:' : 'img-src data:';
   return `<!doctype html><html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src 'self' data:; ${img}">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src ${cspSources(EMOJI_FONT_URLS)} data:; ${img}">
 <base target="_blank">
 <style>
   html,body{margin:0;padding:0;background:#fff;color:#111827;}

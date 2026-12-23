@@ -12,6 +12,7 @@ import { apiJson } from '../../core/http.js';
 import { safeFetch, safeHttpAgent, safeHttpsAgent } from '../../core/safe-fetch.js';
 import type { AccountContext } from '../../core/module.js';
 import type { BinaryContent, StorageProvider } from '../../core/providers.js';
+import { boundedXml } from './session.js';
 
 export interface WebDavOptions {
   /** URL des Stammordners, z. B. https://cloud.example.com/remote.php/dav/files/max */
@@ -113,7 +114,7 @@ getPatcher().patch('fetch', async (...args: unknown[]) => {
   // Bei diesen Methoden liest die Bibliothek den Rumpf (Inhalt bzw. XML) – alle anderen (PUT, MKCOL, MOVE, COPY,
   // DELETE …) werten nur Status/Header aus: Rumpf sofort verwerfen, sonst bliebe ein Leseplatz bis zur Frist belegt
   const bodyNeeded = ['GET', 'PROPFIND', 'REPORT', 'SEARCH', 'PROPPATCH'].includes(method);
-  if (res.status < 400 && bodyNeeded) return res;
+  if (res.status < 400 && bodyNeeded) return method === 'GET' ? res : boundedXml(res);
   /*
    * Fehlerantworten: Die Bibliothek liest deren Rumpf nie (u. a. die 401 in requestAuto/requestDigest vor dem
    * zweiten Versuch, handleResponseCode wirft nur mit Status) – ungelesen bliebe der Leseplatz von safeFetch bis

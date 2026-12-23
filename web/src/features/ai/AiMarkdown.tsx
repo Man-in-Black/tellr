@@ -5,7 +5,7 @@
 import { Fragment, type ReactNode } from 'react';
 import { CodeBlock } from '@/features/chat/CodeBlock';
 import { MdTable } from '@/features/chat/format';
-import { parseMarkdown, type Inline, type Line } from '@/features/chat/markdown';
+import { headingText, parseMarkdown, type Inline, type Line } from '@/features/chat/markdown';
 
 /** Was Modelle gern ausgeben, der Chat-Parser aber nicht kennt, vereinfachen */
 export function normalizeAiMarkdown(text: string): { text: string; thinking: boolean } {
@@ -14,8 +14,8 @@ export function normalizeAiMarkdown(text: string): { text: string; thinking: boo
   const thinking = open >= 0 && text.indexOf('</think>', open) < 0;
   let out = text.replace(/<think>[\s\S]*?(<\/think>|$)/g, '');
   out = out
-    .replace(/^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/gm, '**$1**') // Überschriften → fett
-    .replace(/^\s{0,3}([-*_])(\s*\1){2,}\s*$/gm, '') // Trennlinien
+    .replace(/^\n?[ \t]{0,3}#{1,6}[ \t]+(\S.*)$(?:\n+(?=\n))?/gm, (_, rest: string) => `**${headingText(rest)}**`) // Überschriften → fett
+    .replace(/^\n?[ \t]{0,3}([-*_])([ \t]*\1){2,}[ \t]*$(?:\n+(?=\n))?/gm, '') // Trennlinien
     .replace(/__(\S[^_\n]*?\S)__/g, '**$1**')
     .trim();
   return { text: out, thinking };

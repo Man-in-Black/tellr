@@ -10,7 +10,7 @@ import { HARD_MAX_ACCOUNTS } from './accounts.js';
 import { parseSection, tryDecrypt, userTableSection, type ConfigSection } from '../core/config-transfer.js';
 import { uuid } from '../core/crypto.js';
 import { getDb, kv } from '../core/db.js';
-import { userGroups } from '../core/groups.js';
+import { groupRefSchema, userGroups, type GroupRef } from '../core/groups.js';
 import { roles } from '../core/roles.js';
 import { DEFAULT_TENANT_ID, tenants } from '../core/tenants.js';
 import { moduleSettings } from '../core/module-settings.js';
@@ -116,7 +116,11 @@ const accountsSection: ConfigSection = {
           if (targetChanged) ctx.warn(`${label}: Server-Einstellungen nicht übernommen – dafür werden die Zugangsdaten benötigt`);
           else patch.config = config;
         }
-        accounts.update(ctx.userId, match.id, patch);
+        const updated = accounts.update(ctx.userId, match.id, patch);
+        if (ctx.byAdmin && sec) accounts.markLoginProven(updated); // Gesamtimport: Die Administration bürgt für die Daten
+        if (sec && match.loginProven && !ctx.byAdmin && (row.type === 'microsoft' || row.type === 'google') && !accounts.findById(match.id)?.loginProven) {
+          ctx.warn(`${label}: für den Zugang zu Team-Postfächern bitte einmal neu verbinden`);
+        }
         if (match.id !== row.id) ctx.idMap.set(row.id, match.id);
         return;
       }
@@ -138,6 +142,8 @@ const accountsSection: ConfigSection = {
           enabled: sec ? row.enabled : false,
           status: sec ? 'ok' : 'reauth',
           statusMessage: sec ? null : 'Zugangsdaten nicht in der Sicherung enthalten – bitte neu verbinden',
+          // Eigener Import: Ob das Konto dieses Postfach öffnen kann, zeigt erst eine Anmeldung
+          loginProven: ctx.byAdmin && !!sec,
         },
       );
       if (!sec) ctx.warn(`${label}: ohne Zugangsdaten deaktiviert angelegt – bitte neu verbinden und wieder einschalten`);
@@ -429,9 +435,17 @@ const groupsSection: ConfigSection = {
       'Benutzergruppen',
     );
     const existing = userGroups.list();
+    // Über den Namen höchstens einmal zuordnen und nie an Gruppen, die hier über ihre ID zu einer anderen Zeile gehören –
+    // sonst fielen gleichnamige Gruppen der Datei samt ihren Rechten zusammen
+    const rowIds = new Set(rows.map((g) => g.id));
+    let free = existing.filter((x) => !rowIds.has(x.id));
     let missing = 0;
     for (const g of rows) {
-      const match = existing.find((x) => x.id === g.id) ?? existing.find((x) => x.name.toLowerCase() === g.name.toLowerCase());
+      const known = g.tenantId ? (tenants.exists(g.tenantId) ? g.tenantId : DEFAULT_TENANT_ID) : undefined;
+      const byName = free.filter((x) => x.name.toLowerCase() === g.name.toLowerCase() && (!known || x.tenantId === known));
+      // Ohne Mandant (ältere Datei) nur, wenn eindeutig ist, welche gemeint ist
+      const match = existing.find((x) => x.id === g.id) ?? (known || byName.length === 1 ? byName[0] : undefined);
+      if (match) free = free.filter((x) => x.id !== match.id);
       const memberIds = keepExistingMembers(
         g.members,
         g.members.map((e) => ctx.userIdByEmail(e, { allowGuests: true })).filter((x): x is string => !!x),
@@ -441,7 +455,8 @@ const groupsSection: ConfigSection = {
       // Mandant der Gruppe (unbekannt → Standardmandant); Mitglieder anderer Mandanten fallen dabei heraus
       const tenantId = g.tenantId && tenants.exists(g.tenantId) ? g.tenantId : (match?.tenantId ?? DEFAULT_TENANT_ID);
       if (match) userGroups.update(match.id, { name: g.name, description: g.description ?? null, memberIds, tenantId });
-      else userGroups.create({ name: g.name, description: g.description ?? null, memberIds, tenantId });
+      const id = match?.id ?? userGroups.create({ name: g.name, description: g.description ?? null, memberIds, tenantId }).id;
+      if (id !== g.id) ctx.idMap.set(g.id, id); // Rollen und Dienste verweisen auf die Gruppe
     }
     if (missing) ctx.warn(`${missing} Mitgliedschaft(en) übersprungen – Benutzer hier nicht vorhanden`);
   },
@@ -454,12 +469,11 @@ const rolesSection: ConfigSection = {
   id: 'roles',
   label: 'Rollen',
   scope: 'system',
-  // nach den Benutzergruppen – Rollen verweisen per Name auf sie
+  // nach den Benutzergruppen – Rollen verweisen auf sie
   order: 41,
   export({ emailOf }) {
     const list = roles.list();
     if (!list.length) return undefined;
-    const groupName = new Map(userGroups.list().map((g) => [g.id, g.name]));
     return {
       data: list.map((r) => ({
         id: r.id,
@@ -467,7 +481,8 @@ const rolesSection: ConfigSection = {
         description: r.description,
         permissions: r.permissions,
         members: r.userIds.map(emailOf).filter(Boolean),
-        groups: r.groupIds.map((id) => groupName.get(id)).filter(Boolean),
+        groups: r.groupIds.map((id) => userGroups.ref(id)?.name).filter(Boolean),
+        groupRefs: r.groupIds.map((id) => userGroups.ref(id)).filter(Boolean),
       })),
     };
   },
@@ -482,6 +497,7 @@ const rolesSection: ConfigSection = {
             permissions: z.array(z.string().max(120)).max(500),
             members: z.array(z.string().max(254)).max(10_000),
             groups: z.array(z.string().max(200)).max(1000),
+            groupRefs: z.array(groupRefSchema).max(1000).optional(),
           }),
         )
         .max(1000),
@@ -489,21 +505,21 @@ const rolesSection: ConfigSection = {
       'Rollen',
     );
     const known = allPermissionIds();
-    const groupByName = new Map(userGroups.list().map((g) => [g.name.toLowerCase(), g.id]));
     const existing = roles.list();
     let missing = 0;
     let unknown = 0;
     for (const r of rows) {
       const match = existing.find((x) => x.id === r.id) ?? existing.find((x) => x.name.toLowerCase() === r.name.toLowerCase());
       const userIds = keepExistingMembers(r.members, r.members.map((e) => ctx.userIdByEmail(e)).filter((x): x is string => !!x), match?.userIds);
-      const groupIds = r.groups.map((n) => groupByName.get(n.toLowerCase())).filter((x): x is string => !!x);
-      missing += r.members.length - userIds.length + r.groups.length - groupIds.length;
+      const refs: GroupRef[] = r.groupRefs ?? r.groups.map((name) => ({ name }));
+      const groupIds = refs.map((g) => userGroups.resolveRef(g, ctx.idMap)).filter((x): x is string => !!x);
+      missing += r.members.length - userIds.length + refs.length - groupIds.length;
       unknown += r.permissions.filter((p) => !known.has(p)).length;
       const input = { name: r.name, description: r.description ?? null, permissions: r.permissions, userIds, groupIds };
       if (match) roles.update(match.id, input, known);
       else roles.create(input, known);
     }
-    if (missing) ctx.warn(`${missing} Rollen-Zuweisung(en) übersprungen – Benutzer bzw. Gruppe hier nicht vorhanden`);
+    if (missing) ctx.warn(`${missing} Rollen-Zuweisung(en) übersprungen – Benutzer bzw. Gruppe hier nicht vorhanden oder nicht eindeutig`);
     if (unknown) ctx.warn(`${unknown} unbekannte Berechtigung(en) übersprungen`);
   },
 };

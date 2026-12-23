@@ -27,6 +27,8 @@ export interface ComposerInit {
   quoteHtml?: string;
   original?: MessageDetail;
   originalRef?: MessageRef;
+  /** Postfach, aus dem der übernommene Inhalt stammt („Als Entwurf bearbeiten“) – bestimmt mit, welcher KI-Server ihn sehen darf */
+  sourceAccountId?: string;
   /** Anhänge der Originalnachricht, die übernommen werden sollen */
   copyAttachments?: { ref: MessageRef; attachments: AttachmentInfo[] };
   /** Bereits vorhandene Anhänge (Upload-IDs) */

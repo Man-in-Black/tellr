@@ -552,6 +552,7 @@ function EditUserDialog({
   const [roleChanges, setRoleChanges] = useState<Record<string, boolean>>({});
   const isDirect = (r: Role) => roleChanges[r.id] ?? directBefore(r);
   const [tenantId, setTenantId] = useState(user.tenantId ?? '');
+  const [keepGrants, setKeepGrants] = useState(false);
   const [emailSelfSet, setEmailSelfSet] = useState(!!user.emailSelfSet);
   const confirmEmail = useMutation({
     mutationFn: () => api(`/admin/users/${user.id}/confirm-email`, { method: 'POST' }),
@@ -574,7 +575,7 @@ function EditUserDialog({
       const roleIds = changed ? [...new Set([...(user.roleIds ?? []).filter((id) => roleChanges[id] !== false), ...roles.filter(isDirect).map((r) => r.id)])] : undefined;
       // Mandanten-Admins ändern nur Name, Sperre und Rollen (E-Mail, Admin-/Gaststatus und Mandant nur Super-Admins)
       const body = superAdmin
-        ? { name, email, isAdmin, isGuest, disabled, ...(roleIds ? { roleIds } : {}), ...(tenantId && tenantId !== user.tenantId ? { tenantId } : {}) }
+        ? { name, email, isAdmin, isGuest, disabled, ...(roleIds ? { roleIds } : {}), ...(tenantId && tenantId !== user.tenantId ? { tenantId, keepGrants } : {}) }
         : { name, ...(isSelf ? {} : { disabled }), ...(roleIds && !isSelf ? { roleIds } : {}) };
       await api(`/admin/users/${user.id}`, { method: 'PATCH', body });
     },
@@ -626,6 +627,18 @@ function EditUserDialog({
               ))}
             </Select>
           </Field>
+        )}
+        {superAdmin && tenantId !== (user.tenantId ?? '') && (
+          <Checkbox
+            checked={keepGrants}
+            onChange={setKeepGrants}
+            label={
+              <span>
+                Direkte Zuweisungen behalten
+                <span className="block text-xs text-muted">Sonst werden persönlich zugewiesene Dienste, Nebenstellen und fremde Postfächer entzogen. Direkt zugewiesene Rollen bleiben in jedem Fall.</span>
+              </span>
+            }
+          />
         )}
         {superAdmin && emailSelfSet && !user.ssoLinked && email.trim().toLowerCase() === user.email.toLowerCase() && (
           <div className="flex flex-wrap items-center gap-3 rounded-xl border border-warning/40 bg-warning/10 p-3 text-sm">

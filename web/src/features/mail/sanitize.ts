@@ -4,7 +4,7 @@
  */
 import DOMPurify from 'dompurify';
 import { escapeHtml } from '@/lib/utils';
-import { EMOJI_FONT_FACES, EMOJI_FONT_STACK, wrapEmoji } from '@/lib/emoji-font';
+import { EMOJI_FONT_FACES, EMOJI_FONT_STACK, EMOJI_FONT_URLS, wrapEmoji } from '@/lib/emoji-font';
 import { BLOCKED_IMAGE_ATTR, stripRemoteResources, type RemoteStripOptions } from '@/components/editor/remote-content';
 
 const FORBID_TAGS = ['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'form', 'input', 'button', 'select', 'textarea', 'base', 'meta', 'link', 'noscript', 'portal'];
@@ -208,10 +208,25 @@ function normalizeCid(v: string): string {
   return v.replace(/^<|>$/g, '').toLowerCase();
 }
 
+/** Adresse der eigenen Origin als CSP-Quelle, nur dieser Pfad (Query zählt in CSP nicht) */
+function cspSource(url: string): string | null {
+  try {
+    const u = new URL(url, window.location.href);
+    if (u.protocol === 'data:' || u.protocol === 'blob:') return null; // ohnehin erlaubt
+    // IPv6-Adressen und Namen mit Unterstrich kennt CSP als Quelle nicht – dort bleibt nur die ganze Origin
+    if (!/^[a-z0-9.-]+$/i.test(u.hostname)) return "'self'";
+    return `${u.origin}${u.pathname}`.replace(/;/g, '%3B').replace(/,/g, '%2C');
+  } catch {
+    return null;
+  }
+}
+export const cspSources = (urls: Iterable<string>) => [...new Set([...urls].map(cspSource).filter((s): s is string => !!s))].join(' ');
+
 /** Baut das srcdoc für den sandboxed iframe */
 export function buildMailSrcDoc(html: string, opts: MailDocOptions): string {
   const doc = sanitizeDocument(html);
 
+  const inlineUrls = new Set<string>();
   if (opts.cidMap) {
     // „CID:“ in Großbuchstaben und percent-kodierte Content-IDs (RFC 2392) kommen in der Praxis vor
     doc.querySelectorAll<HTMLElement>('[src^="cid:" i], [background^="cid:" i]').forEach((el) => {
@@ -219,7 +234,10 @@ export function buildMailSrcDoc(html: string, opts: MailDocOptions): string {
         const v = el.getAttribute(attr)?.trim();
         if (v?.toLowerCase().startsWith('cid:')) {
           const url = opts.cidMap!.get(normalizeCid(v.slice(4)));
-          if (url) el.setAttribute(attr, url);
+          if (url) {
+            el.setAttribute(attr, url);
+            inlineUrls.add(url);
+          }
         }
       }
     });
@@ -227,10 +245,12 @@ export function buildMailSrcDoc(html: string, opts: MailDocOptions): string {
 
   wrapEmoji(doc, 'tellr-emoji');
 
-  const imgSrc = opts.allowRemote ? "'self' data: blob: https: http:" : "'self' data: blob:";
+  // Von der eigenen Origin nur die hier eingesetzten Inline-Anlagen, nicht 'self': Eine Mail könnte sonst per Bildverweis
+  // beliebige Tellr-Adressen mit dem Sitzungs-Cookie abrufen lassen, auch bei gesperrten externen Inhalten
+  const imgSrc = `${cspSources(inlineUrls)} data: blob:${opts.allowRemote ? ' https: http:' : ''}`.trim();
   const styleSrc = opts.allowRemote ? "'unsafe-inline' https: http:" : "'unsafe-inline'";
-  // 'self' für die mitgelieferte Emoji-Schrift
-  const fontSrc = opts.allowRemote ? "'self' data: https:" : "'self' data:";
+  // Dazu die mitgelieferte Emoji-Schrift
+  const fontSrc = `${cspSources(EMOJI_FONT_URLS)} data:${opts.allowRemote ? ' https:' : ''}`.trim();
   const csp = `default-src 'none'; img-src ${imgSrc}; style-src ${styleSrc}; font-src ${fontSrc}; media-src ${imgSrc};`;
 
   const head = doc.head;

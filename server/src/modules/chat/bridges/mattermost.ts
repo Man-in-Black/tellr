@@ -24,7 +24,9 @@ import { randomId } from '../../../core/crypto.js';
 import { AppError, AuthError, BadRequestError, HttpError, NotFoundError } from '../../../core/errors.js';
 import { apiFetch, type RequestOptions } from '../../../core/http.js';
 import { assertHostAllowed, safeFetch, safeLookup } from '../../../core/safe-fetch.js';
+import { cutText } from '../../../core/text.js';
 import {
+  MessageCache,
   BridgeBase,
   backoffMs,
   CHAT_FILE_MAX_BYTES,
@@ -108,6 +110,49 @@ interface MmPost {
   props?: Record<string, unknown>;
   file_ids?: string[];
   metadata?: { files?: MmFile[]; reactions?: MmReaction[] };
+}
+
+/** Reaktionen je Beitrag und verschiedene Emojis (Fremddaten) */
+const MAX_REACTIONS = 5_000;
+const MAX_REACTION_EMOJIS = 100;
+
+/** Nur die Felder, die Tellr braucht – Beiträge fremder Server können beliebige weitere enthalten */
+function slimPost(p: MmPost): MmPost {
+  const x = p.props && typeof p.props === 'object' ? p.props : {};
+  const props: Record<string, unknown> = {};
+  for (const k of ['start_at', 'end_at', 'from_webhook', 'from_bot'] as const) {
+    const v = x[k];
+    if (typeof v === 'number' || typeof v === 'boolean') props[k] = v;
+    else if (typeof v === 'string') props[k] = v.slice(0, 50);
+  }
+  for (const k of ['title', 'override_username'] as const) if (typeof x[k] === 'string') props[k] = cutText(x[k], 300);
+  for (const k of ['participants', 'attendees'] as const) {
+    if (Array.isArray(x[k])) props[k] = (x[k] as unknown[]).filter((v) => typeof v === 'string').slice(0, 1000).map((v) => cutText(v, 100));
+  }
+  if (Array.isArray(x.attachments)) props.attachments = x.attachments.slice(0, 50);
+  const files = Array.isArray(p.metadata?.files) ? p.metadata.files.slice(0, 100).filter((f) => !!f && typeof f === 'object') : undefined;
+  const reactions = Array.isArray(p.metadata?.reactions) ? p.metadata.reactions.slice(0, MAX_REACTIONS).filter((r) => !!r && typeof r === 'object') : undefined;
+  return {
+    id: p.id,
+    create_at: p.create_at,
+    edit_at: p.edit_at,
+    delete_at: p.delete_at,
+    user_id: p.user_id,
+    channel_id: p.channel_id,
+    root_id: p.root_id,
+    message: cutText(p.message, BRIDGE_TEXT_MAX),
+    type: cutText(p.type, 100),
+    props,
+    ...(Array.isArray(p.file_ids) ? { file_ids: p.file_ids.slice(0, 100) } : {}),
+    ...(files || reactions
+      ? {
+          metadata: {
+            ...(files ? { files: files.map((f) => ({ id: f.id, name: cutText(f.name, 500), size: f.size, mime_type: cutText(f.mime_type, 200) || undefined })) } : {}),
+            ...(reactions ? { reactions: reactions.map((r) => ({ user_id: r.user_id, post_id: r.post_id, emoji_name: cutText(r.emoji_name, 100) })) } : {}),
+          },
+        }
+      : {}),
+  };
 }
 
 interface MmPostList {
@@ -324,8 +369,8 @@ export class MattermostBridge extends BridgeBase implements ChatBridge {
   private statuses = new Map<string, string>();
   private teams: MmTeam[] | null = null;
   private channels = new Map<string, MmChannel>();
-  private posts = new Map<string, MmPost>();
-  private lastPosts = new Map<string, { at: number; post: MmPost | null }>();
+  private posts = new MessageCache<MmPost>(POST_CACHE);
+  private lastPosts = new MessageCache<{ at: number; post: MmPost | null }>(10_000);
   private ws: WebSocket | null = null;
   private wsSeq = 1;
   private stopped = true;
@@ -401,9 +446,7 @@ export class MattermostBridge extends BridgeBase implements ChatBridge {
   /* ─────────── Caches ─────────── */
 
   private rememberPost(p: MmPost) {
-    this.posts.delete(p.id);
-    this.posts.set(p.id, p);
-    if (this.posts.size > POST_CACHE) this.posts.delete(this.posts.keys().next().value!);
+    if (!this.stopped) this.posts.set(p.id, slimPost(p));
   }
 
   private async ensureUsers(ids: Iterable<string>) {
@@ -651,14 +694,15 @@ export class MattermostBridge extends BridgeBase implements ChatBridge {
     const system = p.type.startsWith('system_');
     const deleted = p.delete_at > 0;
     const call = deleted ? null : this.callInfo(p);
-    const reactions: ChatReaction[] = [];
-    for (const r of p.metadata?.reactions ?? []) {
+    const byEmoji = new Map<string, ChatReaction>();
+    for (const r of (p.metadata?.reactions ?? []).slice(0, MAX_REACTIONS)) {
       const emoji = emojiFromName(r.emoji_name);
       const uid = this.uid(r.user_id)!;
-      const existing = reactions.find((x) => x.emoji === emoji);
+      const existing = byEmoji.get(emoji);
       if (existing) existing.userIds.push(uid);
-      else reactions.push({ emoji, userIds: [uid] });
+      else if (byEmoji.size < MAX_REACTION_EMOJIS) byEmoji.set(emoji, { emoji, userIds: [uid] });
     }
+    const reactions = [...byEmoji.values()];
     let replyTo: ChatMessage['replyTo'] = null;
     if (p.root_id) {
       const root = this.posts.get(p.root_id);
@@ -768,7 +812,7 @@ export class MattermostBridge extends BridgeBase implements ChatBridge {
       for (const p of Object.values(list!.posts)) this.rememberPost(p);
       await this.ensureUsers([post.user_id]);
     }
-    this.lastPosts.set(ch.id, { at: ch.last_post_at, post: post ?? null });
+    this.lastPosts.set(ch.id, { at: ch.last_post_at, post: post ? slimPost(post) : null });
   }
 
   /* ─────────── Unterhaltungen ─────────── */
@@ -855,12 +899,14 @@ export class MattermostBridge extends BridgeBase implements ChatBridge {
     );
     const multi = teams.length > 1;
     const out: ChatCategory[] = [];
-    const shared = new Map<string, ChatCategory>();
+    // Zusammengefasste Abschnitte: Unterhaltungen als Set sammeln, am Ende übernehmen
+    const shared = new Map<string, { cat: ChatCategory; ids: Set<string> }>();
     for (const entry of lists) {
       if (!entry?.list?.categories) continue;
       const byId = new Map(entry.list.categories.map((c) => [c.id, c]));
-      const ordered = (entry.list.order ?? []).map((id) => byId.get(id)).filter((c): c is MmCategory => !!c);
-      for (const c of entry.list.categories) if (!ordered.includes(c)) ordered.push(c);
+      // Set: jede Kategorie einmal, zuerst in der Reihenfolge des Servers
+      const ordered = new Set((entry.list.order ?? []).map((id) => byId.get(id)).filter((c): c is MmCategory => !!c));
+      for (const c of entry.list.categories) ordered.add(c);
       for (const c of ordered) {
         const kind: ChatCategory['kind'] =
           c.type === 'favorites' ? 'favorites' : c.type === 'direct_messages' ? 'direct' : c.type === 'channels' ? 'channels' : 'custom';
@@ -868,7 +914,7 @@ export class MattermostBridge extends BridgeBase implements ChatBridge {
         const merge = kind === 'favorites' || kind === 'direct';
         const existing = merge ? shared.get(kind) : undefined;
         if (existing) {
-          for (const id of ids) if (!existing.conversationIds.includes(id)) existing.conversationIds.push(id);
+          for (const id of ids) existing.ids.add(id);
           continue;
         }
         const sorting: ChatCategory['sorting'] =
@@ -883,10 +929,11 @@ export class MattermostBridge extends BridgeBase implements ChatBridge {
           collapsed: !!c.collapsed,
           conversationIds: ids,
         };
-        if (merge) shared.set(kind, cat);
+        if (merge) shared.set(kind, { cat, ids: new Set(ids) });
         out.push(cat);
       }
     }
+    for (const { cat, ids } of shared.values()) cat.conversationIds = [...ids];
     return out;
   }
 
@@ -897,7 +944,8 @@ export class MattermostBridge extends BridgeBase implements ChatBridge {
       query: { per_page: opts.limit, before: opts.beforeId },
     });
     for (const p of Object.values(list.posts)) this.rememberPost(p);
-    const posts = list.order.map((id) => list.posts[id]).filter((p): p is MmPost => !!p);
+    // Nicht mehr als angefragt umwandeln – auch wenn der Server Einträge wiederholt
+    const posts = [...new Set(list.order)].slice(0, opts.limit).map((id) => list.posts[id]).filter((p): p is MmPost => !!p);
     await this.ensureUsers(Object.values(list.posts).map((p) => p.user_id));
     return { items: posts.reverse().map((p) => this.toMessage(p)), hasMore: list.order.length >= opts.limit };
   }
@@ -946,7 +994,7 @@ export class MattermostBridge extends BridgeBase implements ChatBridge {
       retries: 0,
     });
     this.rememberPost(post);
-    this.lastPosts.set(remoteId, { at: post.create_at, post });
+    this.lastPosts.set(remoteId, { at: post.create_at, post: slimPost(post) });
     return this.toMessage(post);
   }
 
@@ -1134,6 +1182,8 @@ export class MattermostBridge extends BridgeBase implements ChatBridge {
       /* egal */
     }
     this.ws = null;
+    this.posts.clear();
+    this.lastPosts.clear();
   }
 
   private scheduleReconnect(reason?: string) {
@@ -1203,6 +1253,7 @@ export class MattermostBridge extends BridgeBase implements ChatBridge {
       this.pingTimer.unref();
     });
     ws.addEventListener('message', (ev) => {
+      if (this.stopped) return; // getrennt, aber der Server hat das Schließen noch nicht bestätigt
       this.lastFrame = Date.now();
       // Fremder Server: jede Nachricht kann beliebig sein (null, Zahl, Array …). Fehler hier würden als
       // uncaughtException den ganzen Prozess beenden – deshalb vollständig abgesichert.
@@ -1242,7 +1293,7 @@ export class MattermostBridge extends BridgeBase implements ChatBridge {
         this.rememberPost(post);
         if (post.root_id && !this.posts.has(post.root_id)) await this.getPost(post.root_id).catch(() => undefined);
         await this.ensureUsers([post.user_id]);
-        this.lastPosts.set(post.channel_id, { at: post.create_at, post });
+        this.lastPosts.set(post.channel_id, { at: post.create_at, post: slimPost(post) });
         const message = this.toMessage(post);
         if (!this.channels.has(post.channel_id)) this.host.publish({ type: 'chat.conversation', conversationId: message.conversationId });
         this.host.publish({ type: 'chat.message', conversationId: message.conversationId, message });

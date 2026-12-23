@@ -59,7 +59,7 @@ export function AddAccountDialog({ open, onClose }: { open: boolean; onClose: ()
     if (!emailValue.includes('@')) return;
     setAuto({ state: 'loading' });
     try {
-      const r = await api<AutoconfigResult>('/imap/autoconfig', { query: { email: emailValue } });
+      const r = await api<AutoconfigResult>('/imap/autoconfig', { method: 'POST', body: { email: emailValue } });
       if (r.found && r.values) {
         setValues((v) => {
           const next = { ...v };

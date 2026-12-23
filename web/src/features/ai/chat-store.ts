@@ -52,6 +52,8 @@ export interface AiChatSession {
   searchMailbox: boolean;
   /** Eingeschaltete Wissensquellen (IDs: Wiki, Notizen, Team-Chat, Aufgaben, Kalender …) */
   knowledgeSources: string[];
+  /** KI-Server, an den der Verlauf ging – der Chat bleibt dort (fehlt vor der ersten Antwort und bei älteren Chats) */
+  serverId?: string;
 }
 
 interface State {
@@ -148,6 +150,7 @@ function toPayload(s: AiChatSession) {
     searchKnowledge: s.knowledgeSources.includes('bookstack'),
     knowledgeSources: s.knowledgeSources,
     model: state.model,
+    serverId: s.serverId ?? null,
     messages: s.messages.map(({ id, role, content, sources, searchQuery, knowledge, knowledgeQuery, error }) => ({
       id,
       role,
@@ -211,7 +214,7 @@ function fromRecord(r: AiChatRecord, target?: AiChatTarget): AiChatSession {
     ? { context: r.context, key: r.contextKey ?? `chat|${r.id}`, replyTo: r.replyRef ? { ref: r.replyRef } : undefined }
     : null;
   const messages = r.messages.map((m) => ({ ...m }));
-  lastSaved.set(r.id, JSON.stringify(toPayload({ id: r.id, title: r.title, titleManual: !!r.titleManual, target: stored, messages, searchMailbox: r.searchMailbox, knowledgeSources: recordSources(r) })));
+  lastSaved.set(r.id, JSON.stringify(toPayload({ id: r.id, title: r.title, titleManual: !!r.titleManual, target: stored, messages, searchMailbox: r.searchMailbox, knowledgeSources: recordSources(r), serverId: r.serverId ?? undefined })));
   return {
     id: r.id,
     title: r.title,
@@ -221,6 +224,7 @@ function fromRecord(r: AiChatRecord, target?: AiChatTarget): AiChatSession {
     messages,
     searchMailbox: r.searchMailbox,
     knowledgeSources: recordSources(r),
+    serverId: r.serverId ?? undefined,
   };
 }
 
@@ -340,6 +344,12 @@ export function resetAiChat(keepContext = true) {
 
 /** Kontext entfernen → der Chat wird zum globalen Chat (Verlauf bleibt) */
 export function dropAiChatContext() {
+  // Älterer Chat ohne vermerkten KI-Server: Ohne Kontext wüsste niemand mehr, wohin der Verlauf gehen darf → neuer Chat
+  if (state.session.messages.length && !state.session.serverId) {
+    resetAiChat(false);
+    toast.info('Neuer Chat begonnen', { description: 'Der bisherige bleibt mit seinem Kontext unter „Gespeicherte Chats“.' });
+    return;
+  }
   set({ session: { ...state.session, target: null } });
 }
 
@@ -445,6 +455,8 @@ export async function sendAiChat(text: string | undefined, opts: { model?: strin
     model: state.model || opts.model,
     // Kontext (Mail, Verlauf, Briefing) bestimmt das Postfach und damit den KI-Server
     contextKey: session.target?.key,
+    // Der Verlauf bleibt bei dem KI-Server, an den er schon ging
+    serverId: session.serverId,
   };
 
   try {
@@ -452,6 +464,9 @@ export async function sendAiChat(text: string | undefined, opts: { model?: strin
       request,
       (e) => {
         switch (e.t) {
+          case 'server':
+            if (state.session.id === sid && state.session.serverId !== e.id) set({ session: { ...state.session, serverId: e.id } });
+            break;
           case 'status':
             patchMessage(sid, answer.id, (m) => ({ ...m, status: e.text }));
             break;

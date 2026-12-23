@@ -69,6 +69,8 @@ export interface UserRow {
   invited_by: string | null;
   /** 1 = E-Mail-Adresse selbst gewählt (Registrierung/Profil), nicht von der Administration gesetzt */
   email_self_set: number;
+  /** Nur Gäste: Adresse, an die Tellr über das Postfach anderer schreiben darf (Einladung bzw. von der Administration gesetzt) */
+  guest_mail_address: string | null;
   /** Mandant (Standard "default") */
   tenant_id: string;
 }
@@ -219,7 +221,7 @@ export const users = {
       const exists = db.prepare('SELECT 1 FROM users WHERE email = ?').get(input.email.trim());
       if (exists) throw new AppError(409, 'exists', 'Ein Benutzer mit dieser E-Mail existiert bereits');
       db.prepare(
-        'INSERT INTO users (id, email, name, password_hash, is_admin, must_change_password, is_guest, invited_by, email_self_set, tenant_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO users (id, email, name, password_hash, is_admin, must_change_password, is_guest, invited_by, email_self_set, guest_mail_address, tenant_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       ).run(
         id,
         input.email.trim(),
@@ -230,6 +232,7 @@ export const users = {
         input.isGuest ? 1 : 0,
         input.isGuest ? (input.invitedBy ?? null) : null,
         input.emailSelfSet ? 1 : 0,
+        input.isGuest ? input.email.trim() : null,
         tenantId,
       );
     })();
@@ -398,15 +401,24 @@ export const users = {
           ? 1
           : 0
         : r.email_self_set;
+    // Mails an Gäste gehen über das Postfach anderer: eine vom Gast selbst geänderte Adresse zählt erst, wenn die
+    // Administration sie setzt oder bestätigt (sonst schriebe das Postfach des Einladenden an beliebige Adressen)
+    const email = patch.email?.trim() || r.email;
+    const guestMail = !guest
+      ? null
+      : patch.confirmEmail || (emailChanged && patch.emailSelfSet === false) || (!r.is_guest && !emailSelfSet)
+        ? email
+        : r.guest_mail_address;
     getDb()
-      .prepare('UPDATE users SET name = ?, email = ?, is_admin = ?, disabled = ?, is_guest = ?, email_self_set = ? WHERE id = ?')
+      .prepare('UPDATE users SET name = ?, email = ?, is_admin = ?, disabled = ?, is_guest = ?, email_self_set = ?, guest_mail_address = ? WHERE id = ?')
       .run(
         (patch.name !== undefined ? cleanDisplayName(patch.name) : '') || r.name,
-        patch.email?.trim() || r.email,
+        email,
         admin,
         patch.disabled === undefined ? r.disabled : patch.disabled ? 1 : 0,
         guest,
         emailSelfSet,
+        guestMail,
         id,
       );
     // Rechte ändern sich → neu anmelden lassen, damit die Oberfläche passt
@@ -735,8 +747,10 @@ export const loginGuard = {
   keyForEmail: (email: string) => `mail:${emailKey(email)}`,
   /** Anmeldung von einem bekannten Gerät (gültiges Geräte-Cookie) – eigene Sperre je Gerät */
   keyForDevice: (userId: string, deviceId: string) => `device:${userId}:${deviceId}`,
-  /** Erneute Passwort-/2FA-Prüfung innerhalb einer Sitzung */
+  /** Erneute Passwortprüfung innerhalb einer Sitzung */
   keyForReauth: (userId: string) => `reauth:${userId}`,
+  /** Falsche 2FA-Codes innerhalb einer Sitzung – eigener Zähler, den ein richtiges Passwort nicht zurücksetzt */
+  keyForReauthCode: (userId: string) => `reauth2fa:${userId}`,
 
   /** Verbleibende Sperrzeit in Sekunden (0 = nicht gesperrt) */
   lockedFor(key: string): number {
@@ -786,8 +800,8 @@ export const loginGuard = {
   /** Administration hebt alle Anmeldesperren eines Kontos auf (Konto, E-Mail, Geräte, erneute Prüfung) */
   unlockUser(userId: string, email: string) {
     getDb()
-      .prepare(`DELETE FROM auth_failures WHERE key IN (?, ?, ?) OR key LIKE ? ESCAPE '\\'`)
-      .run(this.keyForUser(userId), this.keyForEmail(email), this.keyForReauth(userId), `device:${userId.replace(/[\\%_]/g, '\\$&')}:%`);
+      .prepare(`DELETE FROM auth_failures WHERE key IN (?, ?, ?, ?) OR key LIKE ? ESCAPE '\\'`)
+      .run(this.keyForUser(userId), this.keyForEmail(email), this.keyForReauth(userId), this.keyForReauthCode(userId), `device:${userId.replace(/[\\%_]/g, '\\$&')}:%`);
     loginMailLimit.clear(email);
   },
 
@@ -800,14 +814,14 @@ export const loginGuard = {
 };
 
 /**
- * Erneute Prüfung innerhalb einer Sitzung (Passwort, 2FA-Code): Fehlversuche je Konto unter reauth:<id> –
+ * Erneute Prüfung innerhalb einer Sitzung: falsche Passwörter je Konto unter reauth:<id> –
  * getrennt von der Anmeldesperre, damit weder Fremde über falsche Logins die Passwortänderung blockieren
  * noch eine übernommene Sitzung die Anmeldung des Kontos sperrt.
  */
 export const reauthGuard = {
   assertNotLocked(userId: string) {
     const sec = loginGuard.lockedFor(loginGuard.keyForReauth(userId));
-    if (sec > 0) throw lockedError(sec, 'falsche Passwort- bzw. Code-Eingaben');
+    if (sec > 0) throw lockedError(sec, 'falsche Passwort-Eingaben');
   },
   fail(userId: string) {
     const locked = loginGuard.fail(loginGuard.keyForReauth(userId));
@@ -815,6 +829,25 @@ export const reauthGuard = {
   },
   reset(userId: string) {
     loginGuard.reset(loginGuard.keyForReauth(userId));
+  },
+};
+
+/**
+ * Falsche 2FA-Codes innerhalb einer Sitzung (2FA abschalten, neue Wiederherstellungscodes): eigener Zähler, den nur ein
+ * gültiger Code, die Zeit oder die Administration zurücksetzt. Gemeinsam mit dem Passwort gezählt, könnte jemand mit
+ * übernommener Sitzung und bekanntem Passwort nach jedem neunten Fehlversuch das Passwort bestätigen und weiterraten.
+ */
+export const reauthCodeGuard = {
+  assertNotLocked(userId: string) {
+    const sec = loginGuard.lockedFor(loginGuard.keyForReauthCode(userId));
+    if (sec > 0) throw lockedError(sec, 'falsche Code-Eingaben');
+  },
+  fail(userId: string) {
+    const locked = loginGuard.fail(loginGuard.keyForReauthCode(userId));
+    if (locked) audit.log('auth.reauth_locked', { actorId: userId, userId, details: { seconds: locked, secondFactor: true } });
+  },
+  reset(userId: string) {
+    loginGuard.reset(loginGuard.keyForReauthCode(userId));
   },
 };
 
@@ -943,12 +976,15 @@ export const deviceCookie = {
     return e.stamp.length === want.length && crypto.timingSafeEqual(Buffer.from(e.stamp), Buffer.from(want)) ? e.deviceId : null;
   },
 
-  /** Nach erfolgreicher Anmeldung: neuen Eintrag für das Konto (ersetzt einen alten), andere Konten bleiben */
-  issue(req: FastifyRequest, reply: FastifyReply, userId: string) {
+  /**
+   * Nach erfolgreicher Anmeldung: neuen Eintrag für das Konto (ersetzt einen alten), andere Konten bleiben.
+   * deviceId: bisherige Geräte-ID behalten (Passwortwechsel) – daran hängt der Zähler der Fehlversuche.
+   */
+  issue(req: FastifyRequest, reply: FastifyReply, userId: string, deviceId = randomId(18)) {
     const r = row(userId);
     if (!r) return;
     const entries = this.read(req).filter((e) => e.userId !== userId);
-    entries.unshift({ userId, deviceId: randomId(18), issuedSec: Math.floor(Date.now() / 1000), stamp: devicePasswordStamp(r.password_hash) });
+    entries.unshift({ userId, deviceId, issuedSec: Math.floor(Date.now() / 1000), stamp: devicePasswordStamp(r.password_hash) });
     const value = entries
       .slice(0, DEVICE_MAX_ENTRIES)
       .map((e) => `${e.userId}:${e.deviceId}:${e.issuedSec.toString(36)}${e.stamp ? `:${e.stamp}` : ''}`)

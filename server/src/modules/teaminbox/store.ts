@@ -111,7 +111,9 @@ export const MAX_KEY = 1000;
 
 /** Message-ID normalisieren: ohne Leerraum, immer in spitzen Klammern */
 export function normalizeMessageId(raw: string | null | undefined): string | null {
-  const v = (raw ?? '').trim().replace(/^<+|>+$/g, '').trim();
+  const s = (raw ?? '').trim();
+  if (s.length > MAX_KEY) return null; // vor dem Regex: />+$/ ist bei vielen „>“ quadratisch
+  const v = s.replace(/^<+|>+$/g, '').trim();
   if (!v || /\s/.test(v) || v.length > MAX_KEY - 2) return null;
   return `<${v}>`;
 }

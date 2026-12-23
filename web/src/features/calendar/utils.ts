@@ -82,8 +82,8 @@ export function meetingLabel(provider?: string): string {
   return 'Online-Meeting';
 }
 
-/** Link zu einem Tellr-Anruf dieses Servers (/join/…) */
-const JOIN_LINK = /https?:\/\/[^\s<>"')\]]+\/join\/[\w-]{16,64}/g;
+/** Link zu einem Tellr-Anruf dieses Servers (/join/…); Länge begrenzt, sonst quadratisch bei langen Beschreibungen */
+const JOIN_LINK = /https?:\/\/[^\s<>"')\]]{1,300}\/join\/[\w-]{16,64}/g;
 
 /** Pfad im eigenen Tellr (z. B. /join/abc…), wenn der Link auf diesen Server zeigt – sonst null */
 export function tellrJoinPath(url: string): string | null {

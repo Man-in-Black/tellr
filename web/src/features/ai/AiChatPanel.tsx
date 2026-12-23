@@ -87,8 +87,10 @@ export default function AiChatPanel() {
   // KI-Server und Modelle passend zum Kontext (Postfach der Mail bzw. des Termins, sonst der eigene Server)
   const contextKey = session.target?.key;
   const status = useQuery({
-    queryKey: ['ai', 'status', contextKey ?? ''],
-    queryFn: () => api<AiStatus>(contextKey ? `/ai/status?${new URLSearchParams({ contextKey }).toString()}` : '/ai/status'),
+    queryKey: ['ai', 'status', contextKey ?? '', session.serverId ?? ''],
+    queryFn: () => api<AiStatus>('/ai/status', { query: { contextKey, server: session.serverId } }),
+    // Mit der ersten Antwort kommt die Server-ID dazu: Auswahl bis zum neuen Status stehen lassen (nur beim selben Kontext)
+    placeholderData: (prev, q) => (q?.queryKey[2] === (contextKey ?? '') ? prev : undefined),
     staleTime: 60_000,
   });
   const models = status.data?.models ?? [];

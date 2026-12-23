@@ -294,7 +294,9 @@ Wahl des Postfachs → Wahl des Benutzers → Standard. Inhalte eines Postfachs 
 an dessen Server: Aktionen, Antwortvorschläge, KI-Triage und Briefings nutzen den Server des jeweiligen Kontos,
 und Chat-Suche, Wochenrückblick und Briefing beziehen nur Postfächer desselben Servers ein. Ist der gewählte
 Server nicht (mehr) nutzbar (gelöscht, deaktiviert, nicht mehr zugewiesen), schlägt der Aufruf mit einer
-Meldung fehl – Tellr weicht nie still auf einen anderen Server aus. Fällt ein Server aus, pausiert die KI-Triage
+Meldung fehl – Tellr weicht nie still auf einen anderen Server aus. Dasselbe gilt, wenn das Postfach oder Briefing
+eines Inhalts nicht mehr existiert oder eine Antwort über ein Absenderkonto mit anderem KI-Server läuft als die
+ursprüngliche Mail. Ein begonnener KI-Chat bleibt bei dem Server, an den sein Verlauf ging. Fällt ein Server aus, pausiert die KI-Triage
 nur dessen Postfächer. Die Modellfreigabe unter *KI-Modelle* gilt für den Standard-Server; auf weiteren Servern
 regelt die Zuweisung, wer sie nutzt.
 
@@ -424,8 +426,11 @@ Unterhaltungen und Gruppen, Erwähnungen, Online- und Statusanzeige, Anrufe, Gru
 Stammdaten der Zeiterfassung (Kunden, Projekte, Tätigkeiten) sind je Mandant getrennt – jeweils serverseitig.
 Neue Benutzer landen im Mandanten ihrer E-Mail-Domain, wenn die Adresse bestätigt ist (von einem Super-Admin
 angelegt oder per SSO mit `email_verified`); selbst registrierte Konten kommen in den Standardmandanten, Gäste in den
-Mandanten der einladenden Person. Super-Admins verschieben Benutzer unter *Admin → Benutzer*. Bestehende Gruppen
-bleiben nach einem Verschieben für ihre Mitglieder nutzbar, Direktnachrichten über Mandantengrenzen nur noch lesbar.
+Mandanten der einladenden Person. Super-Admins verschieben Benutzer unter *Admin → Benutzer*;
+dabei werden Gruppen des alten Mandanten gelöst und persönlich zugewiesene Dienste, Nebenstellen und fremde Postfächer
+entzogen (abwählbar mit „Direkte Zuweisungen behalten“, z. B. wenn ein ganzes Team umzieht). Bestehende Gruppen
+bleiben nach einem Verschieben für ihre Mitglieder nutzbar (neue Mitglieder kommen nur aus dem Mandanten der Gruppe),
+Direktnachrichten über Mandantengrenzen nur noch lesbar.
 
 Die Berechtigung **Mandanten-Admin** (über *Admin → Rollen*) erlaubt, die Benutzer des eigenen Mandanten zu
 verwalten – anlegen und einladen, sperren, Passwort und 2FA zurücksetzen, Rollen vergeben, deren Rechte man selbst
@@ -711,6 +716,8 @@ Office-Dateien (DOCX, XLSX, PPTX, ODT, ODS, ODP u. a.) aus den verbundenen Cloud
 Editor, **„Gemeinsam bearbeiten“** gibt das Dokument Personen der eigenen Organisation frei. Sie bekommen eine
 Benachrichtigung und arbeiten in derselben Sitzung mit (Cursor, Änderungen in Echtzeit). Gespeichert wird automatisch
 zurück in den Speicher dessen, der das Dokument geöffnet hat – die anderen bekommen keinen Zugriff auf diesen Speicher.
+Freigaben an Personen und Unterhaltungen lassen sich dort auch wieder entfernen; wer danach keinen Zugriff mehr hat, dessen
+Editor schließt sich. Wird der Besitzer gesperrt, ruht das Dokument für alle.
 
 Technisch ist Tellr der **WOPI-Host**: Collabora holt die Datei über `/api/office/wopi/…` mit einem kurzlebigen,
 signierten Token (an Person und Dokument gebunden, Berechtigung wird bei jedem Aufruf neu geprüft) und schreibt sie dort

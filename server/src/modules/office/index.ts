@@ -5,6 +5,7 @@
  *  - POST /api/office/open: Datei aus einem eigenen Konto öffnen → Tellr-Kennung des Dokuments
  *  - GET  /api/office/files/:id/session: Zugriffstoken + Editor-Adresse für die Editor-Seite
  *  - PUT  /api/office/files/:id/grants: Besitzer gibt das Dokument Kolleginnen und Kollegen (gleicher Mandant) frei
+ *  - DELETE /api/office/files/:id/chat/:conversationId: Freigabe an eine Unterhaltung zurückziehen
  *  - POST /api/office/files/:id/close: Besitzer beendet die Bearbeitung → bei allen anderen schließt das Dokument mit Hinweis
  *  - POST /api/office/view/mail: Mail-Anhang nur ansehen (Lesemodus, ohne Download und ohne Kopie im Cloud-Speicher)
  *  - /api/office/wopi/files/:id[/contents]: WOPI-Aufrufe von Collabora (eigene Token-Prüfung, kein Login)
@@ -19,7 +20,7 @@
  */
 import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import type { ChatMessage, OfficeCapabilities, OfficeDocument, OfficeOpenResult, OfficeParticipant, OfficeSession, OfficeTestResult, OfficeViewSession } from '@tellr/shared';
+import type { ChatMessage, OfficeCapabilities, OfficeChatGrant, OfficeDocument, OfficeOpenResult, OfficeParticipant, OfficeSession, OfficeTestResult, OfficeViewSession } from '@tellr/shared';
 import { config } from '../../config.js';
 import { audit } from '../../core/audit.js';
 import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
@@ -64,15 +65,48 @@ function chatMember(conversationId: string, userId: string): boolean {
  *  - Mitglied einer Unterhaltung, in die das Dokument geteilt wurde (wer die Gruppe verlässt, verliert den Zugriff),
  *  - Teilnehmer eines laufenden Anrufs, in dem es geöffnet wurde (nur während der Teilnahme),
  *  - Person aus dem Mandanten des Besitzers, wenn der Besitzer den Link freigegeben hat.
+ *
+ * Gilt für jeden Aufruf neu: Persönliche Freigaben und Direktnachrichten zählen nur im selben Mandanten (auch nach einem
+ * Umzug), Gruppen für ihre Mitglieder. Ist der Besitzer gesperrt oder Gast, ruht das Dokument für alle – gelesen und
+ * geschrieben wird ja mit seinen Zugangsdaten.
  */
 function mayEdit(userId: string, file: OfficeFile): boolean {
   const u = users.row(userId);
   if (!u || u.disabled || u.is_guest) return false;
-  if (file.owner_id === userId || officeStore.hasGrant(file.id, userId)) return true;
-  if (file.link_access && sameTenant(file.owner_id, userId)) return true;
-  if (officeStore.convGrants(file.id).some((c) => chatMember(c, userId))) return true;
+  if (file.owner_id === userId) return true;
+  const owner = users.row(file.owner_id);
+  if (!owner || owner.disabled || owner.is_guest) return false;
+  const same = sameTenant(file.owner_id, userId);
+  if (same && (file.link_access || officeStore.hasGrant(file.id, userId))) return true;
+  if (officeStore.convGrants(file.id).some((c) => chatMember(c, userId) && (same || chatStore.conversationRow(c).kind === 'group'))) return true;
   if (moduleActive('meet') && officeStore.callGrants(file.id).some((c) => meetCalls.isParticipant(c, userId))) return true;
   return false;
+}
+
+/** Nach dem Entzug einer Freigabe: Wer das Dokument noch offen hat, es aber nicht mehr darf, dessen Editor schließt sich */
+function closeForRevoked(file: OfficeFile, byName: string) {
+  const current = officeStore.get(file.id);
+  const set = openers.get(file.id);
+  if (!current || !set) return;
+  for (const id of [...set]) {
+    if (mayEdit(id, current)) continue;
+    set.delete(id);
+    ctxRef!.bus.publish(id, { type: 'office.closed', fileId: file.id, name: file.name, byName });
+  }
+}
+
+/** Unterhaltungen, in die der Besitzer das Dokument geteilt hat (gelöschte fallen weg) */
+function chatGrants(file: OfficeFile): OfficeChatGrant[] {
+  if (!moduleActive('chat')) return [];
+  return officeStore.convGrants(file.id).flatMap((id) => {
+    try {
+      const c = chatStore.conversationRow(id);
+      const others = c.kind === 'direct' ? chatStore.memberIds(id).filter((m) => m !== file.owner_id) : [];
+      return [{ id, name: c.name || others.map((m) => users.get(m)?.name ?? 'Unbekannt').join(', ') || 'Unterhaltung' }];
+    } catch {
+      return [];
+    }
+  });
 }
 
 /** Nur wer das Dokument geöffnet hat (Besitzer), darf es weitergeben */
@@ -134,7 +168,7 @@ function viewAccess(req: WopiRequest): { view: OfficeView; userId: string } {
   if (!userId) throw new AppError(401, 'invalid_token', 'Zugriffstoken ungültig oder abgelaufen');
   const view = officeViews.get(req.params.fileId);
   const u = users.row(userId);
-  if (!view || view.userId !== userId || !u || u.disabled) throw new AppError(401, 'invalid_token', 'Kein Zugriff auf dieses Dokument');
+  if (!view || view.userId !== userId || !u || u.disabled || u.is_guest) throw new AppError(401, 'invalid_token', 'Kein Zugriff auf dieses Dokument');
   return { view, userId };
 }
 
@@ -215,7 +249,9 @@ export default defineModule({
         editorOrigin: new URL(s.url).origin,
         owner: participant(file.owner_id),
         isOwner: file.owner_id === req.user.id,
-        grants: officeStore.grants(file.id).map(participant),
+        // Umgezogene, gesperrte … Personen haben keinen Zugriff mehr – nicht als freigegeben anzeigen
+        grants: officeStore.grants(file.id).filter((id) => mayEdit(id, file)).map(participant),
+        chatGrants: file.owner_id === req.user.id ? chatGrants(file) : [],
         linkAccess: !!file.link_access,
       };
     });
@@ -270,7 +306,7 @@ export default defineModule({
     /** Zuletzt geöffnete eigene und mir freigegebene Dokumente (Auswahl im Anruf) */
     app.get('/files', async (req): Promise<OfficeDocument[]> => {
       requireOffice();
-      return officeStore.recent(req.user.id).map((f) => ({ fileId: f.id, name: f.name, isOwner: f.owner_id === req.user.id, updatedAt: f.updated_at }));
+      return officeStore.recent(req.user.id).filter((f) => mayEdit(req.user.id, f)).map((f) => ({ fileId: f.id, name: f.name, isOwner: f.owner_id === req.user.id, updatedAt: f.updated_at }));
     });
 
     /** Link-Freigabe: alle aus dem eigenen Mandanten dürfen über den Link mitbearbeiten (z. B. für Mattermost/Teams) */
@@ -279,6 +315,7 @@ export default defineModule({
       const file = requireOwner(req.user.id, req.params.fileId);
       const { enabled } = parse(z.object({ enabled: z.boolean() }), req.body);
       officeStore.setLinkAccess(file.id, enabled);
+      closeForRevoked(file, req.user.name);
       audit.log('office.link_access', { req, details: { fileId: file.id, name: file.name, enabled } });
       return { linkAccess: enabled };
     });
@@ -304,6 +341,16 @@ export default defineModule({
       return { ok: true };
     });
 
+    /** Teilen in eine Unterhaltung zurückziehen (die Karte im Verlauf bleibt, öffnet aber nichts mehr) */
+    app.delete<{ Params: { fileId: string; conversationId: string } }>('/files/:fileId/chat/:conversationId', async (req) => {
+      requireOffice();
+      const file = requireOwner(req.user.id, req.params.fileId);
+      if (!officeStore.removeConvGrant(file.id, req.params.conversationId)) throw new NotFoundError('Freigabe');
+      closeForRevoked(file, req.user.name);
+      audit.log('office.unshared_chat', { req, details: { fileId: file.id, name: file.name, conversationId: req.params.conversationId } });
+      return { chatGrants: chatGrants(file) };
+    });
+
     /** Im laufenden Anruf öffnen: Alle Tellr-Teilnehmenden dürfen mitbearbeiten, solange sie im Anruf sind */
     app.post<{ Params: { fileId: string } }>('/files/:fileId/call', async (req) => {
       requireOffice();
@@ -326,6 +373,7 @@ export default defineModule({
         if (!u || u.disabled || u.is_guest || !sameTenant(file.owner_id, id)) throw new BadRequestError('Freigabe nur für aktive Benutzer der eigenen Organisation');
       }
       const added = officeStore.setGrants(file.id, ids, req.user.id);
+      closeForRevoked(file, req.user.name);
       audit.log('office.grants_updated', { req, details: { fileId: file.id, name: file.name, count: ids.length } });
       const byName = req.user.name;
       for (const id of added) {
@@ -354,10 +402,14 @@ export default defineModule({
 
     type WopiReq = { Params: { fileId: string }; Querystring: { access_token?: string } };
     const wopi = { logLevel: 'warn' as const, config: { ownAuth: true, rateLimit: { max: 3000, timeWindow: '1 minute' } } };
+    // Token schon vor dem Einlesen prüfen – sonst puffert der Server große Anfragen ohne Anmeldung. Nur PutFile nimmt
+    // Dateien an, alle übrigen Aufrufe haben keinen nennenswerten Inhalt. (preParsing: nach dem Rate-Limit, vor dem Lesen)
+    const fileRoute = { ...wopi, bodyLimit: 64 * 1024, preParsing: async (req: FastifyRequest) => void wopiAccess(req as WopiRequest) };
+    const viewRoute = { ...wopi, bodyLimit: 64 * 1024, preParsing: async (req: FastifyRequest) => void viewAccess(req as WopiRequest) };
     const publicOrigin = () => new URL(config.publicUrl).origin;
 
     /** CheckFileInfo */
-    app.get<WopiReq>('/wopi/files/:fileId', wopi, async (req) => {
+    app.get<WopiReq>('/wopi/files/:fileId', fileRoute, async (req) => {
       const { file, userId } = wopiAccess(req);
       const storage = ownerStorage(file);
       if (!storage.stat) throw new AppError(501, 'not_supported', 'Speicher ohne Dateiinformationen');
@@ -384,7 +436,7 @@ export default defineModule({
     });
 
     /** GetFile */
-    app.get<WopiReq>('/wopi/files/:fileId/contents', wopi, async (req, reply) => {
+    app.get<WopiReq>('/wopi/files/:fileId/contents', fileRoute, async (req, reply) => {
       const { file } = wopiAccess(req);
       const storage = ownerStorage(file);
       const content = await asOwner(file, () => storage.download(file.item_id));
@@ -395,7 +447,7 @@ export default defineModule({
      * PutFile – mit Konfliktprüfung: Hat jemand die Datei außerhalb geändert, fragt Collabora nach (Statuscode 1010).
      * Protokolliert mit „info“ (nicht „warn“ wie die übrigen WOPI-Routen), damit jedes Speichern im Log steht.
      */
-    app.post<WopiReq>('/wopi/files/:fileId/contents', { ...wopi, logLevel: 'info', bodyLimit }, async (req, reply) => {
+    app.post<WopiReq>('/wopi/files/:fileId/contents', { ...fileRoute, logLevel: 'info', bodyLimit }, async (req, reply) => {
       const { file, userId } = wopiAccess(req);
       const override = String(req.headers['x-wopi-override'] ?? 'PUT').toUpperCase();
       if (override !== 'PUT') throw new AppError(501, 'not_supported', `WOPI-Operation ${override} wird nicht unterstützt`);
@@ -416,7 +468,7 @@ export default defineModule({
     });
 
     /** Sperren, Umbenennen, „Speichern unter“ – bewusst nicht angeboten (SupportsLocks/UserCanNotWriteRelative) */
-    app.post<WopiReq>('/wopi/files/:fileId', wopi, async (req) => {
+    app.post<WopiReq>('/wopi/files/:fileId', fileRoute, async (req) => {
       wopiAccess(req);
       throw new AppError(501, 'not_supported', 'WOPI-Operation wird nicht unterstützt');
     });
@@ -424,7 +476,7 @@ export default defineModule({
     /* ───────────── Ansichten (nur lesen) ───────────── */
 
     /** CheckFileInfo: kein Schreibrecht – Collabora öffnet im Lesemodus */
-    app.get<WopiReq>('/wopi/views/:fileId', wopi, async (req) => {
+    app.get<WopiReq>('/wopi/views/:fileId', viewRoute, async (req) => {
       const { view, userId } = viewAccess(req);
       return {
         BaseFileName: view.name,
@@ -446,7 +498,7 @@ export default defineModule({
     });
 
     /** GetFile: frisch aus dem Postfach (Rechte der Person, die die Ansicht geöffnet hat) */
-    app.get<WopiReq>('/wopi/views/:fileId/contents', wopi, async (req, reply) => {
+    app.get<WopiReq>('/wopi/views/:fileId/contents', viewRoute, async (req, reply) => {
       const { view } = viewAccess(req);
       const { accountId, folderId, messageId, attachmentId } = view.source;
       const file = await fetchOwner.run(view.userId, () => ctx.mail.getAttachment(view.userId, accountId, folderId, messageId, attachmentId));
@@ -454,11 +506,11 @@ export default defineModule({
     });
 
     /** Speichern, Sperren, Umbenennen – eine Ansicht ist nur zum Lesen */
-    app.post<WopiReq>('/wopi/views/:fileId/contents', wopi, async (req) => {
+    app.post<WopiReq>('/wopi/views/:fileId/contents', viewRoute, async (req) => {
       viewAccess(req);
       throw new AppError(403, 'read_only', 'Dieses Dokument ist nur zum Ansehen geöffnet');
     });
-    app.post<WopiReq>('/wopi/views/:fileId', wopi, async (req) => {
+    app.post<WopiReq>('/wopi/views/:fileId', viewRoute, async (req) => {
       viewAccess(req);
       throw new AppError(501, 'not_supported', 'WOPI-Operation wird nicht unterstützt');
     });

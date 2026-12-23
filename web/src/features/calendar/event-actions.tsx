@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import type { CalendarEvent, EventResponse } from '@tellr/shared';
 import { useConfirm } from '@/components/ui';
 import { errorMessage } from '@/lib/api';
-import { deleteEvent, getEvent, invalidateEvents, respondToEvent } from './api';
+import { deleteEvent, getEvent, invalidateEvents, respondToEvent, withDetails } from './api';
 import { deleteFollowing, followingRule, isFirstOccurrence, isOccurrence, isRecurring, useSeriesScope, type SplitContext } from './series';
 import { formatEventRange, parseEventDate } from './utils';
 
@@ -28,7 +28,14 @@ export function useEventActions() {
    * Bearbeiten – mit der Instanz, dem Serienmaster (ganze Serie) oder, bei „dieser und
    * alle folgenden“, einem Entwurf des neuen Serienteils samt `split`
    */
-  const edit = async (event: CalendarEvent, onEdit: (event: CalendarEvent, split?: SplitContext) => void, opts: Opts = {}) => {
+  const edit = async (listed: CalendarEvent, onEdit: (event: CalendarEvent, split?: SplitContext) => void, opts: Opts = {}) => {
+    let event = listed;
+    try {
+      event = await withDetails(listed);
+    } catch (err) {
+      toast.error(errorMessage(err));
+      return;
+    }
     if (!isOccurrence(event)) return onEdit(event);
     const scope = await askScope('edit', event);
     if (!scope) return;

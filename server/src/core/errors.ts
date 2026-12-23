@@ -65,7 +65,8 @@ const PRIVATE_V6 = /(?<![\w:])\[?(?:::1|f[cd][0-9a-f]{2}(?::[0-9a-f]{0,4}){2,7}|
  * Stacktraces, absolute Dateipfade, interne IP-Adressen, Datenbankmeldungen. Die vollständige Meldung steht im Log.
  */
 export function publicErrorMessage(message: string | undefined): string {
-  let m = String(message ?? '');
+  // Fremde Server bestimmen die Länge mit – vorab kürzen, die Suche nach dem Stacktrace ist sonst quadratisch
+  let m = String(message ?? '').slice(0, 4000);
   // Stacktrace (ab der ersten „at …“-Zeile) abschneiden, restliche Zeilenumbrüche zusammenfassen
   m = m.split(/\r?\n\s*at\s/)[0]!.replace(/\s+/g, ' ').trim();
   if (!m || /\bSQLITE_|\bsqlite\b|\bSqliteError\b/i.test(m)) return 'Interner Fehler';

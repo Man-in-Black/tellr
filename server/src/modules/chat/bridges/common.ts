@@ -131,6 +131,21 @@ interface ConnRow {
   created_at: string;
 }
 
+/** JSON-Objekt lesen; alles andere (kaputt, Liste, null) gilt als leer – die Verbindung bleibt so sichtbar und löschbar */
+function readObject(read: () => unknown): Record<string, unknown> {
+  try {
+    const v = read();
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Zugangsdaten einer Verbindung: JSON-Objekt mit Textwerten */
+export function isConnectionSecrets(v: unknown): v is Record<string, string> {
+  return !!v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).every((x) => typeof x === 'string');
+}
+
 const toRecord = (r: ConnRow): ConnectionRecord => ({
   id: r.id,
   userId: r.user_id,
@@ -140,8 +155,10 @@ const toRecord = (r: ConnRow): ConnectionRecord => ({
   username: r.username,
   displayName: r.display_name,
   remoteUserId: r.remote_user_id,
-  config: JSON.parse(r.config_json || '{}') as Record<string, unknown>,
-  secrets: decryptJson<Record<string, string>>(r.secrets_enc),
+  config: readObject(() => JSON.parse(r.config_json || '{}')),
+  secrets: Object.fromEntries(
+    Object.entries(readObject(() => decryptJson<unknown>(r.secrets_enc))).filter((e): e is [string, string] => typeof e[1] === 'string'),
+  ),
   createdAt: r.created_at,
 });
 
@@ -176,6 +193,56 @@ export const connectionStore = {
   chatMarks.forgetConnection(id);
   },
 };
+
+/** Alle Bridges zusammen; darüber gibt jede ihren Zwischenspeicher bis auf einen kleinen Rest frei */
+const CACHE_TOTAL_BYTES = 128 * 1024 * 1024;
+const CACHE_MIN_BYTES = 1024 * 1024;
+let cacheTotal = 0;
+
+/** Zwischenspeicher für Nachrichten einer Verbindung: nach Anzahl und Größe begrenzt, älteste fallen heraus */
+export class MessageCache<T> {
+  private map = new Map<string, { value: T; size: number }>();
+  private bytes = 0;
+
+  constructor(
+    private maxEntries = 3000,
+    private maxBytes = 8 * 1024 * 1024,
+  ) {}
+
+  get(key: string): T | undefined {
+    return this.map.get(key)?.value;
+  }
+
+  has(key: string): boolean {
+    return this.map.has(key);
+  }
+
+  set(key: string, value: T) {
+    this.delete(key);
+    const size = 400 + JSON.stringify(value).length * 2;
+    if (size > this.maxBytes / 4) return; // wird bei Bedarf erneut geladen
+    this.map.set(key, { value, size });
+    this.bytes += size;
+    cacheTotal += size;
+    for (const old of this.map.keys()) {
+      const full = this.map.size > this.maxEntries || this.bytes > this.maxBytes || (cacheTotal > CACHE_TOTAL_BYTES && this.bytes > CACHE_MIN_BYTES);
+      if (!full) break;
+      this.delete(old);
+    }
+  }
+
+  delete(key: string) {
+    const e = this.map.get(key);
+    if (!e) return;
+    this.map.delete(key);
+    this.bytes -= e.size;
+    cacheTotal -= e.size;
+  }
+
+  clear() {
+    for (const k of [...this.map.keys()]) this.delete(k);
+  }
+}
 
 export interface ExtPrefs {
   muted: boolean;

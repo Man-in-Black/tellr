@@ -97,7 +97,8 @@ interface MailboxClaim {
 }
 
 /**
- * Eigenes Postfach eines Kontos – die Formular-Adresse allein zählt nie:
+ * Eigenes Postfach eines Kontos – die Formular-Adresse allein zählt nie, und nur, wenn die Anmeldung mit diesen Daten
+ * schon geklappt hat (loginProven – nicht nach einem bloßen Konfigurationsimport) und der Anbieter sie nicht inzwischen ablehnt:
  *  - Microsoft: nur der UPN (Anmeldename, vom Verzeichnis bestätigt; `mail` kann bei Mandant „common“ frei gesetzt sein)
  *  - Google: die bei der Anmeldung gelieferte Adresse
  *  - mailcow: Login-Benutzername, wenn der Server eine vom Admin eingerichtete mailcow-Instanz ist
@@ -105,6 +106,7 @@ interface MailboxClaim {
  *    wenn am Team-Postfach genau dieser Server hinterlegt ist (der Server ist sonst frei wählbar)
  */
 function ownClaim(a: AccountRecord): MailboxClaim | null {
+  if (!a.loginProven || a.status === 'reauth') return null;
   if (a.type === 'microsoft') {
     const upn = norm(String(a.config.userPrincipalName ?? ''));
     return upn.includes('@') ? { address: upn } : null;

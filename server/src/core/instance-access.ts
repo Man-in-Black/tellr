@@ -10,6 +10,8 @@
 import { z } from 'zod';
 import type { ServicePrincipals } from '@tellr/shared';
 import { getDb } from './db.js';
+import { groupRefSchema, userGroups, type GroupRef } from './groups.js';
+import { userMoveHandlers } from './tenants.js';
 
 const db = () => getDb();
 
@@ -32,6 +34,8 @@ export const assignmentExportFields = {
   allUsers: z.boolean().default(true),
   users: z.array(z.string().max(320)).max(5000).default([]),
   groups: z.array(z.string().max(200)).max(1000).default([]),
+  /** Eindeutige Verweise (ID, Mandant); fehlen in älteren Dateien */
+  groupRefs: z.array(groupRefSchema).max(1000).optional(),
 };
 
 const inList = (ids: string[]) => ids.map(() => '?').join(',');
@@ -48,6 +52,11 @@ export function principals(scope: string | null): ServicePrincipals {
 }
 
 export function instanceAccess(t: AccessTables) {
+  // Einzelne Zuweisungen gelten im Mandanten, in dem sie vergeben wurden (Tabelle fehlt, wenn das Modul abgeschaltet ist)
+  userMoveHandlers.push((userId) => {
+    if (!db().prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(t.users)) return { removed: 0 };
+    return { removed: db().prepare(`DELETE FROM ${t.users} WHERE user_id = ?`).run(userId).changes };
+  });
   const userIdsOf = (id: string) => (db().prepare(`SELECT user_id FROM ${t.users} WHERE instance_id = ?`).all(id) as { user_id: string }[]).map((r) => r.user_id);
   const groupIdsOf = (id: string) => (db().prepare(`SELECT group_id FROM ${t.groups} WHERE instance_id = ?`).all(id) as { group_id: string }[]).map((r) => r.group_id);
 
@@ -107,25 +116,26 @@ export function instanceAccess(t: AccessTables) {
     },
 
     /** Zuweisung für den Export: Adressen und Gruppennamen */
-    exportNames(instanceId: string): { users: string[]; groups: string[] } {
+    exportNames(instanceId: string): { users: string[]; groups: string[]; groupRefs: GroupRef[] } {
       const users = db()
         .prepare(`SELECT u.email FROM ${t.users} a JOIN users u ON u.id = a.user_id WHERE a.instance_id = ? ORDER BY u.email`)
         .all(instanceId) as { email: string }[];
       const groups = db()
-        .prepare(`SELECT g.name FROM ${t.groups} a JOIN user_groups g ON g.id = a.group_id WHERE a.instance_id = ? ORDER BY g.name`)
-        .all(instanceId) as { name: string }[];
-      return { users: users.map((r) => r.email), groups: groups.map((r) => r.name) };
+        .prepare(`SELECT g.id, g.name, g.tenant_id AS tenantId FROM ${t.groups} a JOIN user_groups g ON g.id = a.group_id WHERE a.instance_id = ? ORDER BY g.name`)
+        .all(instanceId) as Required<GroupRef>[];
+      return { users: users.map((r) => r.email), groups: groups.map((r) => r.name), groupRefs: groups };
     },
   };
 }
 
-/** Zuweisung aus dem Export (Adressen, Gruppennamen) in IDs übersetzen; missing = hier unbekannt */
+/** Zuweisung aus dem Export (Adressen, Gruppennamen) in IDs übersetzen; missing = hier unbekannt oder nicht eindeutig */
 export function importAssignment(
-  v: { users: string[]; groups: string[] },
+  v: { users: string[]; groups: string[]; groupRefs?: GroupRef[] },
   userIdByEmail: (email: string, opts?: { allowGuests?: boolean }) => string | null | undefined,
+  idMap?: Map<string, string>,
 ): { userIds: string[]; groupIds: string[]; missing: number } {
-  const groupByName = db().prepare('SELECT id FROM user_groups WHERE lower(name) = lower(?)');
   const userIds = v.users.map((e) => userIdByEmail(e, { allowGuests: true })).filter((x): x is string => !!x);
-  const groupIds = v.groups.map((g) => (groupByName.get(g) as { id: string } | undefined)?.id).filter((x): x is string => !!x);
-  return { userIds, groupIds, missing: v.users.length - userIds.length + v.groups.length - groupIds.length };
+  const refs: GroupRef[] = v.groupRefs ?? v.groups.map((name) => ({ name }));
+  const groupIds = refs.map((g) => userGroups.resolveRef(g, idMap)).filter((x): x is string => !!x);
+  return { userIds, groupIds, missing: v.users.length - userIds.length + refs.length - groupIds.length };
 }

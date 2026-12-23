@@ -8,6 +8,7 @@ import { decrypt, encrypt, uuid } from '../../core/crypto.js';
 import { delegatedTarget } from '../../core/delegated-target.js';
 import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
 import { instanceAccess } from '../../core/instance-access.js';
+import { userMoveHandlers } from '../../core/tenants.js';
 import { normalizeThreeCxUrl, ThreeCxClient } from './client.js';
 
 export const migrations = [
@@ -107,6 +108,12 @@ export const delegatedKey = (id: string) => `threecx:${id}`;
 
 /** Zuweisung der Anlagen an Benutzer/Gruppen */
 export const access = instanceAccess({ users: 'threecx_instance_users', groups: 'threecx_instance_groups' });
+
+/** Mandantenwechsel: Nebenstellen gehören zur Anlage des bisherigen Mandanten (auch bei abgeschaltetem Modul) */
+userMoveHandlers.push((userId) => {
+  if (!db().prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'threecx_lines'`).get()) return { removed: 0 };
+  return { removed: db().prepare('DELETE FROM threecx_lines WHERE user_id = ?').run(userId).changes };
+});
 
 /** Gleiche Anlage (Schema, Host, Port)? Ungültige Adressen gelten als verschieden */
 export function sameOrigin(a: string, b: string): boolean {

@@ -17,6 +17,12 @@ export interface OfficeParticipant {
   avatarUrl?: string | null;
 }
 
+/** Unterhaltung, in die ein Dokument geteilt wurde */
+export interface OfficeChatGrant {
+  id: string;
+  name: string;
+}
+
 /** Alles, was die Editor-Seite zum Laden des Dokuments braucht */
 export interface OfficeSession {
   fileId: string;
@@ -32,6 +38,8 @@ export interface OfficeSession {
   isOwner: boolean;
   /** Personen, die das Dokument zusätzlich bearbeiten dürfen */
   grants: OfficeParticipant[];
+  /** Unterhaltungen, deren Mitglieder mitbearbeiten dürfen (nur für den Besitzer gefüllt) */
+  chatGrants: OfficeChatGrant[];
   /** Link zur Datei beim Anbieter (falls bekannt) */
   webUrl?: string;
   /** Alle aus der Organisation dürfen über den Link mitbearbeiten */

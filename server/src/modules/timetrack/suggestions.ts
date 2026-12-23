@@ -14,6 +14,7 @@ import type { AccountRecord, ModuleContext } from '../../core/module.js';
 import { BadRequestError } from '../../core/errors.js';
 import { getDb } from '../../core/db.js';
 import { byNet } from '../../core/ip.js';
+import { replyPrefixStripper } from '../../core/text.js';
 import { parse } from '../../routes/util.js';
 import { entries, toIso } from './store.js';
 
@@ -116,7 +117,8 @@ function calendarSource(ctx: ModuleContext): TimeSuggestionSource {
 }
 
 /** Betreff ohne „Re:“, „AW:“, „Fwd:“ … (gleicher Vorgang = gleicher Betreff) */
-const baseSubject = (s: string) => s.replace(/^\s*((re|aw|wg|fw|fwd|antw)\s*(\[\d+\])?\s*:\s*)+/i, '').trim().toLowerCase();
+const withoutReplyPrefix = replyPrefixStripper(['re', 'aw', 'wg', 'fw', 'fwd', 'antw']);
+const baseSubject = (s: string) => withoutReplyPrefix(s).trim().toLowerCase();
 
 function sentMailSource(ctx: ModuleContext): TimeSuggestionSource {
   return {

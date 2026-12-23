@@ -29,7 +29,7 @@ import { getDb } from '../../core/db.js';
 import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
 import { uploads } from '../../core/uploads.js';
 import { userGroups } from '../../core/groups.js';
-import { sameTenant, tenantOf } from '../../core/tenants.js';
+import { sameTenant, tenantOf, userMovedHandlers } from '../../core/tenants.js';
 import { policies } from '../../core/policies.js';
 import { toUser, type UserRow } from '../../core/users.js';
 import { tellrCalls } from './calls.js';
@@ -164,6 +164,18 @@ export const migrations = [
     id: 'chat-008-voice',
     sql: `ALTER TABLE chat_files ADD COLUMN voice_json TEXT;`,
   },
+  {
+    // Mandant einer Gruppe: Neue Mitglieder kommen nur aus ihm. Bestand: Mandant des dienstältesten Gruppen-Admins.
+    id: 'chat-009-group-tenant',
+    sql: `
+      ALTER TABLE chat_conversations ADD COLUMN tenant_id TEXT;
+      UPDATE chat_conversations SET tenant_id = (
+        SELECT u.tenant_id FROM chat_members m JOIN users u ON u.id = m.user_id
+        WHERE m.conversation_id = chat_conversations.id AND u.is_guest = 0
+        ORDER BY u.disabled, m.role = 'owner' DESC, m.joined_at LIMIT 1
+      ) WHERE kind = 'group';
+    `,
+  },
 ];
 
 /** Nachricht steht im Verlauf der Unterhaltung (keine reine Thread-Antwort) – SQL-Bedingung für Tabellen-Alias */
@@ -215,6 +227,8 @@ interface ConvRow {
   created_by: string | null;
   created_at: string;
   last_message_at: string;
+  /** Gruppen: Mandant, aus dem neue Mitglieder kommen dürfen (siehe groupTenant) */
+  tenant_id: string | null;
 }
 
 interface MemberRow {
@@ -244,6 +258,25 @@ interface MsgRow {
 
 const db = () => getDb();
 
+/**
+ * Mandant einer Gruppe: Er wechselt nur, wenn die Administration das letzte aktive Mitglied (kein Gast) des bisherigen
+ * Mandanten umzieht – dann ist das ganze Team umgezogen. Dass jemand Mitglieder entfernt, ändert ihn nie.
+ */
+userMovedHandlers.push((userId, { from, to }) => {
+  // Auch bei abgeschaltetem Modul; ohne die Spalte ordnet später die Migration die Gruppen zu
+  if (!db().prepare(`SELECT 1 FROM pragma_table_info('chat_conversations') WHERE name = 'tenant_id'`).get()) return;
+  db()
+    .prepare(
+      `UPDATE chat_conversations SET tenant_id = @to
+       WHERE kind = 'group' AND tenant_id = @from AND id IN (SELECT conversation_id FROM chat_members WHERE user_id = @userId)
+         AND NOT EXISTS (
+           SELECT 1 FROM chat_members m JOIN users u ON u.id = m.user_id
+           WHERE m.conversation_id = chat_conversations.id AND u.tenant_id = @from AND u.is_guest = 0 AND u.disabled = 0
+         )`,
+    )
+    .run({ to, from, userId });
+});
+
 /** Gespeicherte Sprachnachricht-Angaben lesen (fehlerhafte ignorieren) */
 function parseVoice(json: string | null): ChatVoiceInfo | null {
   if (!json) return null;
@@ -267,6 +300,9 @@ function personallyMentioned(body: string, memberIds: string[]): string[] {
   }).map((r) => r.id);
 }
 const now = () => new Date().toISOString();
+/** Gruppen, die eine Person anlegen kann (Mitglieder sehen jede davon in ihrer Liste) */
+const MAX_GROUPS_PER_USER = 500;
+
 const placeholders = (n: number) => Array.from({ length: n }, () => '?').join(',');
 
 /* ───────────────────────────── Nachrichten aufbereiten ───────────────────────────── */
@@ -555,8 +591,8 @@ export const chatStore = {
     const ids = visible.map((r) => r.id);
     const members = new Map<string, ChatMember[]>();
     for (const m of db()
-      .prepare(`SELECT * FROM chat_members WHERE conversation_id IN (${placeholders(ids.length)}) ORDER BY joined_at`)
-      .all(...ids) as MemberRow[]) {
+      .prepare(`SELECT * FROM chat_members WHERE conversation_id IN (SELECT value FROM json_each(?)) ORDER BY joined_at`)
+      .all(JSON.stringify(ids)) as MemberRow[]) {
       const list = members.get(m.conversation_id) ?? [];
       list.push({ userId: m.user_id, role: m.role, lastReadSeq: m.last_read_seq, joinedAt: m.joined_at });
       members.set(m.conversation_id, list);
@@ -565,10 +601,13 @@ export const chatStore = {
     const lastSeqs = visible.map((r) => r.last_seq).filter((x): x is number => x !== null);
     const last = new Map<string, ChatMessage>();
     if (lastSeqs.length) {
-      const msgRows = db()
-        .prepare(`SELECT * FROM chat_messages WHERE seq IN (${placeholders(lastSeqs.length)})`)
-        .all(...lastSeqs) as MsgRow[];
-      for (const m of this.messagesFor(hydrate(msgRows), userId)) last.set(m.conversationId, m);
+      // In Teilen: SQLite nimmt höchstens 32 766 Werte je Abfrage an (auch in den Abfragen zu den Nachrichten)
+      for (let i = 0; i < lastSeqs.length; i += 5000) {
+        const msgRows = db()
+          .prepare('SELECT * FROM chat_messages WHERE seq IN (SELECT value FROM json_each(?))')
+          .all(JSON.stringify(lastSeqs.slice(i, i + 5000))) as MsgRow[];
+        for (const m of this.messagesFor(hydrate(msgRows), userId)) last.set(m.conversationId, m);
+      }
     }
 
     const callView = (conversationId: string): ChatCall | null => {
@@ -720,12 +759,14 @@ export const chatStore = {
     this.requireNotGuest(userId, 'Gäste können keine Gruppen anlegen');
     const name = input.name.trim();
     if (!name) throw new BadRequestError('Bitte einen Gruppennamen angeben');
+    const { n } = db().prepare(`SELECT COUNT(*) AS n FROM chat_conversations WHERE kind = 'group' AND created_by = ?`).get(userId) as { n: number };
+    if (n >= MAX_GROUPS_PER_USER) throw new BadRequestError(`Du hast schon ${n} Gruppen angelegt – bitte nicht mehr benötigte löschen`);
     const others = this.activeUserIds([...new Set(input.memberIds)].filter((id) => id !== userId), userId);
     const id = uuid();
     db().transaction(() => {
       db()
-        .prepare('INSERT INTO chat_conversations (id, kind, name, description, created_by) VALUES (?, ?, ?, ?, ?)')
-        .run(id, 'group', name, input.description?.trim() || null, userId);
+        .prepare('INSERT INTO chat_conversations (id, kind, name, description, created_by, tenant_id) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(id, 'group', name, input.description?.trim() || null, userId, tenantOf(userId));
       const ins = db().prepare('INSERT INTO chat_members (conversation_id, user_id, role) VALUES (?, ?, ?)');
       ins.run(id, userId, 'owner');
       for (const o of others) ins.run(id, o, 'member');
@@ -764,11 +805,37 @@ export const chatStore = {
       .run(prefs.muted === undefined ? m.muted : prefs.muted ? 1 : 0, prefs.pinned === undefined ? m.pinned : prefs.pinned ? 1 : 0, conversationId, userId);
   },
 
+  /** Mandant einer Gruppe; ohne Eintrag (z. B. bisher nur Gäste) der des dienstältesten Gruppen-Admins */
+  groupTenant(conversationId: string): string | null {
+    const c = this.conversationRow(conversationId);
+    if (c.tenant_id) return c.tenant_id;
+    const row = db()
+      .prepare(
+        `SELECT u.tenant_id FROM chat_members m JOIN users u ON u.id = m.user_id WHERE m.conversation_id = ? AND u.is_guest = 0
+         ORDER BY m.role = 'owner' DESC, m.joined_at LIMIT 1`,
+      )
+      .get(conversationId) as { tenant_id: string } | undefined;
+    if (row) db().prepare('UPDATE chat_conversations SET tenant_id = ? WHERE id = ?').run(row.tenant_id, conversationId);
+    return row?.tenant_id ?? null;
+  },
+
+  /** Personen in eine Gruppe holen (hinzufügen, einladen) nur, wer selbst zum Mandanten der Gruppe gehört – nicht nach einem Umzug */
+  mayInviteTo(conversationId: string, userId: string): boolean {
+    return this.groupTenant(conversationId) === tenantOf(userId);
+  },
+
+  requireInviteTo(conversationId: string, userId: string) {
+    if (!this.mayInviteTo(conversationId, userId)) {
+      throw new AppError(403, 'tenant_mismatch', 'Die Gruppe gehört zu einem anderen Mandanten – du kannst niemanden hinzufügen');
+    }
+  },
+
   addMembers(conversationId: string, actorId: string, userIds: string[]): { added: string[]; message: ChatMessage | null } {
     this.requireMember(conversationId, actorId);
     const c = this.conversationRow(conversationId);
     if (c.kind !== 'group') throw new BadRequestError('Mitglieder lassen sich nur zu Gruppen hinzufügen');
     this.requireNotGuest(actorId, 'Gäste können keine Mitglieder hinzufügen');
+    this.requireInviteTo(conversationId, actorId);
     const current = new Set(this.memberIds(conversationId));
     const added = this.activeUserIds([...new Set(userIds)].filter((id) => !current.has(id)), actorId);
     if (!added.length) return { added, message: null };
@@ -1322,7 +1389,7 @@ export const chatInvites = {
 
   /**
    * Gültige Einladung zum Token – sonst 410. Prüft auch, ob die einladende Person noch einladen darf
-   * und (bei Gruppen-Chats) noch Mitglied der Gruppe ist.
+   * und (bei Gruppen-Chats) noch Mitglied der Gruppe und im selben Mandanten wie sie ist.
    */
   validate(token: string): InviteRow {
     if (!/^[\w-]{20,64}$/.test(token)) throw inviteGone();
@@ -1333,7 +1400,7 @@ export const chatInvites = {
       | undefined;
     if (!inviter || inviter.disabled || inviter.is_guest) throw inviteGone();
     if (!inviter.is_admin && !policies.get().usersCanInviteGuests) throw inviteGone();
-    if (r.conversation_id && !chatStore.member(r.conversation_id, r.created_by)) throw inviteGone();
+    if (r.conversation_id && (!chatStore.member(r.conversation_id, r.created_by) || !chatStore.mayInviteTo(r.conversation_id, r.created_by))) throw inviteGone();
     return r;
   },
 

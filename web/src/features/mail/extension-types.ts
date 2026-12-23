@@ -13,6 +13,8 @@ export interface ComposeDraft {
   message: OutgoingMessage;
   /** Ursprungsnachricht bei Antwort/Weiterleitung */
   original?: MessageDetail;
+  /** Postfach, aus dem Original bzw. übernommener Inhalt stammt (kann vom Absenderkonto abweichen) */
+  sourceAccountId?: string;
   mode: 'new' | 'reply' | 'replyAll' | 'forward' | 'edit';
 }
 

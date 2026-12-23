@@ -461,7 +461,7 @@ function SecurityBadge({ msg }: { msg: MessageDetail }) {
           </Badge>
         ) : s.trusted === false ? (
           <Badge color="#d97706" className="gap-1">
-            <ShieldAlert className="h-3 w-3" /> Signatur nicht vertrauenswürdig
+            <ShieldAlert className="h-3 w-3" /> {s.partial ? 'Nur teilweise signiert' : 'Signatur nicht vertrauenswürdig'}
           </Badge>
         ) : (
           <Badge color="#dc2626" className="gap-1">

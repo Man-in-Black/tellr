@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { AI_DEFAULT_SERVER, type AiServerAdmin, type AiServersAdminView, type AiServerTestResult, type AiUsageView, type ServicePrincipals } from '@tellr/shared';
 import { aiReasoning, config } from '../../config.js';
 import { audit } from '../../core/audit.js';
+import { linkHost } from '../../core/text.js';
 import { parseSection, sameOriginUrl, tryDecrypt, type ConfigSection } from '../../core/config-transfer.js';
 import { decrypt } from '../../core/crypto.js';
 import { AppError } from '../../core/errors.js';
@@ -72,7 +73,7 @@ export function aiServerRoutes(app: FastifyInstance) {
     requireAdmin(req);
     const b = parse(inputSchema, req.body);
     const r = aiServers.create(b, null);
-    audit.log('ai.server_created', { req, details: { id: r.id, name: r.name, backend: r.backend, baseUrl: r.base_url, model: r.model, allUsers: !!r.all_users } });
+    audit.log('ai.server_created', { req, details: { id: r.id, name: r.name, backend: r.backend, baseUrl: linkHost(r.base_url), model: r.model, allUsers: !!r.all_users } });
     return aiServers.admin(r);
   });
 
@@ -88,7 +89,7 @@ export function aiServerRoutes(app: FastifyInstance) {
         id: r.id,
         name: r.name,
         backend: r.backend,
-        baseUrl: r.base_url,
+        baseUrl: linkHost(r.base_url),
         model: r.model,
         reasoning: r.reasoning,
         enabled: !!r.enabled,
@@ -103,7 +104,7 @@ export function aiServerRoutes(app: FastifyInstance) {
     requireAdmin(req);
     const r = aiServers.get(req.params.id);
     aiServers.remove(r.id);
-    audit.log('ai.server_deleted', { req, details: { id: r.id, name: r.name, baseUrl: r.base_url } });
+    audit.log('ai.server_deleted', { req, details: { id: r.id, name: r.name, baseUrl: linkHost(r.base_url) } });
     return { ok: true };
   });
 
@@ -189,7 +190,7 @@ export const aiServerConfigSections: ConfigSection[] = [
       for (const s of v.servers) {
         const raw = s.id ? sec[s.id] : undefined;
         const apiKey = typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
-        const a = importAssignment(s, (e, o) => ctx.userIdByEmail(e, o));
+        const a = importAssignment(s, (e, o) => ctx.userIdByEmail(e, o), ctx.idMap);
         missing += a.missing;
         const input: AiServerInputData = {
           name: s.name,

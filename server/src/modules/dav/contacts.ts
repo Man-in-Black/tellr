@@ -4,7 +4,7 @@
  */
 import type { DAVAddressBook, DAVClient } from 'tsdav';
 import type { AddressBook, AddressSuggestion, Contact, ContactInput, Paged } from '@tellr/shared';
-import { AuthError, NotFoundError } from '../../core/errors.js';
+import { AppError, AuthError, NotFoundError } from '../../core/errors.js';
 import type { AccountContext } from '../../core/module.js';
 import type { ContactsProvider } from '../../core/providers.js';
 import { contactMatches } from '../../core/contact-search.js';
@@ -14,14 +14,34 @@ import { buildVCard, newContactUid, parseVCards, vcardToContact, vcardUid, type 
 const BOOK_TTL = 5 * 60_000;
 const CARD_TTL = 60_000;
 
+/** Zwischengespeicherte Adressbücher: geschätzte Größe je Konto und insgesamt */
+const MAX_ACCOUNT_BYTES = 64 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 256 * 1024 * 1024;
+/** Eigenschaften je vCard (üblich sind 10–40) */
+const MAX_PROPS = 1000;
+
+interface CachedBook {
+  at: number;
+  items: CachedCard[];
+  size: number;
+}
+/** Alle zwischengespeicherten Adressbücher, älteste zuerst */
+const allBooks = new Map<CachedBook, () => void>();
+let totalBytes = 0;
+
+/** Geschätzter Speicherbedarf: Text des Kontakts und feste Kosten je Eigenschaft */
+const cardSize = (chars: number, props: VProp[]) => 1000 + chars + props.reduce((n, p) => n + 200 + Object.keys(p.params).length * 150, 0);
+
 interface CachedCard {
   contact: Contact;
-  props: VProp[];
+  /** nur bei Einzelabruf (zum Ändern) – im Zwischenspeicher zu groß */
+  props?: VProp[];
+  size: number;
 }
 
 export class DavContactsProvider implements ContactsProvider {
   private books: { at: number; list: DAVAddressBook[] } | null = null;
-  private cards = new Map<string, { at: number; items: CachedCard[] }>();
+  private cards = new Map<string, CachedBook>();
   private loading = new Map<string, Promise<CachedCard[]>>();
 
   constructor(
@@ -68,8 +88,45 @@ export class DavContactsProvider implements ContactsProvider {
   private toCached(obj: { url: string; etag?: string; data?: unknown }, bookId: string): CachedCard | undefined {
     if (!obj.data) return undefined;
     const props = parseVCards(String(obj.data))[0];
-    if (!props) return undefined;
-    return { props, contact: vcardToContact(props, { id: obj.url, accountId: this.accountId, addressBookId: bookId, etag: obj.etag }) };
+    if (!props || props.length > MAX_PROPS) return undefined;
+    return { props, size: cardSize(String(obj.data).length, props), contact: vcardToContact(props, { id: obj.url, accountId: this.accountId, addressBookId: bookId, etag: obj.etag }) };
+  }
+
+  /** Nur Adressbücher dieses Kontos – sonst ließe sich der Zwischenspeicher mit beliebigen Adressen füllen */
+  private async listed(bookId: string): Promise<void> {
+    await this.book(bookId);
+    const has = async () => (await this.listAddressBooks()).some((b) => b.id === bookId);
+    if (await has()) return;
+    this.books = null; // vielleicht gerade erst angelegt
+    if (!(await has())) throw new NotFoundError('Adressbuch');
+  }
+
+  private forget(bookId: string) {
+    const old = this.cards.get(bookId);
+    if (!old) return;
+    this.cards.delete(bookId);
+    if (allBooks.delete(old)) totalBytes -= old.size;
+  }
+
+  private store(bookId: string, items: CachedCard[]) {
+    this.forget(bookId);
+    for (const [entry, drop] of [...allBooks]) if (Date.now() - entry.at > CARD_TTL) drop();
+    const entry: CachedBook = { at: Date.now(), items, size: items.reduce((n, c) => n + c.size, 0) };
+    if (entry.size > MAX_ACCOUNT_BYTES) return;
+    let own = entry.size;
+    for (const b of this.cards.values()) own += b.size;
+    for (const [id, b] of [...this.cards]) {
+      if (own <= MAX_ACCOUNT_BYTES) break;
+      own -= b.size;
+      this.forget(id);
+    }
+    this.cards.set(bookId, entry);
+    allBooks.set(entry, () => this.forget(bookId));
+    totalBytes += entry.size;
+    for (const [other, drop] of [...allBooks]) {
+      if (totalBytes <= MAX_TOTAL_BYTES) break;
+      if (other !== entry) drop();
+    }
   }
 
   private async load(bookId: string, force = false): Promise<CachedCard[]> {
@@ -78,10 +135,10 @@ export class DavContactsProvider implements ContactsProvider {
     let p = this.loading.get(bookId);
     if (!p) {
       // Eintrag synchron (vor dem ersten await) setzen – gleichzeitige Anfragen teilen sich so denselben Ladevorgang.
-      // Die Adressprüfung (book) läuft mit in der Promise; scheitert sie oder das Laden, fällt der Eintrag wieder weg.
+      // Die Adressprüfung (book) (listed) läuft mit in der Promise; scheitert sie oder das Laden, fällt der Eintrag wieder weg.
       // Erst nur die vCard-URLs (REPORT mit getetag, klein), dann die Inhalte in Teilen: Große Adressbücher
       // überschritten in einer einzigen multiget-Antwort die Größengrenze für DAV-Antworten
-      const loading: Promise<CachedCard[]> = this.book(bookId)
+      const loading: Promise<CachedCard[]> = this.listed(bookId)
         .then(() =>
           this.call(async (c) => {
             const refs = await c.addressBookQuery({ url: bookId, props: { 'd:getetag': {} }, depth: '1' });
@@ -90,9 +147,27 @@ export class DavContactsProvider implements ContactsProvider {
           }),
         )
         .then((objs) => {
-          const items = objs.map((o) => this.toCached(o, bookId)).filter((x): x is CachedCard => !!x);
+          const items: CachedCard[] = [];
+          let size = 0;
+          for (const o of objs) {
+            const c = this.toCached(o, bookId);
+            if (!c) continue;
+            delete c.props;
+            size += c.size;
+            if (size > MAX_TOTAL_BYTES) throw new AppError(502, 'dav_too_large', 'Das Adressbuch ist zu groß');
+            items.push(c);
+          }
+          // Sehr große Adressbücher ohne eingebettete Fotos behalten – sonst lüde jede Suche alles neu
+          if (size > MAX_ACCOUNT_BYTES) {
+            for (const c of items) {
+              const photo = c.contact.photoUrl;
+              if (!photo?.startsWith('data:')) continue;
+              c.size -= photo.length;
+              delete c.contact.photoUrl;
+            }
+          }
           items.sort((a, b) => a.contact.displayName.localeCompare(b.contact.displayName, 'de'));
-          this.cards.set(bookId, { at: Date.now(), items });
+          this.store(bookId, items);
           return items;
         })
         .finally(() => {
@@ -138,7 +213,7 @@ export class DavContactsProvider implements ContactsProvider {
     await this.call(async (c) =>
       ensureOk(await c.createVCard({ addressBook: { url: addressBookId }, vCardString: vcf, filename }), 'Kontakt anlegen'),
     );
-    this.cards.delete(addressBookId);
+    this.forget(addressBookId);
     const url = new URL(filename, addressBookId.endsWith('/') ? addressBookId : `${addressBookId}/`).href;
     try {
       return (await this.fetchOne(addressBookId, url)).contact;
@@ -149,11 +224,11 @@ export class DavContactsProvider implements ContactsProvider {
 
   async updateContact(addressBookId: string, contactId: string, input: ContactInput): Promise<Contact> {
     const current = await this.fetchOne(addressBookId, contactId);
-    const vcf = buildVCard(input, { uid: vcardUid(current.props) ?? newContactUid(), existing: current.props });
+    const vcf = buildVCard(input, { uid: vcardUid(current.props ?? []) ?? newContactUid(), existing: current.props });
     await this.call(async (c) =>
       ensureOk(await c.updateVCard({ vCard: { url: contactId, etag: current.contact.etag, data: vcf } }), 'Kontakt ändern'),
     );
-    this.cards.delete(addressBookId);
+    this.forget(addressBookId);
     try {
       return (await this.fetchOne(addressBookId, contactId)).contact;
     } catch {
@@ -164,7 +239,7 @@ export class DavContactsProvider implements ContactsProvider {
   async deleteContact(addressBookId: string, contactId: string): Promise<void> {
     await this.card(addressBookId, contactId);
     await this.call(async (c) => ensureOk(await c.deleteVCard({ vCard: { url: contactId } }), 'Kontakt löschen'));
-    this.cards.delete(addressBookId);
+    this.forget(addressBookId);
   }
 
   /** Schnelle Vorschläge aus allen Adressbüchern (nutzt den Cache) */
@@ -184,7 +259,7 @@ export class DavContactsProvider implements ContactsProvider {
   }
 
   async dispose(): Promise<void> {
-    this.cards.clear();
+    for (const id of [...this.cards.keys()]) this.forget(id);
     this.books = null;
   }
 }

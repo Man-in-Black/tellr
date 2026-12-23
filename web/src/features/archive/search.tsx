@@ -24,7 +24,7 @@ export const archiveSearch: SearchProvider = {
         id: String(m.id),
         label: m.subject || '(ohne Betreff)',
         highlight: markTerms(m.subject, terms),
-        hint: `${(m.isOutgoing ? m.to : m.from).replace(/\s*<[^>]*>/, '')} · ${formatListDate(m.sentDate)}`,
+        hint: `${(m.isOutgoing ? m.to : m.from).replace(/\s?<[^<>]*>/, '')} · ${formatListDate(m.sentDate)}`,
         icon: <Archive />,
         to: withInst(`/archive?q=${encodeURIComponent(q)}&id=${m.id}`),
       })),

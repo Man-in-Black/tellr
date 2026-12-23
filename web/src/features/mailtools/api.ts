@@ -194,9 +194,12 @@ export const applyRules = (ruleId?: string) => api<MailRuleApplyResult>('/mailto
 
 export const scanNewsletters = (weeks: number, accounts: string[] = []) =>
   api<NewsletterScan>('/mailtools/newsletter', { query: { weeks: String(weeks), ...(accounts.length ? { accounts: accounts.join(',') } : {}) } });
-/** confirmTarget: bestätigtes Abmeldeziel (nötig, wenn es nicht zur Absenderdomain passt) */
-export const unsubscribeSender = (accountId: string, address: string, confirmTarget?: string) =>
-  api<UnsubscribeResult>('/mailtools/newsletter/unsubscribe', { method: 'POST', body: { accountId, address, ...(confirmTarget ? { confirmTarget } : {}) } });
+/**
+ * confirmTarget: bestätigtes Abmeldeziel (nötig, wenn es nicht zur Absenderdomain passt); confirmText: bestätigter Inhalt der
+ * Abmelde-Mail (nötig, wenn der Absender ihn vorgibt – der Server antwortet sonst mit 409 unsubscribe_confirm_text)
+ */
+export const unsubscribeSender = (accountId: string, address: string, confirmTarget?: string, confirmText?: string) =>
+  api<UnsubscribeResult>('/mailtools/newsletter/unsubscribe', { method: 'POST', body: { accountId, address, ...(confirmTarget ? { confirmTarget } : {}), ...(confirmText ? { confirmText } : {}) } });
 export const markSender = (accountId: string, address: string, unsubscribed: boolean) =>
   api('/mailtools/newsletter/mark', { method: 'POST', body: { accountId, address, unsubscribed } });
 

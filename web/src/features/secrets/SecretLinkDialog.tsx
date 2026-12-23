@@ -13,10 +13,18 @@ import { EXPIRY_OPTIONS, VIEW_OPTIONS, useCreateSecretLink } from './api';
 /** Höchstlänge des Klartexts (das Chiffrat ist etwas größer, Grenze am Server: 96 KB Base64) */
 const MAX_TEXT = 60_000;
 
+/**
+ * Vorschlag für die Passphrase: 16 Zeichen aus 31 (79 Bit), ohne leicht verwechselbare (0/o, 1/l/i). Wer Link und Chiffrat
+ * hat, kann beliebig oft offline raten – kurze Wortfolgen reichen dafür nicht.
+ */
 function randomPassphrase(): string {
-  const words = 'anker birke donau eiche falke gipfel hafen insel jade kiesel lerche mohn nebel otter pappel quelle rabe sonne tanne ulme welle zeder'.split(' ');
-  const pick = () => words[crypto.getRandomValues(new Uint32Array(1))[0]! % words.length]!;
-  return `${pick()}-${pick()}-${pick()}-${crypto.getRandomValues(new Uint32Array(1))[0]! % 100}`;
+  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+  let chars = '';
+  while (chars.length < 16) {
+    const b = crypto.getRandomValues(new Uint8Array(1))[0]!;
+    if (b < 248) chars += alphabet[b % 31]!; // 248 = 8 × 31, sonst wären einige Zeichen häufiger
+  }
+  return chars.replace(/(.{4})(?=.)/g, '$1-');
 }
 
 export function SecretLinkDialog({

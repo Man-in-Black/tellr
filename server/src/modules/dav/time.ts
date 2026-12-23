@@ -60,19 +60,30 @@ export function normalizeTzid(tzid: unknown): string | undefined {
   return undefined;
 }
 
+/** Formatierer je Zone – das Anlegen ist teurer als die Umrechnung selbst (nur gültige Zonen, also begrenzt viele) */
+const zoneFormats = new Map<string, Intl.DateTimeFormat>();
+
+function zoneFormat(tz: string): Intl.DateTimeFormat {
+  let dtf = zoneFormats.get(tz);
+  if (!dtf) {
+    dtf = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    zoneFormats.set(tz, dtf);
+  }
+  return dtf;
+}
+
 /** UTC-Offset (in Minuten) einer Zeitzone zu einem Zeitpunkt. */
 function zoneOffsetMinutes(utcMs: number, tz: string): number {
-  const dtf = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz,
-    hourCycle: 'h23',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-  const parts = Object.fromEntries(dtf.formatToParts(new Date(utcMs)).map((p) => [p.type, p.value]));
+  const parts = Object.fromEntries(zoneFormat(tz).formatToParts(new Date(utcMs)).map((p) => [p.type, p.value]));
   const asUtc = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour) % 24, Number(parts.minute), Number(parts.second));
   return Math.round((asUtc - utcMs) / 60000);
 }

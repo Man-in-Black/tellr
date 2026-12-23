@@ -4,6 +4,7 @@
  * mit Kolleginnen, Kollegen oder anderen Gästen zusammenbringen.
  * Jede Gruppe gehört zu einem Mandanten; Mitglieder stammen nur aus diesem Mandanten.
  */
+import { z } from 'zod';
 import type { UserGroup } from '@tellr/shared';
 import { uuid } from './crypto.js';
 import { getDb } from './db.js';
@@ -17,6 +18,14 @@ interface GroupRow {
   created_at: string;
   tenant_id: string;
 }
+
+/** Verweis auf eine Gruppe im Konfigurationsexport; ältere Dateien enthalten nur den Namen */
+export interface GroupRef {
+  id?: string;
+  name: string;
+  tenantId?: string;
+}
+export const groupRefSchema = z.object({ id: z.string().max(100), name: z.string().max(200), tenantId: z.string().max(100) });
 
 const db = () => getDb();
 
@@ -54,6 +63,23 @@ export const userGroups = {
       .prepare(`SELECT id FROM user_groups WHERE id IN (${unique.map(() => '?').join(',')}) ${tenantId ? 'AND tenant_id = ?' : ''}`)
       .all(...unique, ...(tenantId ? [tenantId] : [])) as { id: string }[];
     return rows.map((r) => r.id);
+  },
+
+  /**
+   * Gruppe aus einem Konfigurationsexport hier wiederfinden: über die ID (auch neu vergebene, idMap), sonst über Name
+   * und Mandant. Namen gibt es je Mandant – ist nicht eindeutig, welche gemeint ist, dann keine (undefined).
+   */
+  resolveRef(ref: GroupRef, idMap?: Map<string, string>): string | undefined {
+    const known = ref.id ? this.existingIds([idMap?.get(ref.id) ?? ref.id])[0] : undefined;
+    if (known) return known;
+    const sameName = db().prepare('SELECT id, tenant_id FROM user_groups WHERE lower(name) = lower(?)').all(ref.name) as { id: string; tenant_id: string }[];
+    const hits = ref.tenantId ? sameName.filter((g) => g.tenant_id === (tenants.exists(ref.tenantId!) ? ref.tenantId : DEFAULT_TENANT_ID)) : sameName;
+    return hits.length === 1 ? hits[0]!.id : undefined;
+  },
+
+  /** Verweis für den Export */
+  ref(id: string): GroupRef | undefined {
+    return db().prepare('SELECT id, name, tenant_id AS tenantId FROM user_groups WHERE id = ?').get(id) as GroupRef | undefined;
   },
 
   create(input: { name: string; description?: string | null; memberIds?: string[]; tenantId?: string }): UserGroup {

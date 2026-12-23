@@ -310,6 +310,17 @@ export class AiServerUnavailableError extends AppError {
   }
 }
 
+/** Das Postfach bzw. Briefing, aus dem ein Inhalt stammt, gibt es nicht mehr: Sein KI-Server ist unbekannt, also ablehnen */
+export class AiSourceUnknownError extends AppError {
+  constructor(what: string) {
+    super(
+      409,
+      'ai_server_unavailable',
+      `${what} gibt es nicht mehr – damit ist nicht feststellbar, an welchen KI-Server die Inhalte gehen dürfen. Sie werden deshalb nicht verschickt.`,
+    );
+  }
+}
+
 /** Server zur ID, nur wenn der Benutzer ihn nutzen darf – sonst Fehler (kein Ausweichen) */
 export function usableServer(userId: string, id: string, where: string): ResolvedServer {
   if (!canUseServer(userId, id)) throw new AiServerUnavailableError(where);

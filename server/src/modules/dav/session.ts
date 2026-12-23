@@ -156,6 +156,28 @@ function parseUrl(value: string): URL | null {
   }
 }
 
+/**
+ * Höchstzahl an XML-Elementen und Attributen einer Antwort (öffnende und schließende Tags zählen einzeln). Beim Parsen
+ * wird daraus ein Baum mit mehreren hundert Byte je Element – 2 MB „<a/>“ belegen über 200 MB. Eine Liste aller Objekte
+ * braucht rund 12 je Eintrag, die Grenze reicht also für über 25 000 Einträge.
+ */
+const DAV_MAX_XML_NODES = 300_000;
+
+/** XML-Antwort lesen und vor dem Parsen ablehnen, wenn sie zu viele Elemente enthält */
+export async function boundedXml(res: Response): Promise<Response> {
+  if (!res.body) return res;
+  const buf = Buffer.from(await res.arrayBuffer());
+  let nodes = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const c = buf[i]!;
+    if (c === 0x3c || (c === 0x3d && (buf[i + 1] === 0x22 || buf[i + 1] === 0x27))) nodes++;
+  }
+  if (nodes > DAV_MAX_XML_NODES) throw new AppError(502, 'dav_too_large', 'Antwort des Servers enthält zu viele Einträge');
+  const out = new Response(buf, { status: res.status, statusText: res.statusText, headers: res.headers });
+  Object.defineProperty(out, 'url', { value: res.url });
+  return out;
+}
+
 export class DavSession {
   private clients: Partial<Record<'caldav' | 'carddav', Promise<DAVClient>>> = {};
 
@@ -182,7 +204,7 @@ export class DavSession {
           Object.defineProperty(out, 'url', { value: res.url });
           return out;
         }
-        return res;
+        return boundedXml(res);
       }) as typeof globalThis.fetch,
     });
     try {

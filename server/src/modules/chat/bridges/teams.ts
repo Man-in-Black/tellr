@@ -21,7 +21,7 @@ import { mentionHandle } from '@tellr/shared';
 import { AppError, AuthError, BadRequestError, HttpError, NotFoundError } from '../../../core/errors.js';
 import type { AccountService } from '../../../core/accounts.js';
 import { GraphClient, enc, qs } from '../../microsoft/graph.js';
-import { BridgeBase, type BinaryFile, type BridgeHost, type ChatBridge, type ConnectionRecord } from './common.js';
+import { BridgeBase, MessageCache, type BinaryFile, type BridgeHost, type ChatBridge, type ConnectionRecord } from './common.js';
 import { fetchGif, gifName, isGifUrl, sniffImage } from './gif.js';
 import { OneDriveProvider } from '../../microsoft/storage.js';
 
@@ -199,6 +199,16 @@ const attr = (tag: string, name: string) => {
 
 /** Obergrenze für Teams-HTML (Teams selbst erlaubt ≈ 28 KB je Nachricht) */
 const TEAMS_HTML_MAX = 64 * 1024;
+
+/** Datei-Anhänge und eingebettete Bilder einer Nachricht. Hinter dem letzten „>“ kann kein Tag mehr enden (sonst quadratisch) */
+export function keptParts(html: string): string {
+  let out = '';
+  for (const m of html.slice(0, html.lastIndexOf('>') + 1).matchAll(/<(attachment|img)\b[^>]*>(<\/attachment>)?/gi)) {
+    if (m[1]!.toLowerCase() === 'attachment') out += m[2] ? m[0] : '';
+    else if (/hostedContents\//i.test(m[0])) out += m[0].slice(0, m[0].length - (m[2]?.length ?? 0));
+  }
+  return out;
+}
 
 const isWordChar = (c: number) => (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c === 0x5f;
 
@@ -464,7 +474,7 @@ export class TeamsBridge extends BridgeBase implements ChatBridge {
   private calls = new Map<string, ChatCall>();
   private hot = new Map<string, number>();
   private inflight = new Map<string, Promise<void>>();
-  private cache = new Map<string, GMessage>();
+  private cache = new MessageCache<GMessage>();
   private timer: NodeJS.Timeout | null = null;
   private hotTimer: NodeJS.Timeout | null = null;
   private stopped = true;
@@ -563,15 +573,15 @@ export class TeamsBridge extends BridgeBase implements ChatBridge {
   }
 
   private reactions(list: GReaction[] | undefined): ChatReaction[] {
-    const by = new Map<string, string[]>();
+    const by = new Map<string, Set<string>>();
     for (const r of list ?? []) {
       const emoji = LEGACY_REACTIONS[r.reactionType] ?? r.reactionType;
       const uid = this.uid(r.user?.user?.id);
-      const arr = by.get(emoji) ?? [];
-      if (uid && !arr.includes(uid)) arr.push(uid);
-      by.set(emoji, arr);
+      const uids = by.get(emoji) ?? new Set();
+      if (uid) uids.add(uid);
+      by.set(emoji, uids);
     }
-    return [...by.entries()].map(([emoji, userIds]) => ({ emoji, userIds }));
+    return [...by.entries()].map(([emoji, uids]) => ({ emoji, userIds: [...uids] }));
   }
 
   private toMessage(m: GMessage, chatId: string): ChatMessage | null {
@@ -666,10 +676,7 @@ export class TeamsBridge extends BridgeBase implements ChatBridge {
   }
 
   private remember(chatId: string, m: GMessage) {
-    const key = `${chatId}/${m.id}`;
-    this.cache.delete(key);
-    this.cache.set(key, m);
-    if (this.cache.size > 3000) this.cache.delete(this.cache.keys().next().value!);
+    if (!this.stopped) this.cache.set(`${chatId}/${m.id}`, m);
   }
 
   private presenceOf(remoteId: string | null | undefined): { online: boolean; presence: ChatPresence } {
@@ -1049,7 +1056,7 @@ export class TeamsBridge extends BridgeBase implements ChatBridge {
   async edit(chatId: string, messageId: string, body: string): Promise<ChatMessage> {
     const cur = await this.getMessage(chatId, messageId);
     // Zitat, Datei-Anhänge und eingebettete Bilder beim Bearbeiten erhalten
-    const keep = (cur.body?.content ?? '').match(/<attachment\b[^>]*><\/attachment>|<img\b[^>]*hostedContents\/[^>]*>/gi)?.join('') ?? '';
+    const keep = keptParts(cur.body?.content ?? '');
     await this.call((g) =>
       g.raw(`/chats/${enc(chatId)}/messages/${enc(messageId)}`, {
         method: 'PATCH',
@@ -1237,6 +1244,7 @@ export class TeamsBridge extends BridgeBase implements ChatBridge {
     this.hotTimer = null;
     this.presenceTimer = null;
     this.hot.clear();
+    this.cache.clear();
   }
 
   presence(online: boolean) {

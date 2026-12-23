@@ -39,6 +39,8 @@ export interface AccountRecord {
   status: AccountStatus;
   statusMessage?: string | null;
   sort: number;
+  /** Die Anmeldung mit genau diesem Anmeldenamen und Server hat schon geklappt (core/login-identity.ts) */
+  loginProven: boolean;
 }
 
 /** Wird an Provider übergeben – Zugriff auf Konto-Daten und Persistenz. */

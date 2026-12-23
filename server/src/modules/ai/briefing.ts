@@ -22,7 +22,7 @@ import { eventPath, resolveSubject, runTimeline } from '../../core/timeline.js';
 import { users } from '../../core/users.js';
 import { pushStore } from '../notifications/push.js';
 import { resolveTarget } from './access.js';
-import { accountsOnServer } from './servers.js';
+import { AiSourceUnknownError, accountsOnServer } from './servers.js';
 import { chatComplete, type ChatMessage } from './backends.js';
 import { loadTexts, stripQuoted } from './chat.js';
 import { availableSources, removeThinkBlocks, searchSources, type SourcedHit } from './knowledge.js';
@@ -555,9 +555,10 @@ export function chatContextOf(r: Row): string {
 /* ═════════════════════════════ Erstellen ═════════════════════════════ */
 
 /** Kalenderkonto des Termins (nur ein eigenes) – bestimmt den KI-Server des Briefings */
-export function briefingAccount(ctx: ModuleContext, userId: string, ref: { accountId: string }): AccountRecord | null {
+export function briefingAccount(ctx: ModuleContext, userId: string, ref: { accountId: string }): AccountRecord {
   const acc = ctx.accounts.findById(ref.accountId);
-  return acc && acc.userId === userId ? acc : null;
+  if (!acc || acc.userId !== userId) throw new AiSourceUnknownError('Das Kalenderkonto');
+  return acc;
 }
 
 const running = new Map<string, Promise<void>>();

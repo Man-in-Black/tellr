@@ -82,7 +82,7 @@ export function threecxConfigSections(restartMonitors: () => void): ConfigSectio
             ctx.warn(`3CX: Anlage „${i.name || i.baseUrl}“ übersprungen – Adresse ungültig`);
             continue;
           }
-          const a = importAssignment(i, (e, o) => ctx.userIdByEmail(e, o));
+          const a = importAssignment(i, (e, o) => ctx.userIdByEmail(e, o), ctx.idMap);
           missing += a.missing;
           const input: InstanceInput = {
             name: i.name,

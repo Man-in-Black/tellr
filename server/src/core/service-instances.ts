@@ -29,6 +29,7 @@ import { audit } from './audit.js';
 import { type ConfigSection, parseSection, tryDecrypt } from './config-transfer.js';
 import { decrypt, encrypt, uuid } from './crypto.js';
 import { getDb, kv } from './db.js';
+import { groupRefSchema, userGroups } from './groups.js';
 import { importAssignment, instanceAccess, principals } from './instance-access.js';
 import { delegatedTarget } from './delegated-target.js';
 import { AppError, BadRequestError, NotFoundError } from './errors.js';
@@ -530,7 +531,6 @@ export function serviceInstances<C>(spec: ServiceSpec<C>) {
     order: spec.configOrder,
     export({ emailOf }) {
       const list = adminRows().map(adminInfo);
-      const groupName = db().prepare('SELECT name FROM user_groups WHERE id = ?');
       return {
         data: {
           enabled: enabled(),
@@ -541,7 +541,8 @@ export function serviceInstances<C>(spec: ServiceSpec<C>) {
             enabled: i.enabled,
             allUsers: i.allUsers,
             users: i.userIds.map(emailOf).filter(Boolean),
-            groups: i.groupIds.map((g) => (groupName.get(g) as { name: string } | undefined)?.name).filter(Boolean),
+            groups: i.groupIds.map((g) => userGroups.ref(g)?.name).filter(Boolean),
+            groupRefs: i.groupIds.map((g) => userGroups.ref(g)).filter(Boolean),
           })),
         },
       };
@@ -562,6 +563,7 @@ export function serviceInstances<C>(spec: ServiceSpec<C>) {
                 allUsers: z.boolean().default(false),
                 users: z.array(z.string().max(254)).max(10_000).default([]),
                 groups: z.array(z.string().max(200)).max(1000).default([]),
+                groupRefs: z.array(groupRefSchema).max(1000).optional(),
               }),
             )
             .max(SERVICE_MAX_INSTANCES)
@@ -581,7 +583,7 @@ export function serviceInstances<C>(spec: ServiceSpec<C>) {
           ctx.warn(`${spec.label}: Instanz „${i.name}“ übersprungen – Adresse ungültig`);
           continue;
         }
-        const { userIds, groupIds, missing: m } = importAssignment(i, (e, o) => ctx.userIdByEmail(e, o));
+        const { userIds, groupIds, missing: m } = importAssignment(i, (e, o) => ctx.userIdByEmail(e, o), ctx.idMap);
         missing += m;
         const input = { name: i.name, baseUrl: url, enabled: i.enabled, allUsers: i.allUsers, userIds, groupIds };
         const match =

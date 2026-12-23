@@ -29,6 +29,9 @@ export const EMOJI_FONT_FAMILY = 'Tellr Emoji';
 /** Systemeigene Emoji-Schriften (macOS/iOS, Windows) zuerst, sonst die mitgelieferte */
 export const EMOJI_FONT_STACK = `'Apple Color Emoji', 'Segoe UI Emoji', '${EMOJI_FONT_FAMILY}'`;
 
+/** Adressen der Schriftdateien (für die CSP des Mailrahmens) */
+export const EMOJI_FONT_URLS = RANGES.map((_, i) => FILES[`../assets/emoji/noto-color-emoji-${i}.woff2`]).filter((u): u is string => !!u);
+
 /** @font-face-Regeln der Emoji-Schrift (auch für eigenständige Dokumente wie den Mail-iframe) */
 export const EMOJI_FONT_FACES = RANGES.map((range, i) => {
   const url = FILES[`../assets/emoji/noto-color-emoji-${i}.woff2`];

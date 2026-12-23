@@ -70,8 +70,7 @@ import {
   useCalendars,
   useEvents,
   usePeopleEvents,
-  type AccountError,
-} from './api';
+  type AccountError, withDetails } from './api';
 import { EventDetails } from './EventDetails';
 import { briefingEventOf, openBriefing } from '@/features/ai/briefing';
 import { useEventActions } from './event-actions';
@@ -494,7 +493,9 @@ export default function CalendarPage() {
             {
               label: 'Duplizieren',
               icon: <CopyPlus />,
-              onClick: () => {
+              onClick: async () => {
+                const full = await withDetails(ev).catch((err: unknown) => void toast.error(errorMessage(err)));
+                if (!full) return;
                 setDetail(null);
                 setEditor({
                   start: new Date(ev.start),
@@ -502,10 +503,10 @@ export default function CalendarPage() {
                   allDay: ev.allDay,
                   calendarKey: target,
                   draft: {
-                    title: ev.title,
-                    description: eventDescription(ev),
-                    location: ev.location,
-                    attendees: ev.attendees?.map((a) => ({ name: a.name, address: a.address })),
+                    title: full.title,
+                    description: eventDescription(full),
+                    location: full.location,
+                    attendees: full.attendees?.map((a) => ({ name: a.name, address: a.address })),
                   },
                 });
               },

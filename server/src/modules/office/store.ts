@@ -115,6 +115,10 @@ export const officeStore = {
     db().prepare('INSERT OR IGNORE INTO office_conv_grants (file_id, conversation_id, granted_by) VALUES (?, ?, ?)').run(fileId, conversationId, by);
   },
 
+  removeConvGrant(fileId: string, conversationId: string): boolean {
+    return db().prepare('DELETE FROM office_conv_grants WHERE file_id = ? AND conversation_id = ?').run(fileId, conversationId).changes > 0;
+  },
+
   callGrants(fileId: string): string[] {
     return (db().prepare('SELECT call_id FROM office_call_grants WHERE file_id = ?').all(fileId) as { call_id: string }[]).map((r) => r.call_id);
   },

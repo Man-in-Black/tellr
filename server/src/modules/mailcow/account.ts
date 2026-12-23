@@ -89,6 +89,12 @@ export async function buildMailcowSetup(
     throw new AppError(400, 'credentials_required', `Der mailcow-Server hat sich geändert (${prevHost} → ${host}) – bitte das Passwort erneut eingeben.`);
   }
   const matched = instanceId || instances.findByHost(host)?.id || '';
+  // Von der Administration eingerichtetes Konto: Die Kennung des App-Passworts bleibt beim Bearbeiten erhalten – sonst liefe
+  // ein späterer Entzug ins Leere. Ein anderes Postfach wäre ein anderes Konto.
+  const appPasswordId = opts.prev?.appPasswordId;
+  if (appPasswordId && (str(opts.prev?.instanceId) !== matched || str(opts.prev?.email).toLowerCase() !== email)) {
+    throw new BadRequestError('Dieses Konto hat die Administration für ein bestimmtes Postfach eingerichtet – Adresse und Server lassen sich nicht ändern. Bitte ein weiteres Konto anlegen.');
+  }
 
   const imapValues: Record<string, unknown> = {
     name: str(values.name) || email,
@@ -134,6 +140,7 @@ export async function buildMailcowSetup(
       username: email,
       enableCalendar: enableDav,
       enableContacts: enableDav,
+      ...(appPasswordId ? { appPasswordId } : {}),
     },
     secrets: { imapPassword: password },
   };
@@ -170,6 +177,8 @@ function importMailcowConfig(cfg: Record<string, unknown>, opts: { trusted: bool
     out.imapUser = email;
     out.username = email;
   }
+  // Verwaltetes Konto nie auf ein anderes Postfach umschreiben (das App-Passwort bliebe beim Entzug bestehen)
+  if (!opts.trusted && opts.prev?.appPasswordId && (str(opts.prev.instanceId) !== instanceId || str(opts.prev.email).toLowerCase() !== email)) return null;
   const managed = opts.trusted ? appPasswordId : opts.prev && str(opts.prev.instanceId) === instanceId ? opts.prev.appPasswordId : undefined;
   if (managed !== undefined && managed !== null && managed !== '') out.appPasswordId = managed;
   return out;

@@ -84,7 +84,14 @@ export class BridgeManager {
     const allowed = new Map<string, boolean>();
     for (const rec of connectionStore.all()) {
       if (!allowed.has(rec.userId)) allowed.set(rec.userId, bridgesAllowed(rec.userId));
-      if (allowed.get(rec.userId)) this.start(rec);
+      if (!allowed.get(rec.userId)) continue;
+      try {
+        this.start(rec);
+      } catch (err) {
+        // Eine unbrauchbare Verbindung darf die der anderen nicht aufhalten
+        this.ctx.log.warn({ err, connectionId: rec.id }, 'Chat-Verbindung konnte nicht gestartet werden');
+        this.status.set(rec.id, { status: 'error', error: 'Verbindung unbrauchbar – bitte löschen und neu einrichten' });
+      }
     }
   }
 
@@ -108,7 +115,15 @@ export class BridgeManager {
   /** Verbindungen nach einer Änderung am Benutzer anhalten bzw. (wieder) starten */
   syncUser(userId: string) {
     if (!bridgesAllowed(userId)) return this.stopUser(userId);
-    for (const rec of connectionStore.list(userId)) if (!this.bridges.has(rec.id)) this.start(rec);
+    for (const rec of connectionStore.list(userId)) {
+      if (this.bridges.has(rec.id)) continue;
+      try {
+        this.start(rec);
+      } catch (err) {
+        this.ctx.log.warn({ err, connectionId: rec.id }, 'Chat-Verbindung konnte nicht gestartet werden');
+        this.status.set(rec.id, { status: 'error', error: 'Verbindung unbrauchbar – bitte löschen und neu einrichten' });
+      }
+    }
   }
 
   /** Browser des Benutzers verbunden/getrennt → Abfrageintervalle anpassen */

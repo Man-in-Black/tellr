@@ -44,7 +44,7 @@ export function ChatSettingsSection() {
                 label="E-Mail, wenn ich offline bin"
                 hint={
                   guest
-                    ? `Liest du Nachrichten nicht innerhalb der Wartezeit und bist nicht in Tellr angemeldet, bekommst du eine E-Mail an ${me?.email ?? 'deine Adresse'} mit Link in den Chat – ohne Nachrichtentexte. Stummgeschaltete Unterhaltungen und reine Thread-Antworten zählen nicht.`
+                    ? `Liest du Nachrichten nicht innerhalb der Wartezeit und bist nicht in Tellr angemeldet, bekommst du eine E-Mail an ${me?.email ?? 'deine Adresse'} mit Link in den Chat – ohne Nachrichtentexte. Nach einer Änderung deiner Adresse erst wieder, wenn die Administration sie bestätigt hat. Stummgeschaltete Unterhaltungen und reine Thread-Antworten zählen nicht.`
                     : 'Liest du Nachrichten nicht innerhalb der Wartezeit und bist nicht in Tellr angemeldet, schickt Tellr dir über dein eigenes Postfach eine E-Mail mit Link in den Chat. Stummgeschaltete Unterhaltungen und reine Thread-Antworten zählen nicht.'
                 }
               >

@@ -22,6 +22,7 @@ import type {
 } from '@tellr/shared';
 import { audit } from '../../core/audit.js';
 import { AppError, BadRequestError } from '../../core/errors.js';
+import { cutText } from '../../core/text.js';
 import { defineModule } from '../../core/module.js';
 import { uploads } from '../../core/uploads.js';
 import { parse, sendFile } from '../../routes/util.js';
@@ -97,7 +98,7 @@ function mapDoc(d: RawDoc): PaperlessDocument {
   };
 }
 
-const mapNamed = (n: RawNamed): PaperlessNamed => ({ id: n.id, name: n.name, color: n.color ?? null, documentCount: n.document_count ?? null });
+const mapNamed = (n: RawNamed): PaperlessNamed => ({ id: n.id, name: cutText(n.name, 500), color: typeof n.color === 'string' ? cutText(n.color, 50) : null, documentCount: n.document_count ?? null });
 
 const mapStats = (s: RawStats): PaperlessStats => ({
   documents: s.documents_total ?? 0,
@@ -168,16 +169,15 @@ export default defineModule({
 
     app.get('/meta', async (req): Promise<PaperlessMeta> => {
       const c = paperless.client(req.user.id, paperless.instanceParam(req));
-      const [correspondents, documentTypes, tags] = await Promise.all([
-        c.all<RawNamed>('correspondents/'),
-        c.all<RawNamed>('document_types/'),
-        c.all<RawNamed>('tags/'),
-      ]);
+      // Nacheinander: so liegt immer nur eine Seite einer (womöglich eigenen) Instanz im Speicher
+      const correspondents = await c.all('correspondents/', mapNamed);
+      const documentTypes = await c.all('document_types/', mapNamed);
+      const tags = await c.all('tags/', mapNamed);
       const byName = (a: PaperlessNamed, b: PaperlessNamed) => a.name.localeCompare(b.name, 'de');
       return {
-        correspondents: correspondents.map(mapNamed).sort(byName),
-        documentTypes: documentTypes.map(mapNamed).sort(byName),
-        tags: tags.map(mapNamed).sort(byName),
+        correspondents: correspondents.sort(byName),
+        documentTypes: documentTypes.sort(byName),
+        tags: tags.sort(byName),
       };
     });
 

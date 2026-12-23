@@ -47,7 +47,7 @@ import { tenantOf } from '../../core/tenants.js';
 import { isAdminReq } from '../../routes/admin.js';
 import { parse, sendFile } from '../../routes/util.js';
 import { pushStore } from '../notifications/push.js';
-import { bridgeMigrations, extPrefs, isExternalId, parseExtId, previewText as extPreview } from './bridges/common.js';
+import { bridgeMigrations, extPrefs, isConnectionSecrets, isExternalId, parseExtId, previewText as extPreview } from './bridges/common.js';
 import { gifFile } from './bridges/gif.js';
 import { BridgeManager, requireBridgeUser, syncUserBridges } from './bridges/manager.js';
 import { callHooks } from './calls.js';
@@ -398,11 +398,21 @@ export default defineModule({
       secretColumns: ['secrets_enc'],
       naturalKey: ['type', 'base_url', 'username'],
       maxRows: 50,
+      checkSecrets(s) {
+        try {
+          if (s.secrets_enc === null || isConnectionSecrets(JSON.parse(String(s.secrets_enc)))) return;
+        } catch {
+          /* kein JSON */
+        }
+        return 'Chat-Verbindung mit unlesbaren Zugangsdaten übersprungen';
+      },
       prepare(row, ctx) {
         if (!['mattermost', 'talk', 'teams'].includes(String(row.type))) return 'Unbekannter Chat-Dienst übersprungen';
         let cfg = String(row.config_json ?? '{}');
         try {
-          JSON.parse(cfg);
+          const parsed = JSON.parse(cfg) as unknown;
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('kein Objekt');
+          if (row.type !== 'teams') new URL(String(row.base_url));
         } catch {
           return 'Ungültige Chat-Verbindung übersprungen';
         }
@@ -518,7 +528,7 @@ export default defineModule({
       return { ok: true };
     });
 
-    app.post('/conversations', async (req) => {
+    app.post('/conversations', { config: userLimit(30) }, async (req) => {
       const body = parse(createSchema, req.body);
       if (body.connectionId) {
         const bridge = bridges(req.user.id).get(req.user.id, body.connectionId);
@@ -622,7 +632,7 @@ export default defineModule({
       const { deleted, message } = chatStore.removeMember(id, req.user.id, userId);
       publishTo([userId], { type: 'chat.conversation', conversationId: id, removed: true, revoked: userId !== req.user.id });
       // Laufender Anruf: Entfernte sofort hinauswerfen (ihr LiveKit-Token gilt sonst weiter)
-      callHooks.membersChanged?.(id);
+      callHooks.membersChanged?.(id, userId);
       if (deleted) {
         publishTo(before, { type: 'chat.conversation', conversationId: id, removed: true });
       } else {
@@ -920,7 +930,10 @@ export default defineModule({
         notExternal(body.conversationId);
         chatStore.requireMember(body.conversationId, req.user.id);
         // Direktnachrichten lassen sich nicht erweitern → Einladung in eine eigene Direktnachricht
-        if (chatStore.conversationRow(body.conversationId).kind === 'group') conversationId = body.conversationId;
+        if (chatStore.conversationRow(body.conversationId).kind === 'group') {
+          chatStore.requireInviteTo(body.conversationId, req.user.id);
+          conversationId = body.conversationId;
+        }
       }
       // Sichtbarkeitsgruppen vergibt nur der Admin (per API-Token nur mit Scope "admin")
       const groupIds = isAdminReq(req) ? (body.groupIds ?? []) : [];

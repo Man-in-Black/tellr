@@ -24,7 +24,7 @@ import { accessMigrations, defaultModelFor, modelAccess, resolveTarget } from '.
 import { modelAccessRoutes, modelAccessConfigSections } from './access-routes.js';
 import { aiServerRoutes, aiServerConfigSections } from './server-routes.js';
 import { usageMigrations } from './usage.js';
-import { accountServerId, accountsOnServer, aiServers, canUseServer, serverById, serversFor, serverMigrations, userServerId } from './servers.js';
+import { AiSourceUnknownError, accountServerId, accountsOnServer, aiServers, canUseServer, serverById, serversFor, serverMigrations, userServerId } from './servers.js';
 import { briefingDetail, briefingInfo, briefingMigrations, briefingStore, chatContextOf, generateBriefing, registerBriefingWatcher } from './briefing.js';
 
 let pruneTimer: NodeJS.Timeout | null = null;
@@ -43,6 +43,7 @@ const requestSchema = z.object({
   html: z.boolean().optional(),
   background: z.string().max(BACKGROUND_MAX + 100).optional(),
   accountId: z.string().max(500).optional(),
+  sourceAccountId: z.string().max(500).optional(),
 });
 
 const sourceIds = z.array(z.string().max(64)).max(30);
@@ -86,6 +87,7 @@ const chatSchema = z.object({
   timeZone: timeZoneSchema,
   model: z.string().max(200).optional(),
   contextKey: z.string().max(4000).optional(),
+  serverId: z.string().min(1).max(100).optional(),
 });
 
 const knowledgeSchema = z.object({
@@ -118,6 +120,7 @@ const storedChatSchema = z.object({
   searchKnowledge: z.boolean().optional(),
   knowledgeSources: sourceIds.optional(),
   model: z.string().max(200).nullish(),
+  serverId: z.string().min(1).max(100).nullish(),
   messages: z
     .array(
       z.object({
@@ -160,11 +163,15 @@ const aiRateLimit = (name: string) => ({
   rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: (req: FastifyRequest) => (req.user?.id ? `ai-${name}:${req.user.id}` : byNet(req)) },
 });
 
-/** Eigenes Konto zur ID (fremde/unbekannte = null) */
+/**
+ * Eigenes Konto zur ID (ohne ID = null). Unbekannte und fremde Konten lehnt es ab, statt sie wie „kein Postfach“ zu
+ * behandeln – sonst ginge der Inhalt still an den Server des Benutzers.
+ */
 function ownAccount(ctx: ModuleContext, userId: string, id: string | null | undefined): AccountRecord | null {
   if (!id) return null;
   const acc = ctx.accounts.findById(id);
-  return acc && acc.userId === userId ? acc : null;
+  if (!acc || acc.userId !== userId) throw new AiSourceUnknownError('Das Postfach dieses Inhalts');
+  return acc;
 }
 
 /** Konto zum Chat-Kontext ("message|konto|…", "conversation|konto|…", "briefing|id") */
@@ -172,8 +179,33 @@ function accountOfContext(ctx: ModuleContext, userId: string, key: string | unde
   if (!key) return null;
   const [kind, id] = key.split('|');
   if (kind === 'message' || kind === 'conversation') return ownAccount(ctx, userId, id);
-  if (kind === 'briefing' && id) return ownAccount(ctx, userId, briefingStore.get(userId, id)?.account_id);
+  if (kind === 'briefing' && id) {
+    const row = briefingStore.get(userId, id);
+    if (!row) throw new AiSourceUnknownError('Das Briefing');
+    return ownAccount(ctx, userId, row.account_id);
+  }
   return null;
+}
+
+/**
+ * Konto und KI-Server eines Chats. Ein begonnener Chat (serverId) bleibt bei dem Server, an den sein Verlauf ging –
+ * auch wenn der Kontext entfernt wurde, das Briefing schon aufgeräumt ist oder der Benutzer inzwischen einen anderen
+ * Server gewählt hat. Hat das Postfach des Kontexts jetzt einen anderen Server, passt beides nicht mehr zusammen.
+ */
+function chatServer(ctx: ModuleContext, userId: string, contextKey: string | undefined, serverId: string | undefined): { account: AccountRecord | null; serverId?: string } {
+  let account: AccountRecord | null = null;
+  try {
+    account = accountOfContext(ctx, userId, contextKey);
+  } catch (err) {
+    if (!serverId || !(err instanceof AiSourceUnknownError)) throw err;
+  }
+  if (serverId && account && accountServerId(userId, account) !== serverId) {
+    throw new AppError(409, 'ai_server_changed', 'Das Postfach dieses Chats nutzt inzwischen einen anderen KI-Server. Der bisherige Verlauf wird nicht dorthin geschickt – bitte einen neuen Chat beginnen.');
+  }
+  if (serverId && !canUseServer(userId, serverId)) {
+    throw new AppError(409, 'ai_server_unavailable', 'Der KI-Server dieses Chats ist nicht (mehr) verfügbar. Der bisherige Verlauf wird nicht an einen anderen geschickt – bitte einen neuen Chat beginnen.');
+  }
+  return serverId ? { account, serverId } : { account };
 }
 
 /** Gespeicherte Chats nach der Aufbewahrungsfrist des jeweiligen Benutzers löschen */
@@ -230,10 +262,17 @@ export default defineModule({
       const admin = isAdminReq(req);
       const userId = req.user.id;
       const q = req.query;
-      const account =
-        typeof q.accountId === 'string' && q.accountId
-          ? ownAccount(ctx, userId, q.accountId)
-          : accountOfContext(ctx, userId, typeof q.contextKey === 'string' ? q.contextKey.slice(0, 4000) : undefined);
+      let account: AccountRecord | null = null;
+      try {
+        account =
+          typeof q.accountId === 'string' && q.accountId
+            ? ownAccount(ctx, userId, q.accountId)
+            : accountOfContext(ctx, userId, typeof q.contextKey === 'string' ? q.contextKey.slice(0, 4000) : undefined);
+      } catch (err) {
+        // Mit ausdrücklichem Server (begonnener Chat) gilt dieser, sonst ist keiner feststellbar
+        if (!(err instanceof AiSourceUnknownError)) throw err;
+        if (!q.server) return { enabled: config.ai.enabled, reachable: false, models: [], restricted: false, serverUnavailable: true, error: err.message };
+      }
       const serverId = typeof req.query.server === 'string' && req.query.server ? req.query.server.slice(0, 100) : accountServerId(userId, account);
       const isStandard = serverId === AI_DEFAULT_SERVER;
       const info = serversFor(userId).find((x) => x.id === serverId);
@@ -296,6 +335,15 @@ export default defineModule({
       const settings = users.getSettings(req.user.id);
       // KI-Server des Postfachs, aus dem der Text stammt (sonst der des Benutzers)
       const target = await resolveTarget(req.user.id, { account: ownAccount(ctx, req.user.id, body.accountId), wanted: [body.model] });
+      // Antwort mit einem anderen Absenderkonto: Die Originalmail darf nur an den KI-Server ihres Postfachs
+      const source = ownAccount(ctx, req.user.id, body.sourceAccountId);
+      if (source && accountServerId(req.user.id, source) !== target.server.id) {
+        throw new AppError(
+          409,
+          'ai_server_mismatch',
+          `Die ursprüngliche E-Mail stammt aus dem Postfach „${source.name}“, das einen anderen KI-Server nutzt als der gewählte Absender. Damit sie nicht an den falschen Server geht, bitte einen Absender aus „${source.name}“ wählen – oder die KI hier nicht verwenden.`,
+        );
+      }
       const messages = buildMessages(body, settings.ai.defaultLanguage || 'Deutsch');
 
       const controller = new AbortController();
@@ -434,7 +482,7 @@ export default defineModule({
       const settings = users.getSettings(req.user.id);
       // KI-Server des Kontexts (Mail, Verlauf, Briefing) bzw. des Benutzers. Gesucht wird nur in Postfächern, deren
       // Inhalte an diesen Server gehen dürfen.
-      const target = await resolveTarget(req.user.id, { account: accountOfContext(ctx, req.user.id, body.contextKey), wanted: [body.model] });
+      const target = await resolveTarget(req.user.id, { ...chatServer(ctx, req.user.id, body.contextKey, body.serverId), wanted: [body.model] });
       const allowed = accountsOnServer(req.user.id, ctx.accounts.list(req.user.id), target.server.id);
       const language = settings.ai.defaultLanguage || 'Deutsch';
       const history = trimHistory(body.messages);
@@ -456,6 +504,7 @@ export default defineModule({
       };
 
       try {
+        send({ t: 'server', id: target.server.id });
         const timeZone = safeTimeZone(body.timeZone);
         let sources: string | undefined;
         let searchQuery: string | undefined;

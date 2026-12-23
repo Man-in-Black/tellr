@@ -10,9 +10,10 @@ import * as openpgp from 'openpgp';
 import type { SecurityInfo } from '@tellr/shared';
 import { BadRequestError } from '../../core/errors.js';
 import { headerLines, splitHeaderBody } from '../../core/mime.js';
+import { firstBlock } from '../../core/text.js';
 import { canonicalizeLineEndings, splitEntity } from '../smime/mime-ops.js';
 import { lookupWkd } from './lookup.js';
-import { pgpStore, usable } from './store.js';
+import { emailsOf, pgpStore, usable } from './store.js';
 
 const MAX_DEPTH = 4;
 
@@ -170,16 +171,20 @@ interface VerifyOutcome {
   valid: boolean | null;
   signer?: string;
   keyId?: string;
+  /** Gültig, aber mit einem Schlüssel, der nicht zum Absender gehört */
+  foreign?: boolean;
 }
 
 /** Signaturergebnisse von openpgp auswerten: gültig mit bekanntem Schlüssel, ungültig oder Schlüssel unbekannt */
-async function outcome(sigs: Awaited<ReturnType<typeof openpgp.verify>>['signatures'], keys: openpgp.Key[]): Promise<VerifyOutcome> {
+async function outcome(sigs: Awaited<ReturnType<typeof openpgp.verify>>['signatures'], keys: openpgp.Key[], from?: string): Promise<VerifyOutcome> {
   for (const s of sigs) {
     const keyId = s.keyID.toHex().toUpperCase();
     try {
       await s.verified;
       const key = keys.find((k) => k.getKeys(s.keyID).length > 0);
-      return { valid: true, keyId, signer: key ? key.getUserIDs()[0] : undefined };
+      // Der Schlüssel muss zur Absenderadresse gehören (geprüft wird auch gegen die eigenen Schlüssel)
+      const foreign = !key || !from || !emailsOf(key).includes(from.toLowerCase());
+      return { valid: true, keyId, signer: key ? key.getUserIDs()[0] : undefined, foreign };
     } catch (err) {
       const unknown = /could not find signing key|no.*key/i.test((err as Error).message ?? '');
       return { valid: unknown ? null : false, keyId };
@@ -190,7 +195,15 @@ async function outcome(sigs: Awaited<ReturnType<typeof openpgp.verify>>['signatu
 
 function applyVerify(security: SecurityInfo, v: VerifyOutcome) {
   security.signed = true;
-  if (v.valid === true) {
+  // Ergebnis einer äußeren Signatur nicht stehen lassen
+  delete security.signatureValid;
+  delete security.trusted;
+  delete security.signer;
+  delete security.error;
+  if (v.valid === true && v.foreign) {
+    security.trusted = false;
+    security.error = `PGP-Signatur stammt nicht vom Absender, sondern von ${v.signer ?? `Schlüssel ${v.keyId ?? ''}`}`;
+  } else if (v.valid === true) {
     security.signatureValid = true;
     security.trusted = true;
     if (v.signer) security.signer = v.signer;
@@ -245,7 +258,7 @@ export async function processIncoming(userId: string, raw: Buffer, fromAddress?:
         current = Buffer.from(r.data as Uint8Array);
         security.decrypted = true;
         changed = true;
-        if (r.signatures.length) applyVerify(security, await outcome(r.signatures, verifyKeys));
+        if (r.signatures.length) applyVerify(security, await outcome(r.signatures, verifyKeys, fromAddress));
       } catch {
         security.decrypted = false;
         security.error = 'Entschlüsseln fehlgeschlagen – die Nachricht ist nicht an einen deiner PGP-Schlüssel gerichtet';
@@ -264,7 +277,7 @@ export async function processIncoming(userId: string, raw: Buffer, fromAddress?:
           signature: await openpgp.readSignature({ armoredSignature: sigText }),
           verificationKeys: verifyKeys,
         });
-        applyVerify(security, await outcome(r.signatures, verifyKeys));
+        applyVerify(security, await outcome(r.signatures, verifyKeys, fromAddress));
       } catch {
         applyVerify(security, { valid: false });
       }
@@ -277,11 +290,24 @@ export async function processIncoming(userId: string, raw: Buffer, fromAddress?:
   return { message: join(outer, current), security, changed };
 }
 
+/**
+ * Signiert ist nur der PGP-Block. Steht daneben weiterer Text oder hängen Dateien an, gilt die Nachricht nicht als
+ * signiert – sonst stünde fremder Zusatz unter dem Namen der signierenden Person.
+ */
+function markPartial(security: SecurityInfo, text: string, block: string, hasAttachments: boolean) {
+  const extra = text.trim() !== block.trim();
+  if (!security.signatureValid || (!extra && !hasAttachments)) return;
+  delete security.signatureValid;
+  security.trusted = false;
+  security.partial = true;
+  security.error = `Nur ein Teil dieser Nachricht ist signiert${security.signer ? ` (${security.signer})` : ''} – ${extra ? 'weiterer Text' : 'die Anhänge'} ${extra ? 'kann' : 'können'} von jemand anderem stammen`;
+}
+
 /** Inline-PGP im Text: verschlüsselten Block entschlüsseln bzw. Klartext-Signatur prüfen */
-export async function processInline(userId: string, text: string, fromAddress?: string): Promise<{ text: string; security: SecurityInfo } | null> {
+export async function processInline(userId: string, text: string, fromAddress?: string, hasAttachments = false): Promise<{ text: string; security: SecurityInfo } | null> {
   const security: SecurityInfo = { scheme: 'pgp' };
   const verifyKeys = await pgpStore.verificationKeys(userId, fromAddress);
-  const enc = /-----BEGIN PGP MESSAGE-----[\s\S]+?-----END PGP MESSAGE-----/.exec(text)?.[0];
+  const enc = firstBlock(text, '-----BEGIN PGP MESSAGE-----', '-----END PGP MESSAGE-----');
   if (enc) {
     security.encrypted = true;
     const keys = await pgpStore.privateKeys(userId);
@@ -289,19 +315,21 @@ export async function processInline(userId: string, text: string, fromAddress?: 
     try {
       const r = await openpgp.decrypt({ message: await openpgp.readMessage({ armoredMessage: enc }), decryptionKeys: keys, verificationKeys: verifyKeys });
       security.decrypted = true;
-      if (r.signatures.length) applyVerify(security, await outcome(r.signatures, verifyKeys));
-      return { text: text.replace(enc, String(r.data)), security };
+      if (r.signatures.length) applyVerify(security, await outcome(r.signatures, verifyKeys, fromAddress));
+      markPartial(security, text, enc, hasAttachments);
+      return { text: text.replace(enc, () => String(r.data)), security };
     } catch {
       return { text, security: { ...security, decrypted: false, error: 'Entschlüsseln fehlgeschlagen – die Nachricht ist nicht an einen deiner PGP-Schlüssel gerichtet' } };
     }
   }
-  const signed = /-----BEGIN PGP SIGNED MESSAGE-----[\s\S]+?-----END PGP SIGNATURE-----/.exec(text)?.[0];
+  const signed = firstBlock(text, '-----BEGIN PGP SIGNED MESSAGE-----', '-----END PGP SIGNATURE-----');
   if (!signed) return null;
   try {
     const message = await openpgp.readCleartextMessage({ cleartextMessage: signed });
     const r = await openpgp.verify({ message, verificationKeys: verifyKeys });
-    applyVerify(security, await outcome(r.signatures, verifyKeys));
-    return { text: text.replace(signed, message.getText()), security };
+    applyVerify(security, await outcome(r.signatures, verifyKeys, fromAddress));
+    markPartial(security, text, signed, hasAttachments);
+    return { text: text.replace(signed, () => message.getText()), security };
   } catch {
     applyVerify(security, { valid: false });
     return { text, security };

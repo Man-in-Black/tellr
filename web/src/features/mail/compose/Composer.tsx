@@ -287,6 +287,8 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
       sendAt,
       // Verschlüsselte Herkunft mitführen: übersteht „Rückgängig“ bzw. das Zurückholen eines geplanten Versands (restoreInit)
       encryptedSource: sourceEncrypted || undefined,
+      // Ebenso das Postfach, aus dem Zitat bzw. Inhalt stammen (KI-Server)
+      sourceAccountId: init.originalRef?.accountId ?? init.sourceAccountId,
       followUp: followUp || undefined,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -490,9 +492,9 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
     staleTime: 5 * 60_000,
   });
   const { data: pgpRecipients, isFetching: pgpLookingUp } = useQuery({
-    // lookup=1: fehlende Schlüssel per Web Key Directory beim Mailanbieter der Empfänger suchen
+    // lookup: fehlende Schlüssel per Web Key Directory beim Mailanbieter der Empfänger suchen
     queryKey: ['pgp', 'recipients', recipientEmails.join(',')],
-    queryFn: () => api<Record<string, boolean>>('/pgp/recipients', { query: { emails: recipientEmails.join(','), lookup: '1' } }),
+    queryFn: () => api<Record<string, boolean>>('/pgp/recipients', { method: 'POST', body: { emails: recipientEmails.slice(0, 500), lookup: true } }),
     enabled: pgpEnabled && pgp.encrypt && recipientEmails.length > 0,
     staleTime: 60_000,
   });
@@ -633,6 +635,7 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
       quoteHtml,
       original: init.original,
       originalRef: init.originalRef,
+      sourceAccountId: init.sourceAccountId,
       attachments: attachments.filter((a) => !a.error),
       draftRef,
       signature: { id: sigId, raw: rawSig, manual: sigManual },
@@ -678,8 +681,8 @@ export function Composer({ entry, variant = 'floating' }: { entry: ComposerEntry
 
   /* ───────────── Erweiterungs-Props ───────────── */
   const draft: ComposeDraft = useMemo(
-    () => ({ accountId, message: baseMessage, original: init.original, mode: init.mode }),
-    [accountId, baseMessage, init.original, init.mode],
+    () => ({ accountId, message: baseMessage, original: init.original, sourceAccountId: init.originalRef?.accountId ?? init.sourceAccountId, mode: init.mode }),
+    [accountId, baseMessage, init.original, init.originalRef, init.sourceAccountId, init.mode],
   );
 
   const updateMessage = useCallback((patch: Partial<OutgoingMessage>) => {

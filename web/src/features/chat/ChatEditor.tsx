@@ -6,8 +6,8 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { EditorContent, Extension, InputRule, useEditor, useEditorState, type Editor } from '@tiptap/react';
-import StarterKit from '@tiptap/starter-kit';
 import { Placeholder } from '@tiptap/extensions';
+import { SafeStarterKit } from '@/components/editor/starter-kit';
 import { TEXT_SMILEYS, type ChatUser } from '@tellr/shared';
 import { AtSign, Bold, Code, Italic, Link as LinkIcon, List, ListOrdered, Quote, SquareCode, Strikethrough } from 'lucide-react';
 import { Button, Input } from '@/components/ui';
@@ -128,7 +128,7 @@ export const ChatEditor = forwardRef<ChatEditorHandle, Props>(function ChatEdito
 
   const editor = useEditor({
     extensions: [
-      StarterKit.configure({
+      SafeStarterKit.configure({
         heading: false,
         horizontalRule: false,
         underline: false,

@@ -98,8 +98,20 @@ export function parseMailto(raw: string): { address: string; subject?: string; b
   }
   if (!MAILTO_ADDR.test(address) || address.length > 320) return null;
   const params = new URLSearchParams((m[2] ?? '').slice(1));
-  const clean = (v: string | null, max: number) => (v ? v.replace(/[\r\n]+/g, ' ').slice(0, max) : undefined);
+  // Ohne unsichtbare Zeichen (Steuer-, Richtungs-, Nullbreiten-): Der Benutzer bestätigt den Text und muss ihn sehen können
+  const clean = (v: string | null, max: number) => (v ? v.replace(/[\r\n]+/g, ' ').replace(/[\p{Cc}\p{Cf}]+/gu, '').slice(0, max).trim() || undefined : undefined);
   return { address, subject: clean(params.get('subject'), 300), body: clean(params.get('body'), 2000) };
+}
+
+/**
+ * Betreff und Text der Abmelde-Mail. `custom`: vom Absender des Newsletters vorgegeben (nicht nur „unsubscribe“) – dann
+ * muss der Benutzer den Inhalt sehen und bestätigen, bevor er unter seinem Namen verschickt wird.
+ */
+export function unsubscribeMail(m: { subject?: string; body?: string }): { subject: string; text: string; custom: boolean; confirmText: string } {
+  const subject = m.subject || 'unsubscribe';
+  const text = m.body || 'unsubscribe';
+  const plain = (v: string) => /^unsubscribe$/i.test(v);
+  return { subject, text, custom: !plain(subject) || !plain(text), confirmText: `${subject}\n${text}` };
 }
 
 export const newsletterStore = {

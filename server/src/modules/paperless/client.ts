@@ -4,6 +4,7 @@
  * in Paperless unter „Mein Profil → API-Token“). Fehler kommen als DRF-JSON ({ detail } oder Feldfehler).
  */
 import { config } from '../../config.js';
+import { boundedJson } from '../../core/bounded-json.js';
 import { AppError, BadRequestError, HttpError } from '../../core/errors.js';
 import { safeFetch } from '../../core/safe-fetch.js';
 
@@ -57,6 +58,9 @@ type Query = Record<string, string | number | boolean | undefined | null>;
 
 /** Obergrenzen für Antworten einer benutzerdefinierten Paperless-Adresse (JSON-Listen enthalten OCR-Text) */
 const MAX_JSON_BYTES = 10 * 1024 * 1024;
+/** Eine Seite (1000 Einträge) einer Namensliste */
+const MAX_LIST_PAGE_BYTES = 4 * 1024 * 1024;
+const MAX_LIST_PAGE_VALUES = 100_000;
 /** Dokumente (Original/Archiv-PDF) wie Uploads, mindestens 100 MB */
 const MAX_BINARY_BYTES = () => Math.max(100, config.uploadMaxMb * 2) * 1024 * 1024;
 
@@ -132,12 +136,12 @@ export class PaperlessClient {
 
   async json<T>(path: string, query?: Query): Promise<T> {
     const res = await this.fetch(path, { query });
-    return (await res.json()) as T;
+    return this.restricted ? boundedJson<T>(res, 'Paperless') : ((await res.json()) as T);
   }
 
   async post<T>(path: string, json: unknown): Promise<T> {
     const res = await this.fetch(path, { method: 'POST', json });
-    return (await res.json()) as T;
+    return this.restricted ? boundedJson<T>(res, 'Paperless') : ((await res.json()) as T);
   }
 
   async binary(path: string, query?: Query): Promise<{ data: Buffer; contentType: string; filename?: string }> {
@@ -149,13 +153,20 @@ export class PaperlessClient {
     };
   }
 
-  /** Alle Einträge einer Liste (Korrespondenten, Tags …) */
-  async all<T>(path: string): Promise<T[]> {
+  /**
+   * Alle Einträge einer Liste (Korrespondenten, Tags …). `pick` übernimmt je Eintrag nur die nötigen Felder – alles
+   * andere gäbe erst die letzte Seite wieder frei.
+   */
+  async all<R, T>(path: string, pick: (row: R) => T): Promise<T[]> {
     const out: T[] = [];
     let page = 1;
     for (;;) {
-      const r = await this.json<{ results: T[]; next: string | null }>(path, { page, page_size: 1000 });
-      out.push(...r.results);
+      const res = await this.fetch(path, { query: { page, page_size: 1000 }, maxBytes: MAX_LIST_PAGE_BYTES });
+      const r = this.restricted
+        ? await boundedJson<{ results?: R[]; next?: string | null }>(res, 'Paperless', MAX_LIST_PAGE_VALUES)
+        : ((await res.json()) as { results?: R[]; next?: string | null });
+      if (!Array.isArray(r?.results)) throw new AppError(502, 'paperless_invalid', 'Paperless: unerwartete Antwort');
+      for (const row of r.results.slice(0, 1000)) out.push(pick(row));
       if (!r.next || page >= 20) return out;
       page++;
     }

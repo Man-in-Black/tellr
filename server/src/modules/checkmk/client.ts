@@ -4,6 +4,7 @@
  * /check_mk/api/1.0. Anmeldung: `Authorization: Bearer <Benutzer> <Secret>` (Automationsbenutzer bzw. Benutzer
  * mit Automation-Secret). Es gelten die Rechte dieses Benutzers in Checkmk (sichtbare Hosts, Quittieren …).
  */
+import { boundedJson } from '../../core/bounded-json.js';
 import { AppError, BadRequestError, HttpError } from '../../core/errors.js';
 import { safeFetch } from '../../core/safe-fetch.js';
 
@@ -38,7 +39,8 @@ function checkmkDetail(text: string): string {
 
 type Query = Record<string, string | number | boolean | string[] | undefined | null>;
 
-const MAX_JSON_BYTES = 50 * 1024 * 1024;
+/** Eigene bzw. delegierte Adressen: reicht für über 10 000 Hosts */
+const MAX_JSON_BYTES = 10 * 1024 * 1024;
 
 export class CheckmkClient {
   /** restricted: Adresse stammt vom Benutzer bzw. einer delegierten Rolle → nur erlaubte Ziele, keine Antwortinhalte in Fehlern */
@@ -108,7 +110,7 @@ export class CheckmkClient {
 
   async json<T>(path: string, query?: Query, timeoutMs?: number): Promise<T> {
     const res = await this.fetch(path, { query, timeoutMs });
-    return (await res.json()) as T;
+    return this.restricted ? boundedJson<T>(res, 'Checkmk') : ((await res.json()) as T);
   }
 
   /** Aktion ohne Rückgabe (Checkmk antwortet mit 204) */

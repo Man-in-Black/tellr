@@ -183,7 +183,7 @@ export class DavCalendarProvider implements CalendarProvider, TasksProvider {
     const obj = await this.getObject(calendarId, url);
     const anchor = hint?.start ? new Date(hint.start) : new Date();
     const range = { start: new Date(anchor.getTime() - 400 * 86_400_000), end: new Date(anchor.getTime() + 400 * 86_400_000) };
-    const events = parseEvents(obj.data, { accountId: this.accountId, calendarId, url: obj.url, etag: obj.etag, ownEmails: this.ownEmails() }, range);
+    const events = parseEvents(obj.data, { accountId: this.accountId, calendarId, url: obj.url, etag: obj.etag, ownEmails: this.ownEmails(), budget: { ...newParseBudget(), chars: Infinity } }, range);
     const exact = events.find((e) => e.id === eventId);
     if (exact) return exact;
     // Serie: erste Instanz ab Startzeitpunkt bzw. erste überhaupt
@@ -259,7 +259,8 @@ export class DavCalendarProvider implements CalendarProvider, TasksProvider {
   async listTasks(listId: string, opts: { showCompleted?: boolean }): Promise<Task[]> {
     await this.col(listId);
     const objs = await this.queryObjects(listId, VTODO_FILTER, 'Die Aufgabenliste');
-    const tasks = objs.flatMap((o) => (o.data ? parseTodos(String(o.data), { accountId: this.accountId, listId, url: o.url, etag: o.etag }) : []));
+    const budget = newParseBudget();
+    const tasks = objs.flatMap((o) => (o.data ? parseTodos(String(o.data), { accountId: this.accountId, listId, url: o.url, etag: o.etag, budget }) : []));
     return tasks
       .filter((t) => opts.showCompleted || !t.completed)
       .sort((a, b) => {

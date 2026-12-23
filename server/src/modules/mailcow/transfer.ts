@@ -62,7 +62,7 @@ export const mailcowConfigSection: ConfigSection = {
     const existing = db.prepare('SELECT id, name, base_url FROM mailcow_instances').all() as Omit<InstanceRow, 'api_key_enc' | 'all_users'>[];
     let missing = 0;
     const assign = (id: string, inst: (typeof v.instances)[number]) => {
-      const a = importAssignment(inst, (e, o) => ctx.userIdByEmail(e, o));
+      const a = importAssignment(inst, (e, o) => ctx.userIdByEmail(e, o), ctx.idMap);
       missing += a.missing;
       instances.setAccess(id, { allUsers: inst.allUsers, userIds: a.userIds, groupIds: a.groupIds }, null);
     };

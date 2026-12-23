@@ -208,14 +208,20 @@ export const tenants = {
     return (db().prepare('SELECT COUNT(*) AS n FROM users WHERE tenant_id != ?').get(DEFAULT_TENANT_ID) as { n: number }).n;
   },
 
-  /** Benutzer in einen anderen Mandanten verschieben (Gruppen des alten Mandanten werden gelöst, direkte Rollen bleiben) */
-  moveUser(userId: string, tenantId: string): { from: string; to: string } {
+  /**
+   * Benutzer in einen anderen Mandanten verschieben. Gruppen des alten Mandanten werden gelöst, direkte Rollen bleiben.
+   * Direkt zugewiesene Dienste, Nebenstellen und fremde Postfächer entziehen die Module (userMoveHandlers) – außer mit
+   * keepGrants, z. B. wenn beim Einführen von Mandanten ein ganzes Team samt seiner Zuweisungen umzieht.
+   */
+  moveUser(userId: string, tenantId: string, opts: { keepGrants?: boolean } = {}): { from: string; to: string; grantsRemoved: number } {
     if (!this.exists(tenantId)) throw new BadRequestError('Unbekannter Mandant');
     // Ohne Modul nur noch zurück in den Standardmandanten
     if (!moduleActive && tenantId !== DEFAULT_TENANT_ID) throw new AppError(409, 'module_disabled', 'Das Modul „Mandanten“ ist abgeschaltet');
     const from = tenantOf(userId);
     if (!from) throw new NotFoundError('Benutzer');
-    if (from === tenantId) return { from, to: tenantId };
+    if (from === tenantId) return { from, to: tenantId, grantsRemoved: 0 };
+    let grantsRemoved = 0;
+    const after: (() => void)[] = [];
     db().transaction(() => {
       db().prepare('UPDATE users SET tenant_id = ? WHERE id = ?').run(tenantId, userId);
       // Gruppen gehören zu einem Mandanten – Mitgliedschaften des alten lösen (Rollen über diese Gruppen entfallen damit)
@@ -223,10 +229,28 @@ export const tenants = {
         .prepare('DELETE FROM user_group_members WHERE user_id = ? AND group_id IN (SELECT id FROM user_groups WHERE tenant_id != ?)')
         .run(userId, tenantId);
       // Gäste, die die Person eingeladen hat, bleiben in ihrem Mandanten (gehören zum Mandanten zum Zeitpunkt der Einladung)
+      for (const handler of userMovedHandlers) handler(userId, { from, to: tenantId });
+      if (!opts.keepGrants) {
+        for (const handler of userMoveHandlers) {
+          const r = handler(userId, { from, to: tenantId });
+          grantsRemoved += r.removed;
+          if (r.after) after.push(r.after);
+        }
+      }
     })();
-    return { from, to: tenantId };
+    for (const fn of after) fn();
+    return { from, to: tenantId, grantsRemoved };
   },
 };
+
+/**
+ * Entzug persönlicher Zuweisungen beim Mandantenwechsel: Jedes Modul, das einzelnen Benutzern etwas zuweist, trägt hier
+ * eine Funktion ein. Sie läuft in der Transaktion des Wechsels; `after` folgt nach dem Abschluss (z. B. Aufrufe bei Diensten).
+ */
+export const userMoveHandlers: ((userId: string, move: { from: string; to: string }) => { removed: number; after?: () => void })[] = [];
+
+/** Nach jedem Mandantenwechsel, auch mit keepGrants (in derselben Transaktion, der Benutzer gehört schon zum neuen Mandanten) */
+export const userMovedHandlers: ((userId: string, move: { from: string; to: string }) => void)[] = [];
 
 /** Mandant eines Benutzers (null = unbekannter Benutzer) */
 export function tenantOf(userId: string): string | null {

@@ -57,11 +57,20 @@ async function decode(userId: string, mail: MailProvider, folderId: string, mess
   return { parsed, attachments, security: r.security, changed: r.changed };
 }
 
+/** Nutzbare Schlüssel einer Datei (höchstens 20), nur der öffentliche Teil */
+async function usablePublic(keys: openpgp.Key[]): Promise<openpgp.Key[]> {
+  const out: openpgp.Key[] = [];
+  for (const k of keys.slice(0, 20)) if (await usable(k)) out.push(k.isPrivate() ? k.toPublic() : k);
+  return out;
+}
+
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 const generateSchema = z.object({ email: z.string().trim().toLowerCase().email().max(254), name: z.string().trim().max(200).optional() });
 const importSchema = z.object({ armored: z.string().min(50).max(200_000), passphrase: z.string().max(1000).optional() });
-const contactImportSchema = z.object({ armored: z.string().min(50).max(500_000), email: z.string().trim().toLowerCase().email().max(254).optional() });
+/** Fingerabdrücke, deren Übernahme anstelle eines anderen Schlüssels die Person bestätigt hat */
+const confirmedSchema = z.array(z.string().max(100)).max(100).default([]);
+const contactImportSchema = z.object({ armored: z.string().min(50).max(500_000), email: z.string().trim().toLowerCase().email().max(254).optional(), confirmed: confirmedSchema });
 
 export default defineModule({
   id: 'pgp',
@@ -94,7 +103,7 @@ export default defineModule({
         // Inline-PGP: Klartext entschlüsseln bzw. prüfen; HTML-Fassung aus dem Text (eingebettete Blöcke im HTML
         // wären nach dem Entschlüsseln ungefiltert)
         const source = msg.text ?? '';
-        const r = await processInline(vctx.userId, source, msg.from?.address);
+        const r = await processInline(vctx.userId, source, msg.from?.address, msg.attachments.length > 0);
         if (!r) return msg;
         return { ...msg, text: r.text, html: `<pre style="white-space:pre-wrap;font-family:inherit">${escapeHtml(r.text)}</pre>`, security: r.security };
       } catch (err) {
@@ -198,18 +207,14 @@ export default defineModule({
       } catch {
         throw new BadRequestError('Kein öffentlicher PGP-Schlüssel („-----BEGIN PGP PUBLIC KEY BLOCK-----“) erkannt');
       }
-      const saved = [];
-      for (const k of keys.slice(0, 20)) {
-        if (!(await usable(k))) continue;
-        saved.push(...(await pgpStore.saveContact(req.user.id, k.isPrivate() ? k.toPublic() : k, 'import', b.email)));
-      }
+      const saved = await pgpStore.saveContacts(req.user.id, await usablePublic(keys), 'import', b.email, b.confirmed);
       if (!saved.length) throw new BadRequestError('Kein nutzbarer Schlüssel (abgelaufen, widerrufen oder ohne passende Adresse)');
       return saved;
     });
 
     /** Schlüssel aus einem Mail-Anhang (application/pgp-keys bzw. .asc) übernehmen */
     app.post('/contacts/from-attachment', async (req) => {
-      const b = parse(z.object({ accountId: z.string().max(200), folderId: z.string().max(2000), messageId: z.string().max(2000), attachmentId: z.string().max(2000) }), req.body);
+      const b = parse(z.object({ accountId: z.string().max(200), folderId: z.string().max(2000), messageId: z.string().max(2000), attachmentId: z.string().max(2000), confirmed: confirmedSchema }), req.body);
       // Über die Anhang-Resolver (auch Anhänge entschlüsselter Nachrichten); prüft die Kontozugehörigkeit
       const file = await ctx.mail.getAttachment(req.user.id, b.accountId, b.folderId, b.messageId, b.attachmentId);
       if (file.data.length > 500_000) throw new BadRequestError('Anhang zu groß für einen Schlüssel');
@@ -220,9 +225,11 @@ export default defineModule({
       } catch {
         throw new BadRequestError('Der Anhang enthält keinen PGP-Schlüssel');
       }
-      const saved = [];
-      for (const k of keys.slice(0, 20)) if (await usable(k)) saved.push(...(await pgpStore.saveContact(req.user.id, k.isPrivate() ? k.toPublic() : k, 'mail')));
-      if (!saved.length) throw new BadRequestError('Kein nutzbarer Schlüssel im Anhang');
+      // Nur für die Adresse des Absenders: Ein Schlüssel kann beliebige weitere Adressen nennen
+      const from = (await ctx.accounts.require(req.user.id, b.accountId, 'mail').getMessage(b.folderId, b.messageId)).from?.address?.toLowerCase();
+      if (!from) throw new BadRequestError('Die Nachricht hat keinen Absender – der Schlüssel lässt sich nicht zuordnen');
+      const saved = await pgpStore.saveContacts(req.user.id, await usablePublic(keys), 'mail', from, b.confirmed);
+      if (!saved.length) throw new BadRequestError(`Kein nutzbarer Schlüssel für ${from} im Anhang – Schlüssel anderer Personen bitte unter Einstellungen → PGP einfügen`);
       return saved;
     });
 
@@ -233,7 +240,7 @@ export default defineModule({
 
     /** Schlüssel suchen: WKD, auf Wunsch zusätzlich keys.openpgp.org – Treffer werden gespeichert */
     app.post('/lookup', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req): Promise<PgpLookupResult> => {
-      const b = parse(z.object({ email: z.string().trim().toLowerCase().email().max(254), keyserver: z.boolean().default(false) }), req.body);
+      const b = parse(z.object({ email: z.string().trim().toLowerCase().email().max(254), keyserver: z.boolean().default(false), confirmed: confirmedSchema }), req.body);
       const searched = ['Web Key Directory'];
       let key = await lookupWkd(b.email);
       let source: 'wkd' | 'keyserver' = 'wkd';
@@ -243,20 +250,24 @@ export default defineModule({
         source = 'keyserver';
       }
       if (!key) return { found: [], searched };
-      return { found: await pgpStore.saveContact(req.user.id, key, source, b.email), searched };
+      return { found: await pgpStore.saveContacts(req.user.id, [key], source, b.email, b.confirmed), searched };
     });
 
-    /** Welche Empfänger haben einen Schlüssel? lookup=1: fehlende per WKD suchen → { "a@b.de": true, … } */
-    app.get<{ Querystring: { emails?: string; lookup?: string } }>('/recipients', async (req) => {
+    /**
+     * Welche Empfänger haben einen Schlüssel? lookup: fehlende per WKD suchen → { "a@b.de": true, … }
+     * POST, weil die Suche fremde Server abfragt und Schlüssel speichert – ein GET ließe sich per Bildverweis aus einer Mail auslösen.
+     */
+    app.post('/recipients', async (req) => {
+      const b = parse(z.object({ emails: z.array(z.string().max(320)).max(500), lookup: z.boolean().optional() }), req.body);
       const out: Record<string, boolean> = {};
-      const emails = (req.query.emails ?? '').split(',').map((s) => s.trim().toLowerCase()).filter((e) => e.includes('@')).slice(0, 50);
+      const emails = b.emails.map((s) => s.trim().toLowerCase()).filter((e) => e.includes('@')).slice(0, 50);
       await Promise.all(
         emails.map(async (e) => {
           if (pgpStore.hasContact(req.user.id, e)) {
             out[e] = true;
             return;
           }
-          if (req.query.lookup === '1') {
+          if (b.lookup) {
             const key = await lookupWkd(e);
             if (key && emailsOf(key).includes(e)) {
               await pgpStore.saveContact(req.user.id, key, 'wkd', e).catch(() => undefined);

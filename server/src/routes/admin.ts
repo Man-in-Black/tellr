@@ -336,7 +336,12 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
       req.body,
     );
     const extra = parse(
-      z.object({ roleIds: z.array(z.string().max(100)).max(200).optional(), tenantId: z.string().max(100).optional() }),
+      z.object({
+        roleIds: z.array(z.string().max(100)).max(200).optional(),
+        tenantId: z.string().max(100).optional(),
+        /** Beim Verschieben direkt zugewiesene Dienste, Nebenstellen und Postfächer behalten */
+        keepGrants: z.boolean().default(false),
+      }),
       req.body,
     );
     requireManageable(req, req.params.id, { allowSelf: true });
@@ -377,7 +382,7 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
     const rolesChanged = applyRoles(req, req.params.id, extra.roleIds);
     let moved: { from: string; to: string } | undefined;
     if (extra.tenantId !== undefined && extra.tenantId !== before.tenant_id) {
-      moved = tenants.moveUser(req.params.id, extra.tenantId);
+      moved = tenants.moveUser(req.params.id, extra.tenantId, { keepGrants: extra.keepGrants });
       audit.log('admin.user_moved', { req, userId: req.params.id, details: moved });
     }
     audit.log('admin.user_updated', {
@@ -564,12 +569,12 @@ export async function adminRoutes(app: FastifyInstance, ctx: ModuleContext) {
 
   /** Benutzer einem Mandanten zuordnen (verschieben) */
   app.post<{ Params: { id: string } }>('/api/admin/tenants/:id/users', async (req) => {
-    const { userIds } = parse(z.object({ userIds: z.array(z.string().max(100)).min(1).max(5000) }), req.body);
+    const { userIds, keepGrants } = parse(z.object({ userIds: z.array(z.string().max(100)).min(1).max(5000), keepGrants: z.boolean().default(false) }), req.body);
     const target = tenants.get(req.params.id);
     let moved = 0;
     for (const id of [...new Set(userIds)]) {
       if (!users.row(id)) continue;
-      const r = tenants.moveUser(id, target.id);
+      const r = tenants.moveUser(id, target.id, { keepGrants });
       if (r.from !== r.to) {
         moved++;
         audit.log('admin.user_moved', { req, userId: id, details: r });

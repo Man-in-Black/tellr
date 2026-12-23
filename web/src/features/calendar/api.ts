@@ -131,6 +131,11 @@ export function getEvent(accountId: string, calendarId: string, eventId: string)
   });
 }
 
+/** Termin samt Beschreibung und Teilnehmern – die Liste lässt sie bei sehr großen Serien weg */
+export async function withDetails(event: CalendarEvent): Promise<CalendarEvent> {
+  return event.detailsOmitted ? { ...(await getEvent(event.accountId, event.calendarId, event.id)), detailsOmitted: undefined } : event;
+}
+
 export function createEvent(accountId: string, calendarId: string, event: EventInput) {
   return api<CalendarEvent>(`/calendar/accounts/${encodeURIComponent(accountId)}/events`, {
     method: 'POST',

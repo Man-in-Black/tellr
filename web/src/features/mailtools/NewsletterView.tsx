@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Archive, MailMinus, RefreshCw, Trash2, Zap } from 'lucide-react';
 import type { NewsletterScan, NewsletterSender } from '@tellr/shared';
-import { errorMessage } from '@/lib/api';
+import { ApiError, errorMessage } from '@/lib/api';
 import { useAccountMap, useAccounts, useAccountsWith } from '@/lib/queries';
 import { AccountMultiSelect } from '@/components/AccountMultiSelect';
 import { formatListDate, openExternal } from '@/lib/utils';
@@ -105,7 +105,28 @@ export function NewsletterView() {
       if (!ok) return;
     }
     await withBusy(s, async () => {
-      const r = await unsubscribeSender(s.accountId, s.address, s.unsubscribe?.sameOrg === false ? target : undefined);
+      const confirmTarget = s.unsubscribe?.sameOrg === false ? target : undefined;
+      let r;
+      try {
+        r = await unsubscribeSender(s.accountId, s.address, confirmTarget);
+      } catch (err) {
+        if (!(err instanceof ApiError) || err.code !== 'unsubscribe_confirm_text') throw err;
+        // Betreff und Text gibt der Absender vor: erst zeigen, dann unter eigenem Namen verschicken
+        const d = err.details as { address: string; subject: string; text: string; confirmText: string };
+        const ok = await confirm(
+          <>
+            Zum Abmelden schickt Tellr in deinem Namen diese E-Mail an <b>{d.address}</b>. Den Inhalt gibt der Absender vor – nur senden, wenn er nach einer Abmeldung aussieht.
+            <span className="mt-3 block max-h-60 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-border p-2 text-sm">
+              <b>Betreff:</b> {d.subject}
+              {'\n'}
+              <b>Text:</b> {d.text}
+            </span>
+          </>,
+          { danger: true },
+        );
+        if (!ok) return;
+        r = await unsubscribeSender(s.accountId, s.address, confirmTarget, d.confirmText);
+      }
       patchSender(s, { unsubscribedAt: new Date().toISOString() });
       if (r.method === 'link') {
         openExternal(r.url);

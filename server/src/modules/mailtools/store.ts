@@ -4,6 +4,7 @@
  * ordnerabhängigen IDs (IMAP) – zusätzlich über den Message-ID-Header wiedererkannt.
  */
 import type { EmailAddress } from '@tellr/shared';
+import { replyPrefixStripper } from '../../core/text.js';
 
 const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
 
@@ -113,13 +114,11 @@ export function parseJson<T>(raw: string | null | undefined, fallback: T): T {
 
 export const lower = (s: string | undefined | null) => (s ?? '').trim().toLowerCase();
 
+const withoutReplyPrefix = replyPrefixStripper(['re', 'aw', 'wg', 'fw', 'fwd', 'antw', 'sv', 'vs', 'tr', 'rif', 'ref']);
+
 /** Betreff ohne Antwort-/Weiterleitungs-Präfixe (Re:, AW:, WG:, Fwd: …), klein geschrieben */
 export function normSubject(s: string | undefined | null): string {
-  return (s ?? '')
-    .replace(/^(\s*(re|aw|wg|fw|fwd|antw|sv|vs|tr|rif|ref)\s*(\[\d+\])?\s*:\s*)+/i, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
+  return withoutReplyPrefix(s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 /** Adresse kürzen/bereinigen für die Ablage */

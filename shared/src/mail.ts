@@ -106,6 +106,8 @@ export interface SecurityInfo {
   signatureValid?: boolean;
   /** false: Signatur intakt, aber Zertifikatskette nicht vertrauenswürdig (unbekannte CA, abgelaufen, …) */
   trusted?: boolean;
+  /** Nur ein Teil der Nachricht ist signiert (Inline-PGP mit weiterem Text oder Anhängen) */
+  partial?: boolean;
   signer?: string;
   signerCertSubject?: string;
   encrypted?: boolean;
@@ -184,6 +186,11 @@ export interface OutgoingMessage {
    * so bleibt der EFAIL-Schutz nach „Rückgängig“ bzw. dem Zurückholen eines geplanten Versands erhalten.
    */
   encryptedSource?: boolean;
+  /**
+   * Nur für den Client (wie encryptedSource): Postfach, aus dem zitierter bzw. übernommener Inhalt stammt – nach
+   * „Rückgängig“ entscheidet es weiter mit, welcher KI-Server den Text sehen darf.
+   */
+  sourceAccountId?: string;
   /** Nachfassen (Modul mailtools): erinnern, wenn bis dahin keine Antwort kommt */
   followUp?: FollowUpOption | null;
 }

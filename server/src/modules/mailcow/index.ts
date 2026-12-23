@@ -19,6 +19,7 @@ import { delegatedTarget } from '../../core/delegated-target.js';
 import { assertDelegatedTarget } from '../../core/safe-fetch.js';
 import { AppError, BadRequestError, NotFoundError, publicErrorMessage } from '../../core/errors.js';
 import { defineModule, type AccountRecord, type ModuleContext } from '../../core/module.js';
+import { tenants, userMoveHandlers } from '../../core/tenants.js';
 import { users } from '../../core/users.js';
 import { addressInScope, assertTenantAddress, requirePermission, requireUserInScope, tenantScope } from '../../routes/admin.js';
 import { parse } from '../../routes/util.js';
@@ -155,7 +156,7 @@ async function grantMailAccess(ctx: ModuleContext, userId: string, instanceId: s
     // verify: der IMAP/SMTP-Login mit dem neuen App-Passwort muss klappen
     const setup = await buildMailcowSetup({ name: user.name || mailbox, email: mailbox, password, instanceId, enableDav: true }, { verify: true });
     setup.config = { ...setup.config, appPasswordId };
-    return { accountId: ctx.accounts.create(userId, 'mailcow', setup).id, created: true };
+    return { accountId: ctx.accounts.create(userId, 'mailcow', setup, { loginProven: true }).id, created: true };
   } catch (err) {
     await client.write('delete/app-passwd', [appPasswordId]).catch(() => undefined);
     throw err;
@@ -178,6 +179,44 @@ async function revokeAppPassword(ctx: ModuleContext, acc: AccountRecord) {
     audit.log('mailcow.access_revoked', { userId: acc.userId, details: { mailbox: acc.email, appPasswordId: acc.config.appPasswordId } });
   } catch (err) {
     ctx.log.warn({ err, mailbox: acc.email }, 'mailcow: App-Passwort konnte nicht gelöscht werden');
+  }
+}
+
+/** Läuft das Modul? (gesetzt in init) */
+let activeCtx: ModuleContext | null = null;
+
+/**
+ * Mandantenwechsel: vom Admin zugeordnete Postfächer samt eingerichtetem Konto (und App-Passwort) entziehen. Bleiben
+ * dürfen das Postfach mit der eigenen bestätigten Adresse und Postfächer, deren Domain zum neuen Mandanten gehört.
+ * Bei abgeschaltetem Modul lässt sich das App-Passwort nicht entfernen – dann holt init das nach (revokePending).
+ */
+userMoveHandlers.push((userId, { to }) => {
+  const db = getDb();
+  const keep = (mailbox: string) => ownMailboxOf(userId, mailbox) || tenants.forEmail(mailbox) === to;
+  let removed = 0;
+  if (db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mailcow_links'`).get()) {
+    for (const l of links.forUser(userId).filter((x) => !keep(x.mailbox))) {
+      links.remove(userId, l.instanceId, l.mailbox);
+      removed++;
+    }
+  }
+  const managed = (
+    db
+      .prepare(`SELECT id, email FROM accounts WHERE user_id = ? AND type = 'mailcow' AND json_extract(config_json, '$.appPasswordId') IS NOT NULL`)
+      .all(userId) as { id: string; email: string }[]
+  ).filter((a) => !keep(a.email));
+  const flag = db.prepare(`UPDATE accounts SET enabled = 0, config_json = json_set(config_json, '$.revokePending', json('true')) WHERE id = ?`);
+  for (const a of managed) flag.run(a.id);
+  return { removed: removed + managed.length, after: () => activeCtx && removePending(activeCtx, managed.map((a) => a.id)) };
+});
+
+/** Zum Entzug vorgemerkte Konten löschen (das App-Passwort entfernt der account.deleted-Handler) */
+function removePending(ctx: ModuleContext, ids?: string[]) {
+  const rows = getDb()
+    .prepare(`SELECT id, user_id, email FROM accounts WHERE type = 'mailcow' AND json_extract(config_json, '$.revokePending') = 1`)
+    .all() as { id: string; user_id: string; email: string }[];
+  for (const r of rows.filter((x) => !ids || ids.includes(x.id))) {
+    ctx.accounts.delete(r.user_id, r.id).catch((err) => ctx.log.warn({ err, mailbox: r.email }, 'mailcow: Konto nach Mandantenwechsel nicht entfernt'));
   }
 }
 
@@ -367,6 +406,7 @@ export default defineModule({
         ctx.log.warn({ err }, 'mailcow-Instanz aus Umgebung konnte nicht angelegt werden');
       }
     }
+    activeCtx = ctx;
     ctx.bus.internal.on('account.created', (acc) => autoLink(ctx, acc));
     ctx.bus.internal.on('account.updated', (acc) => autoLink(ctx, acc));
     ctx.bus.internal.on('account.deleted', (acc) => {
@@ -377,6 +417,7 @@ export default defineModule({
       }
       void revokeAppPassword(ctx, acc);
     });
+    removePending(ctx); // Umzug bei abgeschaltetem Modul
   },
 
   routes(app, ctx) {
@@ -654,7 +695,8 @@ export default defineModule({
       }
       links.remove(userId, instanceId, mailbox);
       audit.log('mailcow.link_removed', { req, userId, details: { mailbox, accountsRemoved: revoked } });
-      return { ok: true, accountsRemoved: revoked };
+      // Selbst eingerichtete Konten bleiben – der Aufrufer soll das wissen
+      return { ok: true, accountsRemoved: revoked, accountRemains: !!mailAccountFor(ctx, userId, mailbox) };
     });
 
     /* ───────────── Provisionierung ───────────── */
@@ -730,7 +772,7 @@ export default defineModule({
         if (b.addAccount) {
           try {
             const setup = await buildMailcowSetup({ name: b.name || mailbox, email: mailbox, password: b.password, instanceId: b.instanceId, enableDav: true }, { verify: false });
-            accountId = ctx.accounts.create(userId, 'mailcow', setup).id;
+            accountId = ctx.accounts.create(userId, 'mailcow', setup, { loginProven: true }).id; // Postfach gerade selbst angelegt
           } catch (err) {
             warnings.push(`Konto konnte nicht angelegt werden: ${(err as Error).message}`);
           }

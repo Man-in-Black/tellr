@@ -7,6 +7,7 @@ import { simpleParser, type AddressObject } from 'mailparser';
 import { convert } from 'html-to-text';
 import ICAL from 'ical.js';
 import type { AttachmentInfo, EmailAddress, InviteInfo, MessageDetail, SmimeKind } from '@tellr/shared';
+import { parseCalendar, withRecurBudget } from '../modules/dav/ical.js';
 import type { ResolvedOutgoingMessage } from './providers.js';
 
 export function formatAddress(a: EmailAddress): string {
@@ -571,10 +572,20 @@ export function icsTooComplex(ics: string): boolean {
   return false;
 }
 
-/** ICAL.parse mit Vorprüfung (siehe icsTooComplex) */
+/**
+ * Rechenzeit für die Zeitzonenregeln einer Einladung. Übliche Zonen (auch Outlook ab 1601) brauchen wenige
+ * Millisekunden; parseInvite läuft ohne Zutun des Empfängers (Suchindex, Triage) im gemeinsamen Prozess.
+ */
+const ICS_RECUR_BUDGET_MS = 150;
+
+/**
+ * Einladung aus einer fremden Mail parsen: Vorprüfung (icsTooComplex) und dieselben Prüfungen wie für
+ * Kalenderobjekte (parseCalendar) – u. a. nur jährliche, sichere Zeitzonenregeln, weil ical.js sie schon beim
+ * Lesen der Startzeit entfaltet.
+ */
 function parseIcs(icsText: string): IcalComponent {
   if (icsTooComplex(icsText)) throw new Error('Einladung ist zu groß oder zu komplex');
-  return new ICAL.Component(ICAL.parse(icsText));
+  return parseCalendar(icsText);
 }
 
 /** Liest die wichtigsten Daten einer iCalendar-Einladung (METHOD:REQUEST …). */
@@ -583,15 +594,18 @@ export function parseInvite(icsText: string): InviteInfo | undefined {
     const comp = parseIcs(icsText);
     const vevent = inviteEvent(comp);
     if (!vevent) return undefined;
-    const ev = new ICAL.Event(vevent);
+    // exceptions: [] – sonst rechnet ical.js schon hier die RECURRENCE-ID aller weiteren VEVENTs um (für die Anzeige unnötig)
+    const ev = new ICAL.Event(vevent, { exceptions: [] });
     const organizer = inviteOrganizer(vevent);
+    // Die Umrechnung entfaltet die Zeitzonenregeln der Einladung – mit gemeinsamem Zeitbudget
+    const [start, end] = withRecurBudget(ICS_RECUR_BUDGET_MS, () => [ev.startDate?.toJSDate().toISOString(), ev.endDate?.toJSDate().toISOString()]);
     return {
       method: String(comp.getFirstPropertyValue('method') ?? '') || undefined,
       uid: ev.uid,
       summary: ev.summary,
       location: ev.location || undefined,
-      start: ev.startDate?.toJSDate().toISOString(),
-      end: ev.endDate?.toJSDate().toISOString(),
+      start,
+      end,
       organizer,
       canRespond: String(comp.getFirstPropertyValue('method') ?? '').toUpperCase() === 'REQUEST' && !!organizer,
     };

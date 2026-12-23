@@ -39,7 +39,7 @@ export type Block =
 export type Align = 'left' | 'center' | 'right' | null;
 
 const INLINE =
-  /(\\[`*_[\]|~#>])|(`[^`\n]+`)|(!?\[[^\]\n]*\]\([^\s)]+\))|(\*\*[^\n]+?\*\*)|(~~[^\n]+?~~)|((?<![\w*])\*[^*\s](?:[^*\n]*[^*\s])?\*(?![\w*]))|((?<![\w_])_[^_\s](?:[^_\n]*[^_\s])?_(?![\w_]))|(https?:\/\/[^\s<>]+[^\s<>.,;:!?)\]'"])|(www\.[^\s<>]+[^\s<>.,;:!?)\]'"])/g;
+  /(\\[`*_[\]|~#>])|(`[^`\n]+`)|(!?\[[^\]\n]{0,1000}\]\([^\s)]{1,2000}\))|(\*\*[^\n]+?\*\*)|(~~[^\n]+?~~)|((?<![\w*])\*[^*\s](?:[^*\n]*[^*\s])?\*(?![\w*]))|((?<![\w_])_[^_\s](?:[^_\n]*[^_\s])?_(?![\w_]))|(https?:\/\/[^\s<>]+[^\s<>.,;:!?)\]'"])|(www\.[^\s<>]+[^\s<>.,;:!?)\]'"])/g;
 
 const WEB = /^https?:\/\//i;
 
@@ -72,9 +72,20 @@ const BULLET = /^\s{0,3}[-*•]\s+/;
 const ORDERED = /^\s{0,3}(\d{1,9})[.)]\s+/;
 const QUOTE = /^>\s?/;
 const CONTINUATION = /^\s{2,}\S/;
-const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/;
+const HEADING = /^\s{0,3}(#{1,6})\s([^]*)$/;
 const RULE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/;
-const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+const TABLE_SEP = /^\s*(?:\|\s*)?:?-+:?\s*(?:\|\s*:?-+:?\s*)*(?:\|\s*)?$/;
+/** So viele fehlende Zellen je Tabelle werden ergänzt – sonst ergäben 10 000 Zeichen Millionen leerer Zellen */
+const MAX_PADDING = 2_000;
+
+/** Text einer Überschrift ohne schließende # („## Titel ##“ → „Titel“); als Regex wäre das kubisch */
+export function headingText(rest: string): string {
+  const s = rest.trim();
+  let end = s.length;
+  while (end > 0 && s[end - 1] === '#') end--;
+  // Nur abgesetzte # gehören zur Überschrift („C#“ bleibt)
+  return end > 0 && end < s.length && /\s/.test(s[end - 1]!) ? s.slice(0, end).trimEnd() : s;
+}
 
 /** Tabellenzeile in Zellen zerlegen: | trennt, außer escaped (\|) oder in `Code` */
 export function splitRow(line: string): string[] {
@@ -131,9 +142,10 @@ export function parseMarkdown(md: string): Block[] {
           const r = c.endsWith(':');
           return l && r ? 'center' : r ? 'right' : l ? 'left' : null;
         });
+        let padding = MAX_PADDING;
         const cells = (row: string) => {
           const c = splitRow(row).slice(0, align.length);
-          while (c.length < align.length) c.push('');
+          while (c.length < align.length && padding-- > 0) c.push('');
           return c.map(parseInline);
         };
         const src = [raw, lines[i + 1]!];
@@ -149,7 +161,7 @@ export function parseMarkdown(md: string): Block[] {
       } else if (RULE.test(raw)) {
         blocks.push({ t: 'hr', src: raw });
       } else if ((h = raw.match(HEADING))) {
-        blocks.push({ t: 'h', level: h[1]!.length, line: parseInline(h[2]!), src: raw });
+        blocks.push({ t: 'h', level: h[1]!.length, line: parseInline(headingText(h[2]!)), src: raw });
       } else if (QUOTE.test(raw)) {
         const line = parseInline(raw.replace(QUOTE, ''));
         if (prev?.t === 'quote') prev.lines.push(line);

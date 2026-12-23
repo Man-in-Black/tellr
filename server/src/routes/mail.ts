@@ -54,6 +54,7 @@ const outgoingSchema = z.object({
   draftFolderId: z.string().optional(),
   // Nur Client-Information (verschlüsselte Herkunft) – wird beim geplanten Versand unverändert mitgespeichert
   encryptedSource: z.boolean().optional(),
+  sourceAccountId: z.string().max(500).optional(),
   // Nachfassen (Modul mailtools): erinnern, wenn bis dahin keine Antwort kommt
   followUp: z
     .object({ days: z.number().int().min(1).max(365).optional(), at: z.string().max(40).optional(), task: z.boolean().optional() })

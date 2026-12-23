@@ -336,6 +336,11 @@ export interface AiRequest {
   background?: string;
   /** Konto, aus dem der Text stammt (Mail bzw. Entwurf) – bestimmt den KI-Server */
   accountId?: string;
+  /**
+   * Postfach der Originalmail, wenn sie mitgeht (Antwort, Weiterleitung). Hat es einen anderen KI-Server als accountId
+   * (Absender gewechselt), lehnt der Server ab.
+   */
+  sourceAccountId?: string;
 }
 
 /* ── KI-Chat ── */
@@ -393,6 +398,8 @@ export interface AiChatRequest {
    * damit der KI-Server. Fehlt = KI-Server des Benutzers.
    */
   contextKey?: string;
+  /** KI-Server, an den der bisherige Verlauf ging (Ereignis „server“) – der Chat bleibt bei diesem Server */
+  serverId?: string;
 }
 
 /** Eine Wissensquelle, die der Benutzer im KI-Chat (und für Antwortvorschläge) einschalten kann */
@@ -526,6 +533,8 @@ export interface AiChatSource {
  * status = Zwischenschritt (z. B. Suchanfrage), sources = gefundene Mails, delta = Antworttext.
  */
 export type AiChatEvent =
+  /** KI-Server, der antwortet (kommt zuerst) – bei der nächsten Frage als serverId mitschicken */
+  | { t: 'server'; id: string }
   | { t: 'status'; text: string }
   | { t: 'sources'; items: AiChatSource[]; query: string }
   | { t: 'knowledge'; items: AiKnowledgeSource[]; query: string; failed?: string[] }
@@ -563,6 +572,8 @@ export interface AiChatRecord {
   /** Eingeschaltete Wissensquellen (IDs) */
   knowledgeSources?: string[];
   model?: string | null;
+  /** KI-Server, an den der Verlauf ging (fehlt bei älteren Chats) */
+  serverId?: string | null;
   messages: AiChatStoredMessage[];
   createdAt: string;
   updatedAt: string;

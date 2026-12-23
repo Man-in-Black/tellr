@@ -7,6 +7,7 @@ import { getDb } from '../core/db.js';
 import { AppError, BadRequestError, NotFoundError } from '../core/errors.js';
 import type { ModuleContext } from '../core/module.js';
 import { policies } from '../core/policies.js';
+import { linkHost } from '../core/text.js';
 import { apiTokens } from '../core/tokens.js';
 import { confirmCurrentPassword, reauthGuard, sessions, users } from '../core/users.js';
 import { webhooks } from '../core/webhooks.js';
@@ -184,7 +185,7 @@ export async function profileRoutes(app: FastifyInstance, ctx: ModuleContext) {
     // Ein Webhook leitet Ereignisse dauerhaft nach außen – wie ein API-Token nur mit aktuellem Passwort
     await confirmCurrentPassword(req, password);
     const created = webhooks.create(req.user.id, body);
-    audit.log('api.webhook_created', { req, details: { id: created.webhook.id, name: body.name, url: body.url, events: body.events } });
+    audit.log('api.webhook_created', { req, details: { id: created.webhook.id, name: body.name, host: linkHost(body.url), events: body.events } });
     return created;
   });
 
@@ -197,7 +198,8 @@ export async function profileRoutes(app: FastifyInstance, ctx: ModuleContext) {
     const reactivated = body.active === true && !!current && !current.active;
     if (urlChanged || reactivated) await confirmCurrentPassword(req, password);
     const updated = webhooks.update(req.user.id, req.params.id, body);
-    audit.log('api.webhook_updated', { req, details: { id: req.params.id, ...body } });
+    const { url, ...changed } = body;
+    audit.log('api.webhook_updated', { req, details: { id: req.params.id, ...changed, ...(url ? { host: linkHost(url) } : {}) } });
     return updated;
   });
 

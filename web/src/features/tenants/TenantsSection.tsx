@@ -167,6 +167,7 @@ function TenantDialog({ tenant, onClose, onSaved }: { tenant: Tenant | null; onC
 function AssignDialog({ tenant, tenants, users, onClose, onSaved }: { tenant: Tenant; tenants: Tenant[]; users: AdminUser[]; onClose: () => void; onSaved: () => void }) {
   const [q, setQ] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
+  const [keepGrants, setKeepGrants] = useState(false);
   const tenantName = useMemo(() => new Map(tenants.map((t) => [t.id, t.name])), [tenants]);
   const list = useMemo(() => {
     const term = q.trim().toLocaleLowerCase('de');
@@ -176,7 +177,7 @@ function AssignDialog({ tenant, tenants, users, onClose, onSaved }: { tenant: Te
       .sort((a, b) => a.name.localeCompare(b.name, 'de'));
   }, [users, q, tenant.id]);
   const save = useMutation({
-    mutationFn: () => api<{ moved: number }>(`/admin/tenants/${tenant.id}/users`, { method: 'POST', body: { userIds: picked } }),
+    mutationFn: () => api<{ moved: number }>(`/admin/tenants/${tenant.id}/users`, { method: 'POST', body: { userIds: picked, keepGrants } }),
     onSuccess: (r) => {
       toast.success(`${r.moved} Benutzer nach „${tenant.name}“ verschoben`);
       onSaved();
@@ -200,6 +201,16 @@ function AssignDialog({ tenant, tenants, users, onClose, onSaved }: { tenant: Te
       }
     >
       <div className="space-y-2">
+        <Checkbox
+          checked={keepGrants}
+          onChange={setKeepGrants}
+          label={
+            <span>
+              Direkte Zuweisungen behalten
+              <span className="block text-xs text-muted">Sonst werden persönlich zugewiesene Dienste, Nebenstellen und fremde Postfächer entzogen. Direkt zugewiesene Rollen bleiben in jedem Fall.</span>
+            </span>
+          }
+        />
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
           <Input className="pl-8" placeholder="Name oder E-Mail" value={q} onChange={(e) => setQ(e.target.value)} />

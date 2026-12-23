@@ -18,7 +18,7 @@ import {
   type AutomationTriggerKind,
 } from '@tellr/shared';
 import { Button, Card, Checkbox, Dropdown, EmptyState, Field, IconButton, Input, Modal, PageHeader, Select, Skeleton, Spinner, Switch, Textarea, useConfirm } from '@/components/ui';
-import { errorMessage } from '@/lib/api';
+import { ApiError, errorMessage } from '@/lib/api';
 import { useAccountsWith, useFeature } from '@/lib/queries';
 import { conversationTitle, useConversations, useMe, useUserMap } from '@/features/chat/api';
 import { useZammadMeta } from '@/features/zammad/api';
@@ -51,6 +51,8 @@ export function AutomationsSettings() {
   const a = useRuleActions();
   const { confirm, dialog } = useConfirm();
   const [editing, setEditing] = useState<AutomationRule | 'new' | null>(null);
+  /** Wiedereinschalten braucht das Passwort (Webhook-Aktion) → Editor mit Passwortfeld öffnen */
+  const [askPassword, setAskPassword] = useState(false);
   const [runsFor, setRunsFor] = useState<AutomationRule | null>(null);
   const [testing, setTesting] = useState<string | null>(null);
 
@@ -58,6 +60,11 @@ export function AutomationsSettings() {
     try {
       await a.save({ name: r.name, enabled: !r.enabled, trigger: r.trigger, actions: r.actions }, r.id);
     } catch (e) {
+      if (e instanceof ApiError && e.code === 'password_required') {
+        setAskPassword(true);
+        setEditing({ ...r, enabled: true });
+        return;
+      }
       toast.error(errorMessage(e));
     }
   };
@@ -146,7 +153,7 @@ export function AutomationsSettings() {
           <li>Monitoring-Regeln reagieren auf neue, unbehandelte Probleme (Abfrage alle zwei Minuten).</li>
         </ul>
       </Card>
-      <RuleEditor rule={editing === 'new' ? null : editing} open={editing !== null} onClose={() => setEditing(null)} />
+      <RuleEditor rule={editing === 'new' ? null : editing} open={editing !== null} askPassword={askPassword} onClose={() => (setEditing(null), setAskPassword(false))} />
       <RunsDialog rule={runsFor} onClose={() => setRunsFor(null)} />
       {dialog}
     </div>
@@ -201,7 +208,7 @@ function defaultAction(kind: AutomationActionKind, trigger: AutomationTriggerKin
   }
 }
 
-function RuleEditor({ rule, open, onClose }: { rule: AutomationRule | null; open: boolean; onClose: () => void }) {
+function RuleEditor({ rule, open, askPassword, onClose }: { rule: AutomationRule | null; open: boolean; askPassword: boolean; onClose: () => void }) {
   const caps = useCapabilities();
   const a = useRuleActions();
   const [name, setName] = useState('');
@@ -209,14 +216,18 @@ function RuleEditor({ rule, open, onClose }: { rule: AutomationRule | null; open
   const [trigger, setTrigger] = useState<AutomationTrigger>({ kind: 'mail' });
   const [actions, setActions] = useState<AutomationAction[]>([]);
   const [busy, setBusy] = useState(false);
+  const [needsPassword, setNeedsPassword] = useState(false);
+  const [password, setPassword] = useState('');
 
   useEffect(() => {
     if (!open) return;
+    setNeedsPassword(askPassword);
+    setPassword('');
     setName(rule?.name ?? '');
     setEnabled(rule?.enabled ?? true);
     setTrigger(rule?.trigger ?? { kind: 'mail' });
     setActions(rule?.actions ?? [defaultAction('task', 'mail')]);
-  }, [open, rule]);
+  }, [open, rule, askPassword]);
 
   const triggers = caps.data?.triggers ?? ['mail'];
   const actionKinds = caps.data?.actions ?? [];
@@ -226,10 +237,12 @@ function RuleEditor({ rule, open, onClose }: { rule: AutomationRule | null; open
   const save = async () => {
     setBusy(true);
     try {
-      await a.save({ name: name.trim() || AUTOMATION_TRIGGER_LABELS[trigger.kind], enabled, trigger, actions }, rule?.id);
+      await a.save({ name: name.trim() || AUTOMATION_TRIGGER_LABELS[trigger.kind], enabled, trigger, actions, ...(needsPassword ? { password } : {}) }, rule?.id);
       toast.success('Regel gespeichert');
       onClose();
     } catch (e) {
+      // Webhook-Aktion: Der Server verlangt das Passwort (außer bei SSO-Anmeldung)
+      if (e instanceof ApiError && e.code === 'password_required') setNeedsPassword(true);
       toast.error(errorMessage(e));
     } finally {
       setBusy(false);
@@ -249,7 +262,7 @@ function RuleEditor({ rule, open, onClose }: { rule: AutomationRule | null; open
           <Button onClick={onClose} disabled={busy}>
             Abbrechen
           </Button>
-          <Button variant="primary" onClick={() => void save()} disabled={busy || !actions.length} icon={busy ? <Spinner className="h-3.5 w-3.5" /> : undefined}>
+          <Button variant="primary" onClick={() => void save()} disabled={busy || !actions.length || (needsPassword && !password)} icon={busy ? <Spinner className="h-3.5 w-3.5" /> : undefined}>
             Speichern
           </Button>
         </>
@@ -317,6 +330,11 @@ function RuleEditor({ rule, open, onClose }: { rule: AutomationRule | null; open
             ))}
           </p>
         </Section>
+        {needsPassword && (
+          <Field label="Aktuelles Passwort" hint="Der Webhook leitet Ereignisse dauerhaft nach außen – deshalb ist das Passwort zur Bestätigung nötig.">
+            <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" autoFocus />
+          </Field>
+        )}
       </div>
     </Modal>
   );

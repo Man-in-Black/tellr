@@ -8,6 +8,9 @@
  * Alles läuft mit den Rechten des Regel-Besitzers, nacheinander je Benutzer und mit Obergrenze je Regel und Stunde,
  * damit eine Mailflut keine Ticketflut auslöst. Jeder Lauf landet im Protokoll der Regel.
  *
+ * Regeln gesperrter Benutzer und Gäste ruhen. Webhook-Aktionen gelten wie die Webhooks im Profil: Anlegen, neues Ziel
+ * und Wiedereinschalten nur mit aktuellem Passwort; wird der Zugang entzogen, schaltet das diese Regeln ab.
+ *
  * Abschalten: TELLR_DISABLED_MODULES=automations
  */
 import { z } from 'zod';
@@ -28,6 +31,9 @@ import type { AutomationActionRunner, AutomationEvent } from '../../core/hooks.j
 import { defineModule, type ModuleContext } from '../../core/module.js';
 import { safeFetch } from '../../core/safe-fetch.js';
 import { resolveSubject, runTimeline } from '../../core/timeline.js';
+import { getDb } from '../../core/db.js';
+import { confirmCurrentPassword } from '../../core/users.js';
+import { outboundRevokers } from '../../core/webhooks.js';
 import { parse } from '../../routes/util.js';
 import { collectProblems } from '../checkmk/problems.js';
 import { pushStore } from '../notifications/push.js';
@@ -114,6 +120,9 @@ const ruleSchema = z.object({
   actions: z.array(actionSchema).min(1, 'Mindestens eine Aktion').max(AUTOMATION_MAX_ACTIONS),
 });
 
+/** password: aktuelles Passwort, nötig für neue oder wieder eingeschaltete Webhook-Aktionen */
+const ruleInputSchema = ruleSchema.extend({ password: z.string().max(1024).optional() });
+
 function toRule(r: RuleRow): AutomationRule {
   return {
     id: r.id,
@@ -155,14 +164,32 @@ const seenProblems = new Map<string, Set<string>>();
 /** Verpasste Anrufe nur einmal auslösen */
 const seenCalls = new Map<string, number>();
 
+/** Regeln nur aktiver Benutzer – gesperrte und Gäste (auch herabgestufte) haben keinen Zugang mehr */
+const ACTIVE_RULES = 'SELECT r.* FROM automation_rules r JOIN users u ON u.id = r.user_id AND u.disabled = 0 AND u.is_guest = 0';
+
 function rulesFor(kind: AutomationTrigger['kind'], userId?: string): RuleRow[] {
   const db = ctxRef!.db;
   return (
     userId
-      ? db.prepare('SELECT * FROM automation_rules WHERE trigger_kind = ? AND enabled = 1 AND user_id = ?').all(kind, userId)
-      : db.prepare('SELECT * FROM automation_rules WHERE trigger_kind = ? AND enabled = 1').all(kind)
+      ? db.prepare(`${ACTIVE_RULES} WHERE r.trigger_kind = ? AND r.enabled = 1 AND r.user_id = ?`).all(kind, userId)
+      : db.prepare(`${ACTIVE_RULES} WHERE r.trigger_kind = ? AND r.enabled = 1`).all(kind)
   ) as RuleRow[];
 }
+
+const webhookUrls = (actions: AutomationAction[]) => actions.flatMap((a) => (a.kind === 'webhook' ? [a.url] : []));
+
+/** Regeln mit Webhook-Aktion abschalten (Entzug des Zugangs, siehe outboundRevokers) */
+function disableWebhookRules(userId: string): number {
+  if (!getDb().prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'automation_rules'`).get()) return 0;
+  return getDb()
+    .prepare(
+      `UPDATE automation_rules SET enabled = 0 WHERE user_id = ? AND enabled = 1
+       AND EXISTS (SELECT 1 FROM json_each(actions_json) a WHERE json_extract(a.value, '$.kind') = 'webhook')`,
+    )
+    .run(userId).changes;
+}
+// Schon beim Laden: auch bei abgeschaltetem Modul – sonst liefen die Regeln nach dem Wiedereinschalten weiter
+outboundRevokers.push(disableWebhookRules);
 
 function withinLimit(ruleId: string): boolean {
   const now = Date.now();
@@ -241,13 +268,27 @@ function builtinActions(ctx: ModuleContext): AutomationActionRunner[] {
   ];
 }
 
-/** Alle Aktionen einer Regel nacheinander; Ergebnis ins Protokoll */
-async function execute(rule: RuleRow, event: AutomationEvent): Promise<{ ok: boolean; result: string }> {
+/**
+ * Alle Aktionen einer Regel nacheinander; Ergebnis ins Protokoll. Vor jeder Aktion wird geprüft, ob die Regel noch
+ * gilt (Besitzer aktiv, Regel vorhanden und unverändert, beim echten Auslöser auch eingeschaltet) – eingereihte Läufe
+ * enden so mit dem Entzug des Zugangs.
+ */
+async function execute(rule: RuleRow, event: AutomationEvent, opts: { test?: boolean } = {}): Promise<{ ok: boolean; result: string }> {
   const ctx = ctxRef!;
   const actions = JSON.parse(rule.actions_json) as AutomationAction[];
   const results: string[] = [];
   let ok = true;
+  const stillValid = () => {
+    const r = ctx.db.prepare(`${ACTIVE_RULES} WHERE r.id = ?`).get(rule.id) as RuleRow | undefined;
+    return !!r && r.actions_json === rule.actions_json && (!!opts.test || !!r.enabled);
+  };
   for (const a of actions) {
+    if (!stillValid()) {
+      if (!results.length) return { ok: false, result: 'Regel ist nicht mehr aktiv' };
+      ok = false;
+      results.push('Abgebrochen – Regel ist nicht mehr aktiv');
+      break;
+    }
     const runner = ctx.hooks.automationActions.find((r) => r.kind === a.kind);
     try {
       if (!runner || !runner.available(rule.user_id)) throw new AppError(409, 'action_unavailable', `Aktion „${a.kind}“ ist nicht verfügbar`);
@@ -459,10 +500,12 @@ export default defineModule({
     }));
 
     app.post('/', async (req): Promise<AutomationRule> => {
-      const b = parse(ruleSchema, req.body);
+      const { password, ...b } = parse(ruleInputSchema, req.body);
       const trigger = check(req.user.id, b);
       const { n } = db.prepare('SELECT COUNT(*) AS n FROM automation_rules WHERE user_id = ?').get(req.user.id) as { n: number };
       if (n >= AUTOMATION_MAX_RULES) throw new BadRequestError(`Höchstens ${AUTOMATION_MAX_RULES} Regeln`);
+      // Leitet Ereignisse dauerhaft nach außen – wie ein Webhook im Profil nur mit aktuellem Passwort
+      if (webhookUrls(b.actions).length) await confirmCurrentPassword(req, password);
       const id = uuid();
       db.prepare('INSERT INTO automation_rules (id, user_id, name, enabled, trigger_kind, trigger_json, actions_json) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
         id,
@@ -479,8 +522,12 @@ export default defineModule({
 
     app.put<{ Params: { id: string } }>('/:id', async (req): Promise<AutomationRule> => {
       const old = own(req.user.id, req.params.id);
-      const b = parse(ruleSchema, req.body);
+      const { password, ...b } = parse(ruleInputSchema, req.body);
       const trigger = check(req.user.id, b);
+      // Neues Ziel oder Wiedereinschalten (abgeschaltet wird auch beim Entzug des Zugangs) → Passwort bestätigen
+      const urls = webhookUrls(b.actions);
+      const known = new Set(webhookUrls(JSON.parse(old.actions_json) as AutomationAction[]));
+      if (urls.some((u) => !known.has(u)) || (urls.length && b.enabled && !old.enabled)) await confirmCurrentPassword(req, password);
       db.prepare('UPDATE automation_rules SET name = ?, enabled = ?, trigger_kind = ?, trigger_json = ?, actions_json = ? WHERE id = ?').run(
         b.name,
         b.enabled ? 1 : 0,
@@ -510,7 +557,7 @@ export default defineModule({
     /** Probelauf mit Beispielwerten – führt die Aktionen wirklich aus */
     app.post<{ Params: { id: string } }>('/:id/test', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
       const r = own(req.user.id, req.params.id);
-      return execute(r, SAMPLE[r.trigger_kind as AutomationTrigger['kind']] ?? SAMPLE.mail);
+      return execute(r, SAMPLE[r.trigger_kind as AutomationTrigger['kind']] ?? SAMPLE.mail, { test: true });
     });
   },
 });

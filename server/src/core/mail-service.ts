@@ -51,9 +51,20 @@ const CANCEL_GRACE_MS = 2 * 3600_000;
 const uploadIdsOf = (msg: Pick<OutgoingMessage, 'attachments'>) =>
   (msg.attachments ?? []).map((a) => a.uploadId).filter((x): x is string => !!x);
 
+/** So viele geplante Mails gehen gleichzeitig hinaus (je Benutzer eine) */
+const MAX_PARALLEL_SENDS = 20;
+/** Danach gilt ein geplanter Versand als gescheitert (etwas über der Obergrenze einer SMTP-Verbindung) */
+const SEND_DEADLINE_MS = 12 * 60_000;
+/** So lange wartet das Herunterfahren auf laufende Sendungen (Docker beendet nach 10 s) */
+const SHUTDOWN_WAIT_MS = 7000;
+const SEND_LATE = 'Zeitüberschreitung beim Versand – bitte im Ordner „Gesendet“ prüfen, ob die Nachricht hinausging, bevor du sie erneut sendest';
+
 export class MailService {
   private timer: NodeJS.Timeout | null = null;
-  private running = false;
+  /** Benutzer mit gerade laufendem geplanten Versand (höchstens einer je Person) */
+  private sending = new Set<string>();
+  private jobs = new Set<Promise<void>>();
+  private stopped = false;
   private lastHousekeeping = 0;
 
   constructor(
@@ -213,8 +224,11 @@ export class MailService {
 
   /* ───────────── Versand ───────────── */
 
-  /** Sendet sofort (ohne Verzögerung). */
-  async deliver(userId: string, accountId: string, msg: OutgoingMessage): Promise<void> {
+  /**
+   * Sendet sofort (ohne Verzögerung). recordRecipients: false bei automatischen Mails, deren Empfänger der Benutzer
+   * nicht selbst gewählt hat – sonst landen fremde Namen und Adressen in seinen Vorschlägen.
+   */
+  async deliver(userId: string, accountId: string, msg: OutgoingMessage, opts: { recordRecipients?: boolean } = {}): Promise<void> {
     const mail = this.accounts.require(userId, accountId, 'mail');
     const identities = await mail.listIdentities().catch(() => [] as MailIdentity[]);
     const resolved = await this.resolve(userId, msg, identities, { strictFrom: true });
@@ -243,7 +257,7 @@ export class MailService {
     } catch (err) {
       this.log.warn({ err }, 'Uploads konnten nach dem Versand nicht freigegeben werden');
     }
-    this.recordRecipients(userId, [...resolved.to, ...resolved.cc, ...resolved.bcc]);
+    if (opts.recordRecipients !== false) this.recordRecipients(userId, [...resolved.to, ...resolved.cc, ...resolved.bcc]);
     for (const h of this.hooks.afterSend) {
       try {
         await h({ userId, accountId, message: msg });
@@ -405,16 +419,23 @@ export class MailService {
   };
 
   startScheduler() {
+    this.stopped = false;
     getDb().prepare(`UPDATE scheduled_sends SET status = 'pending' WHERE status = 'sending'`).run();
     if (!this.accountHandlerOn) {
       this.bus.internal.on('account.deleted', this.onAccountDeleted);
       this.accountHandlerOn = true;
     }
-    this.timer = setInterval(() => void this.tick(), 2000);
+    this.timer = setInterval(() => this.tick(), 2000);
   }
 
-  stopScheduler() {
+  /** Keine neuen Aufträge mehr; laufende kurz abwarten – sonst gälten sie nach dem Neustart als offen und gingen doppelt hinaus */
+  async stopScheduler() {
+    this.stopped = true;
     if (this.timer) clearInterval(this.timer);
+    if (!this.jobs.size) return;
+    let limit: NodeJS.Timeout | undefined;
+    await Promise.race([Promise.allSettled(this.jobs), new Promise((resolve) => (limit = setTimeout(resolve, SHUTDOWN_WAIT_MS)))]);
+    clearTimeout(limit);
   }
 
   /**
@@ -455,9 +476,12 @@ export class MailService {
     }
   }
 
-  private async tick() {
-    if (this.running) return;
-    this.running = true;
+  /**
+   * Fällige Aufträge starten: je Benutzer nacheinander, verschiedene Benutzer nebeneinander – ein langsamer Mailserver
+   * hält so nur die Mails seines Besitzers auf.
+   */
+  private tick() {
+    if (this.stopped) return;
     try {
       if (Date.now() - this.lastHousekeeping >= HOUSEKEEPING_MS) {
         this.lastHousekeeping = Date.now();
@@ -471,26 +495,62 @@ export class MailService {
       const due = getDb()
         // Geplante Sendungen gesperrter bzw. zum Gast herabgestufter Benutzer nicht ausführen (bleiben „pending“)
         .prepare(
-          `SELECT s.* FROM scheduled_sends s JOIN users u ON u.id = s.user_id
-           WHERE s.status = 'pending' AND s.send_at <= ? AND u.disabled = 0 AND u.is_guest = 0 ORDER BY s.send_at LIMIT 10`,
+          `SELECT s.id, s.user_id, MIN(s.send_at) FROM scheduled_sends s JOIN users u ON u.id = s.user_id
+           WHERE s.status = 'pending' AND s.send_at <= ? AND u.disabled = 0 AND u.is_guest = 0
+             AND s.user_id NOT IN (SELECT value FROM json_each(?))
+           GROUP BY s.user_id ORDER BY s.send_at LIMIT ?`,
         )
-        .all(new Date().toISOString()) as ScheduledRow[];
+        .all(new Date().toISOString(), JSON.stringify([...this.sending]), Math.max(0, MAX_PARALLEL_SENDS - this.sending.size)) as Pick<ScheduledRow, 'id' | 'user_id'>[];
       for (const row of due) {
-        const claimed = getDb().prepare(`UPDATE scheduled_sends SET status = 'sending' WHERE id = ? AND status = 'pending'`).run(row.id);
-        if (!claimed.changes) continue;
-        try {
-          await this.deliver(row.user_id, row.account_id, decryptJson<OutgoingMessage>(row.payload_enc));
-          getDb().prepare(`UPDATE scheduled_sends SET status = 'sent', payload_enc = ? WHERE id = ?`).run(encryptJson({}), row.id);
-          this.bus.publish(row.user_id, { type: 'send.status', jobId: row.id, status: 'sent', subject: row.subject });
-        } catch (err) {
-          const message = (err as Error).message;
-          this.log.error({ err, jobId: row.id }, 'Geplanter Versand fehlgeschlagen');
-          getDb().prepare(`UPDATE scheduled_sends SET status = 'failed', error = ? WHERE id = ?`).run(message, row.id);
-          this.bus.publish(row.user_id, { type: 'send.status', jobId: row.id, status: 'failed', error: message, subject: row.subject });
-        }
+        const job = this.runJob(row.id, row.user_id).finally(() => {
+          this.jobs.delete(job);
+          this.tick(); // nächster Auftrag derselben Person ohne Wartezeit
+        });
+        this.jobs.add(job);
+        job.catch((err) => this.log.error({ err, jobId: row.id }, 'Geplanter Versand: Auftrag konnte nicht abgeschlossen werden'));
       }
+    } catch (err) {
+      this.log.error({ err }, 'Geplanter Versand: Aufträge konnten nicht geladen werden');
+    }
+  }
+
+  private async runJob(id: string, userId: string) {
+    const db = getDb();
+    if (this.sending.has(userId)) return;
+    if (!db.prepare(`UPDATE scheduled_sends SET status = 'sending' WHERE id = ? AND status = 'pending'`).run(id).changes) return;
+    const row = db.prepare('SELECT * FROM scheduled_sends WHERE id = ?').get(id) as ScheduledRow;
+    this.sending.add(row.user_id);
+    const sent = () => {
+      db.prepare(`UPDATE scheduled_sends SET status = 'sent', error = NULL, payload_enc = ? WHERE id = ?`).run(encryptJson({}), row.id);
+      this.bus.publish(row.user_id, { type: 'send.status', jobId: row.id, status: 'sent', subject: row.subject });
+    };
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const work = this.deliver(row.user_id, row.account_id, decryptJson<OutgoingMessage>(row.payload_enc));
+      const late = new Promise<'late'>((resolve) => {
+        timer = setTimeout(() => resolve('late'), SEND_DEADLINE_MS);
+        timer.unref();
+      });
+      if ((await Promise.race([work, late])) === 'late') {
+        // Klappt es doch noch, gilt die Nachricht nachträglich als gesendet (sofern niemand sie inzwischen erneut anstieß)
+        work.then(
+          () => {
+            const r = db.prepare(`SELECT 1 FROM scheduled_sends WHERE id = ? AND status = 'failed' AND error = ?`).get(row.id, SEND_LATE);
+            if (r) sent();
+          },
+          () => undefined,
+        );
+        throw new Error(SEND_LATE);
+      }
+      sent();
+    } catch (err) {
+      const message = (err as Error).message;
+      this.log.error({ err, jobId: row.id }, 'Geplanter Versand fehlgeschlagen');
+      db.prepare(`UPDATE scheduled_sends SET status = 'failed', error = ? WHERE id = ?`).run(message, row.id);
+      this.bus.publish(row.user_id, { type: 'send.status', jobId: row.id, status: 'failed', error: message, subject: row.subject });
     } finally {
-      this.running = false;
+      clearTimeout(timer);
+      this.sending.delete(row.user_id);
     }
   }
 

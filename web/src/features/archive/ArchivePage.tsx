@@ -319,7 +319,7 @@ function ArchiveBrowser() {
             <ul className={cn('space-y-0.5 transition-opacity', search.isFetching && 'opacity-60')}>
               {result.items.map((m) => {
                 const who = m.isOutgoing ? m.to : m.from;
-                const name = who.replace(/<[^>]+>/, '').replace(/"/g, '').trim() || who;
+                const name = who.replace(/<[^<>]+>/, '').replace(/"/g, '').trim() || who;
                 const active = selected === m.id;
                 const account = accountId ? undefined : accountById.get(m.accountId);
                 return (

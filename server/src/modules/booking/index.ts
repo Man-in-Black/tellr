@@ -428,10 +428,21 @@ async function sendVisitorMail(b: BookingRecord, acc: AccountRecord, kind: 'conf
     attachments: [
       { filename: kind === 'confirmed' ? 'termin.ics' : 'absage.ics', contentType: `text/calendar; charset=utf-8; method=${method}`, contentBase64: Buffer.from(ics).toString('base64') },
     ],
-  });
+    // Name und Adresse kommen von Fremden – nicht in die Adressvorschläge des Inhabers übernehmen
+  }, { recordRecipients: false });
 }
 
 /* ═════════════════════════════ Buchen & Stornieren ═════════════════════════════ */
+
+/** Grenzen je Seite (Stunde) und je Besucher-Adresse (Tag, über alle Seiten und Inhaber) */
+function assertBookingRoom(pageId: string, email: string) {
+  if (bookingStore.recentCount(pageId, 3_600_000) >= MAX_BOOKINGS_PER_PAGE_HOUR) {
+    throw new AppError(429, 'too_many_bookings', 'Gerade sind zu viele Buchungen eingegangen – bitte später erneut versuchen');
+  }
+  if (bookingStore.recentCountByEmail(email, DAY) >= MAX_BOOKINGS_PER_EMAIL_DAY) {
+    throw new AppError(429, 'too_many_bookings_email', 'Mit dieser E-Mail-Adresse wurden heute schon mehrere Termine gebucht – bitte später erneut versuchen');
+  }
+}
 
 /**
  * Buchen. Gescheiterte Versuche sperren die Seite bewusst nicht – das könnte jeder Fremde auslösen; ungültige
@@ -461,12 +472,7 @@ async function createBookingInner(page: PageRecord, owner: { name: string }, bod
     if (q.required && !v) throw new BadRequestError(`Bitte „${q.label}“ beantworten`);
     if (v) answers.push({ label: q.label, value: v });
   }
-  if (bookingStore.recentCount(page.id, 3_600_000) >= MAX_BOOKINGS_PER_PAGE_HOUR) {
-    throw new AppError(429, 'too_many_bookings', 'Gerade sind zu viele Buchungen eingegangen – bitte später erneut versuchen');
-  }
-  if (bookingStore.recentCountByEmail(email, DAY) >= MAX_BOOKINGS_PER_EMAIL_DAY) {
-    throw new AppError(429, 'too_many_bookings_email', 'Mit dieser E-Mail-Adresse wurden heute schon mehrere Termine gebucht – bitte später erneut versuchen');
-  }
+  assertBookingRoom(page.id, email);
   const end = start + body.duration * MIN;
   const token = newCancelToken();
   // Name in Texten an den Besucher (Einladung, Meeting-Titel): kurz, ohne Links
@@ -485,6 +491,9 @@ async function createBookingInner(page: PageRecord, owner: { name: string }, bod
   const booking = await withLock(page.userId, async () => {
     const slots = await slotsFor(page, body.duration, near, 'fresh');
     if (!slots.includes(start)) throw new AppError(409, 'slot_taken', 'Dieser Termin ist leider nicht mehr frei – bitte einen anderen wählen');
+    // Grenzen erneut prüfen: Gleichzeitige Anfragen sahen oben alle noch den alten Stand. Ab hier bis zum Eintragen kein
+    // await – die Adressgrenze gilt über alle Inhaber, die Sperre nur je Inhaber.
+    assertBookingRoom(page.id, email);
     return bookingStore.insert({
       userId: page.userId,
       pageId: page.id,
@@ -683,7 +692,7 @@ export default defineModule({
       if (pageStore.count(req.user.id) >= MAX_PAGES) throw new AppError(409, 'too_many_pages', `Höchstens ${MAX_PAGES} Buchungsseiten`);
       const input = checkedPageInput(req.user.id, req.body);
       const page = pageStore.create(req.user.id, input);
-      audit.log('booking.page_created', { req, details: { pageId: page.id, title: page.title, slug: page.slug, active: page.active } });
+      audit.log('booking.page_created', { req, details: { pageId: page.id, title: page.title, active: page.active } });
       return toPageDto(page);
     });
 
@@ -698,9 +707,8 @@ export default defineModule({
     /** Neuer Zufallsanteil der Adresse – der bisherige Link funktioniert danach nicht mehr */
     app.post<IdParams>('/pages/:id/new-link', async (req): Promise<BookingPage> => {
       requireUser(req);
-      const prev = pageStore.get(req.user.id, req.params.id);
       const page = pageStore.regenerateSlug(req.user.id, req.params.id);
-      audit.log('booking.page_link_renewed', { req, details: { pageId: page.id, oldSlug: prev.slug, slug: page.slug } });
+      audit.log('booking.page_link_renewed', { req, details: { pageId: page.id } });
       return toPageDto(page);
     });
 
@@ -708,7 +716,7 @@ export default defineModule({
       requireUser(req);
       const page = pageStore.get(req.user.id, req.params.id);
       pageStore.delete(req.user.id, page.id);
-      audit.log('booking.page_deleted', { req, details: { pageId: page.id, title: page.title, slug: page.slug } });
+      audit.log('booking.page_deleted', { req, details: { pageId: page.id, title: page.title } });
       return { ok: true };
     });
 

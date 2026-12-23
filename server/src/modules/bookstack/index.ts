@@ -249,13 +249,25 @@ export default defineModule({
       // Die Listen enthalten book_slug nicht in jeder Version → aus dem Buch ergänzen
       const withSlug = (p: RawPageListItem) => ({ ...p, book_slug: p.book_slug ?? book.slug });
       const sortedPages = pages.filter((p) => !p.draft).sort(byPriority);
+      const byChapter = new Map<number, RawPageListItem[]>();
+      for (const p of sortedPages) {
+        if (!p.chapter_id) continue;
+        const list = byChapter.get(p.chapter_id);
+        if (list) list.push(p);
+        else byChapter.set(p.chapter_id, [p]);
+      }
+      const pagesOf = (chapterId: number) => {
+        const list = byChapter.get(chapterId) ?? [];
+        byChapter.delete(chapterId); // jede Seite nur einmal, auch bei doppelten Kapiteln in der Antwort
+        return list;
+      };
       return {
         book: mapBook(c.baseUrl, book),
         chapters: chapters.sort(byPriority).map((ch) => ({
           id: ch.id,
           name: ch.name,
           url: `${bookUrl(c.baseUrl, book)}/chapter/${encodeURIComponent(ch.slug)}`,
-          pages: sortedPages.filter((p) => p.chapter_id === ch.id).map((p) => mapPageRef(c.baseUrl, withSlug(p))),
+          pages: pagesOf(ch.id).map((p) => mapPageRef(c.baseUrl, withSlug(p))),
         })),
         pages: sortedPages.filter((p) => !p.chapter_id).map((p) => mapPageRef(c.baseUrl, withSlug(p))),
       };

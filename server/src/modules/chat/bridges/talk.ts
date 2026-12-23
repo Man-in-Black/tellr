@@ -12,8 +12,9 @@ import type { ChatCall, ChatCapabilities, ChatConversation, ChatMember, ChatMess
 import { AppError, AuthError, BadRequestError, HttpError, NotFoundError } from '../../../core/errors.js';
 import { withQuery } from '../../../core/http.js';
 import { safeFetch } from '../../../core/safe-fetch.js';
+import { cutText } from '../../../core/text.js';
 import { nextcloudUserInfo } from '../../dav/storage.js';
-import { BridgeBase, CHAT_FILE_MAX_BYTES, msToIso, type BinaryFile, type BridgeHost, type BridgeSearchScope, type ChatBridge, type ConnectionRecord } from './common.js';
+import { BridgeBase, CHAT_FILE_MAX_BYTES, MessageCache, msToIso, type BinaryFile, type BridgeHost, type BridgeSearchScope, type ChatBridge, type ConnectionRecord } from './common.js';
 import { BRIDGE_TEXT_MAX, extractMarkdownImages, keepMarkdownGifs } from './gif.js';
 
 /* ───────────────────────────── Typen der API ───────────────────────────── */
@@ -74,6 +75,51 @@ interface TalkParticipant {
   participantType: number;
   status?: string;
 }
+
+/** Namen in Platzhaltern (Personen, Dateien, Räume) */
+const PARAM_NAME_MAX = 300;
+const MAX_PARAMS = 200;
+
+/** Nur die Felder, die Tellr braucht – der Rest der Antwort soll nicht im Speicher bleiben */
+function slimMessage(m: TalkMessage, withParent = true): TalkMessage {
+  const params: Record<string, TalkParam> = {};
+  if (m.messageParameters && !Array.isArray(m.messageParameters)) {
+    for (const [k, p] of Object.entries(m.messageParameters).slice(0, MAX_PARAMS)) {
+      if (!p || typeof p !== 'object') continue;
+      params[cutText(k, 200)] = {
+        type: cutText(p.type, 50),
+        ...(p.id !== undefined ? { id: cutText(String(p.id), 500) } : {}),
+        ...(p.name !== undefined ? { name: cutText(p.name, PARAM_NAME_MAX) } : {}),
+        ...(p.path !== undefined ? { path: cutText(p.path, 4000) } : {}),
+        ...(p.size !== undefined ? { size: Number(p.size) || 0 } : {}),
+        ...(p.mimetype !== undefined ? { mimetype: cutText(p.mimetype, 200) } : {}),
+      };
+    }
+  }
+  const parent = withParent && m.parent && !Array.isArray(m.parent) ? slimMessage(m.parent, false) : undefined;
+  return {
+    id: m.id,
+    token: m.token,
+    actorType: cutText(m.actorType, 100),
+    actorId: cutText(m.actorId, 500),
+    actorDisplayName: cutText(m.actorDisplayName, 300),
+    timestamp: m.timestamp,
+    message: cutText(m.message, BRIDGE_TEXT_MAX),
+    messageParameters: params,
+    systemMessage: cutText(m.systemMessage, 100),
+    messageType: cutText(m.messageType, 100),
+    ...(m.reactions && !Array.isArray(m.reactions) ? { reactions: Object.fromEntries(Object.entries(m.reactions).slice(0, MAX_REACTIONS)) } : {}),
+    ...(Array.isArray(m.reactionsSelf) ? { reactionsSelf: m.reactionsSelf.slice(0, MAX_REACTIONS) } : {}),
+    ...(parent ? { parent } : {}),
+    ...(m.lastEditTimestamp ? { lastEditTimestamp: m.lastEditTimestamp } : {}),
+  };
+}
+
+/** Verschiedene Reaktionen je Nachricht (Fremddaten) */
+const MAX_REACTIONS = 100;
+
+/** Fehlertext der Gegenseite, gekürzt (landet in Antwort, Verbindungsstatus und Log) */
+const remoteMessage = (m: unknown, status: number) => (typeof m === 'string' && m.slice(0, 300).trim()) || `Nextcloud Talk meldet ${status}`;
 
 /** Systemnachrichten, die nur einen anderen Beitrag ändern (werden nicht angezeigt) */
 const UPDATE_SYSTEM = new Set(['message_deleted', 'message_edited', 'reaction', 'reaction_revoked', 'reaction_deleted', 'poll_voted']);
@@ -174,7 +220,7 @@ export class TalkBridge extends BridgeBase implements ChatBridge {
   private unread = new Map<string, number>();
   private hot = new Map<string, number>();
   private longPolls = new Set<string>();
-  private cache = new Map<string, TalkMessage>();
+  private cache = new MessageCache<TalkMessage>();
   /** Zuletzt gesehener Anrufstatus je Raum (fehlt = noch nicht abgefragt) */
   private inCall = new Map<string, boolean>();
   /** Wer den laufenden Anruf gestartet hat (aus der Systemnachricht "call_started") */
@@ -245,7 +291,7 @@ export class TalkBridge extends BridgeBase implements ChatBridge {
   private async ocs<T>(path: string, init: RawInit = {}): Promise<T> {
     const res = await this.raw(`${this.base}/ocs/v2.php${path}`, { ...init, query: { format: 'json', ...(init.query ?? {}) } });
     const json = (await res.json().catch(() => null)) as { ocs?: { meta?: { message?: string }; data?: T } } | null;
-    if (!res.ok) throw new HttpError(res.status, json?.ocs?.meta?.message || `Nextcloud Talk meldet ${res.status}`);
+    if (!res.ok) throw new HttpError(res.status, remoteMessage(json?.ocs?.meta?.message, res.status));
     return json?.ocs?.data as T;
   }
 
@@ -268,15 +314,18 @@ export class TalkBridge extends BridgeBase implements ChatBridge {
   /** Platzhalter {mention-user1}, {file} … durch Text ersetzen */
   private renderText(m: TalkMessage, system: boolean): string {
     const params = this.params(m);
+    // Ein Platzhalter darf mehrfach vorkommen: Namen kürzen und aufhören, sobald die Höchstlänge erreicht ist
+    let room = BRIDGE_TEXT_MAX;
     return String(m.message ?? '')
       .slice(0, BRIDGE_TEXT_MAX)
       .replace(/\{([\w-]+)\}/g, (all, key: string) => {
         const p = params[key];
         if (!p) return all;
         if (!system && key === 'file' && p.type === 'file') return '';
-        const name = p.name ?? p.id ?? '';
-        if (system) return name;
-        return key.startsWith('mention-') ? `@${name}` : name;
+        if (room <= 0) return '';
+        const name = String(p.name ?? p.id ?? '').slice(0, PARAM_NAME_MAX);
+        room -= name.length + 1;
+        return !system && key.startsWith('mention-') ? `@${name}` : name;
       })
       .trim();
   }
@@ -288,6 +337,7 @@ export class TalkBridge extends BridgeBase implements ChatBridge {
     const deleted = m.messageType === 'comment_deleted';
     const file = this.params(m).file;
     const reactions = Array.isArray(m.reactions) || !m.reactions ? {} : m.reactions;
+    const ownReactions = new Set(m.reactionsSelf);
     const parent = m.parent && !Array.isArray(m.parent) ? m.parent : null;
     // GIFs als Markdown-Bild ![Titel](https://media.giphy.com/…) → als Bild-Anhang
     const content = system || deleted ? { body: '', attachments: [] } : extractMarkdownImages(this.renderText(m, false).slice(0, BRIDGE_TEXT_MAX), (ref) => this.fileId(ref));
@@ -328,7 +378,9 @@ export class TalkBridge extends BridgeBase implements ChatBridge {
       ],
       reactions: deleted
         ? []
-        : Object.entries(reactions).map(([emoji, count]) => ({ emoji, userIds: m.reactionsSelf?.includes(emoji) ? [this.me] : [], count })),
+        : Object.entries(reactions)
+            .slice(0, MAX_REACTIONS)
+            .map(([emoji, count]) => ({ emoji, userIds: ownReactions.has(emoji) ? [this.me] : [], count })),
       // Gäste (Link/E-Mail) und Brücken/fremde Server wählen ihren Namen selbst → vorn kennzeichnen (wie „Gast: …“ im Tellr-Chat)
       senderName: m.actorDisplayName ? (system ? m.actorDisplayName : talkLabel(m.actorType, m.actorDisplayName)) : null,
       mention: (!system && mention) || undefined,
@@ -336,10 +388,7 @@ export class TalkBridge extends BridgeBase implements ChatBridge {
   }
 
   private remember(m: TalkMessage) {
-    const key = `${m.token}/${m.id}`;
-    this.cache.delete(key);
-    this.cache.set(key, m);
-    if (this.cache.size > 3000) this.cache.delete(this.cache.keys().next().value!);
+    if (!this.stopped) this.cache.set(`${m.token}/${m.id}`, slimMessage(m));
   }
 
   private toConversation(r: TalkRoom): ChatConversation {
@@ -478,8 +527,10 @@ export class TalkBridge extends BridgeBase implements ChatBridge {
     });
     if (res.status === 304) return [];
     const json = (await res.json().catch(() => null)) as { ocs?: { data?: TalkMessage[]; meta?: { message?: string } } } | null;
-    if (!res.ok) throw new HttpError(res.status, json?.ocs?.meta?.message || `Nextcloud Talk meldet ${res.status}`);
-    return json?.ocs?.data ?? [];
+    if (!res.ok) throw new HttpError(res.status, remoteMessage(json?.ocs?.meta?.message, res.status));
+    const list = json?.ocs?.data;
+    // Nie mehr verarbeiten als angefordert
+    return Array.isArray(list) ? list.slice(0, Number(query.limit) || 200) : [];
   }
 
   async messages(token: string, opts: { beforeId?: string; limit: number }): Promise<ChatMessagePage> {
@@ -731,6 +782,8 @@ export class TalkBridge extends BridgeBase implements ChatBridge {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.hot.clear();
+    this.cache.clear();
+    this.rooms.clear();
   }
 
   presence(online: boolean) {
@@ -835,7 +888,8 @@ export class TalkBridge extends BridgeBase implements ChatBridge {
       if (msg.kind === 'text' && !own) {
         const room = this.rooms.get(token);
         const direct = room?.type === 1 || room?.type === 5;
-        this.host.incoming(msg, { kind: direct ? 'direct' : 'group', title: room?.displayName ?? 'Nextcloud Talk', sender: m.actorDisplayName || 'Jemand' });
+        // Gekennzeichneter Name („Gast: …“, „Extern: …“) wie im Chat – den Anzeigenamen wählen diese Personen selbst
+        this.host.incoming(msg, { kind: direct ? 'direct' : 'group', title: room?.displayName ?? 'Nextcloud Talk', sender: msg.senderName || 'Jemand' });
       }
     }
   }

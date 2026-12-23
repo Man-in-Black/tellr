@@ -220,6 +220,7 @@ export function buildEditInit(
   const init: ComposerInit = {
     mode: 'edit',
     accountId: ref.accountId,
+    sourceAccountId: ref.accountId,
     identityAddress: detail.from?.address,
     message: {
       to: detail.to,

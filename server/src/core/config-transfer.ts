@@ -157,6 +157,8 @@ export interface UserTableSpec {
    * Benutzer gehört (z. B. Name einer Signatur) – sonst entstünde bei jedem erneuten Import ein Duplikat.
    */
   naturalKey?: string[];
+  /** Entschlüsselte Zugangsdaten prüfen (Werte der secretColumns); Rückgabe Text = Zeile überspringen (Warnung) */
+  checkSecrets?(secrets: Record<string, unknown>): string | null | void;
   /** Zeile prüfen/anpassen; Rückgabe Text = Zeile überspringen (Warnung) */
   prepare?(row: Record<string, unknown>, ctx: ConfigImportContext): string | null | void;
   afterImport?(userId: string, ctx: ConfigImportContext): void;
@@ -214,7 +216,7 @@ export function userTableSection(spec: UserTableSpec): ConfigSection {
             skippedSecrets++;
             return;
           }
-          const problem = spec.prepare?.(row, ctx);
+          const problem = (secretValues && spec.checkSecrets?.(secretValues)) || spec.prepare?.(row, ctx);
           if (typeof problem === 'string') {
             ctx.warn(problem);
             return;
@@ -689,7 +691,10 @@ export class ConfigTransfer {
         );
       }
       // Mandant aus der Datei übernehmen, sofern es ihn hier gibt
-      if (u.tenantId && u.tenantId !== existing.tenant_id && tenants.exists(u.tenantId)) tenants.moveUser(existing.id, u.tenantId);
+      if (u.tenantId && u.tenantId !== existing.tenant_id && tenants.exists(u.tenantId)) {
+        tenants.moveUser(existing.id, u.tenantId, { keepGrants: true }); // Zuweisungen setzen ggf. die folgenden Abschnitte
+        warnings.push('In einen anderen Mandanten verschoben – hier direkt zugewiesene Dienste, Nebenstellen und Postfächer blieben erhalten, bitte prüfen');
+      }
       if (existing.id !== actor.id) {
         const wasDisabled = !!existing.disabled;
         users.update(existing.id, { name: u.name, isAdmin: u.isAdmin, disabled: u.disabled });

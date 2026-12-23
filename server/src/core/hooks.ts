@@ -68,10 +68,12 @@ export interface SearchIndexHook {
   readyAccounts(userId: string): Promise<Set<string>>;
   search(
     userId: string,
-    opts: { q: string; accountIds: string[]; folderId?: string; limit: number; offset: number },
+    opts: { q: string; accountIds: string[]; folderId?: string; limit: number; offset: number; timeZone?: string },
   ): Promise<{ items: MessageSummary[]; total: number; processingTimeMs: number }>;
   /** Suchbefehle (from:, is:unread …) entfernen – für Anbieter ohne Index */
   plainText(q: string): string;
+  /** Live-Treffer nach den Suchbefehlen filtern; `ignored` = ohne Index nicht prüfbare Befehle */
+  filterLive(q: string, items: MessageSummary[], timeZone?: string): { items: MessageSummary[]; ignored: string[] };
 }
 
 /** ID des einzigen Adressbuchs einer Kontaktquelle */

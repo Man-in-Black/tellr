@@ -15,6 +15,13 @@ export interface MailMutation {
   targetFolderId?: string;
 }
 
+/** Ordner wurden verschoben und haben dabei neue IDs bekommen (IMAP: die ID ist der Pfad, auch bei Unterordnern) */
+export interface FolderIdChange {
+  userId: string;
+  accountId: string;
+  moved: { from: string; to: string }[];
+}
+
 export interface InternalEvents {
   'account.created': [AccountRecord];
   'account.updated': [AccountRecord];
@@ -23,6 +30,7 @@ export interface InternalEvents {
   /** Erste SSE-Verbindung eines Benutzers geöffnet (true) bzw. letzte geschlossen (false) */
   'user.connection': [string, boolean];
   'mail.mutated': [MailMutation];
+  'mail.folders.moved': [FolderIdChange];
 }
 
 /**

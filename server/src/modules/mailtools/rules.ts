@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { MAIL_RULE_LIMITS, type MailRule, type MailRuleAction, type MailRuleCondition, type MailRuleInput, type MessageSummary } from '@tellr/shared';
 import { getDb } from '../../core/db.js';
+import type { FolderIdChange } from '../../core/events.js';
 import { BadRequestError, NotFoundError } from '../../core/errors.js';
 import { userTableSection, type ConfigImportContext, type ConfigSection } from '../../core/config-transfer.js';
 import { lower, parseJson } from './store.js';
@@ -124,6 +125,18 @@ export const rulesStore = {
     getDb().prepare('UPDATE mail_rules SET enabled = ? WHERE id = ? AND user_id = ?').run(enabled ? 1 : 0, id, userId);
     cache.delete(userId);
     return this.get(userId, id);
+  },
+
+  /** Zielordner von „Verschieben“ nach dem Umhängen eines Ordners anpassen – sonst liefen die Regeln ins Leere */
+  moveFolders({ userId, accountId, moved }: FolderIdChange) {
+    const to = new Map(moved.map((m) => [m.from, m.to]));
+    const save = getDb().prepare('UPDATE mail_rules SET actions_json = ? WHERE id = ? AND user_id = ?');
+    for (const r of this.list(userId)) {
+      if (!r.actions.some((a) => a.type === 'move' && a.accountId === accountId && to.has(a.folderId))) continue;
+      const actions = r.actions.map((a) => (a.type === 'move' && a.accountId === accountId ? { ...a, folderId: to.get(a.folderId) ?? a.folderId } : a));
+      save.run(JSON.stringify(actions), r.id, userId);
+    }
+    cache.delete(userId);
   },
 
   remove(userId: string, id: string) {

@@ -126,6 +126,8 @@ const SEARCH_SYNTAX = [
   '- from:name oder from:adresse@domain.de – Absender; to:… – Empfänger',
   '- subject:wort – im Betreff; "exakte phrase"',
   '- has:attachment, is:unread, is:flagged',
+  '- type:pdf | type:word | type:excel | type:image – Art des Anhangs; filename:wort – Name des Anhangs',
+  '- -wort oder -from:name schließt Treffer aus',
   '- in:inbox | in:sent | in:archive | in:drafts',
   '- after:JJJJ-MM-TT und before:JJJJ-MM-TT – Zeitraum',
 ].join('\n');
@@ -173,7 +175,7 @@ export async function planSearch(target: AiTarget, history: ChatMessage[], hasCo
 
 /** Nur die Suchbefehle (from:, after: …) einer Anfrage – für den zweiten Versuch ohne Stichwörter */
 function commandsOnly(q: string): string {
-  return (q.match(/\w+:"[^"]*"|\w+:\S+/g) ?? []).join(' ');
+  return (q.match(/-?[\p{L}\p{N}_]+:(?:"[^"]*"|\S+)/gu) ?? []).join(' ');
 }
 
 async function searchOnce(ctx: ModuleContext, userId: string, query: string, allowed?: ReadonlySet<string>): Promise<MessageSummary[]> {

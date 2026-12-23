@@ -33,6 +33,7 @@ import {
 import { audit } from '../../core/audit.js';
 import { getDb } from '../../core/db.js';
 import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
+import { moveFolderRefs } from '../../core/folder-refs.js';
 import { userGroups } from '../../core/groups.js';
 import { defineModule, type AccountRecord, type ModuleContext } from '../../core/module.js';
 import { users } from '../../core/users.js';
@@ -438,6 +439,13 @@ export default defineModule({
     const resetAudience = () => audienceCache.clear();
     ctx.bus.internal.on('account.created', resetAudience);
     ctx.bus.internal.on('account.updated', resetAudience);
+    ctx.bus.internal.on('mail.folders.moved', (m) => {
+      try {
+        moveFolderRefs(['teaminbox_locations'], m);
+      } catch (err) {
+        log.warn({ err }, 'Team-Posteingang: Verweise auf verschobenen Ordner nicht angepasst');
+      }
+    });
     ctx.bus.internal.on('account.deleted', (acc) => {
       resetAudience();
       for (const k of sharedChecks.keys()) if (k.startsWith(`${acc.id}|`)) sharedChecks.delete(k);

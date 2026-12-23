@@ -6,6 +6,7 @@ export * from './app';
 export * from './admin';
 export * from './integrations';
 export * from './search';
+export * from './search-query';
 export * from './chat';
 export * from './emoji';
 export * from './triage';

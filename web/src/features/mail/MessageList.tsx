@@ -38,6 +38,7 @@ import {
   ReplyAll,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
@@ -56,6 +57,7 @@ import { useMailActions } from './actions';
 import { DRAG_MIME } from './Sidebar';
 import { MoveDialog } from './components/MoveDialog';
 import { Highlighted } from './Highlight';
+import { SearchFilterChips, SearchFilterPanel, countSearchFilters } from './SearchFilters';
 import { PRIORITY_FILTER_LABELS, TriageBadge, TriagePendingBadge, conversationTriage, type PriorityFilter } from './components/TriageBadge';
 import { runTriageWithFeedback, useTriagePending } from './triage-pending';
 import { useFolders, useOwnAddresses } from './hooks';
@@ -367,16 +369,24 @@ export function MessageList(p: MessageListProps) {
   };
 
   // Mit Suchindex: konto- bzw. kontenweit schon beim Tippen suchen
-  const instant = !!p.instantSearch && scope !== 'folder';
+  // (im Ordner nur, solange die Filter offen sind – sonst dort weiterhin mit Enter)
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const instant = !!p.instantSearch && (scope !== 'folder' || filtersOpen);
   useEffect(() => {
     if (!instant) return;
     const t = q.trim();
     if (t === (p.search ?? '').trim() || (t.length > 0 && t.length < 2)) return;
-    const timer = setTimeout(() => p.onSearch(t, scope), 180);
+    const timer = setTimeout(() => p.onSearch(t, scope), scope === 'folder' ? 400 : 180);
     return () => clearTimeout(timer);
     // Ansicht gewechselt (z. B. per Bereichsauswahl): ausstehende Suche verwerfen
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q, instant, scope, p.search, p.searchScope]);
+
+  const filterCount = p.instantSearch ? countSearchFilters(q) : 0;
+  const applyFilters = (next: string) => {
+    setQ(next);
+    if (!instant) p.onSearch(next.trim(), scope);
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-surface">
@@ -442,7 +452,28 @@ export function MessageList(p: MessageListProps) {
               ))}
             </select>
           )}
+          {p.instantSearch && (
+            <IconButton
+              label={filterCount ? `Suchfilter (${filterCount} aktiv)` : 'Suchfilter'}
+              size="icon-sm"
+              aria-expanded={filtersOpen}
+              className={cn('relative', (filtersOpen || filterCount > 0) && 'text-primary')}
+              onClick={() => setFiltersOpen((o) => !o)}
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+              {filterCount > 0 && <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-primary" />}
+            </IconButton>
+          )}
         </div>
+        {p.instantSearch && filtersOpen && (
+          <SearchFilterPanel
+            query={q}
+            onChange={applyFilters}
+            showFolder={scope !== 'folder'}
+            noSizeHint={[...p.accountMap.values()].some((a) => a.type === 'microsoft')}
+          />
+        )}
+        {p.instantSearch && <SearchFilterChips query={q} onChange={applyFilters} />}
         {!p.isSearchView && (
           <div className="mt-2 flex items-center gap-2">
             <Tabs
@@ -527,8 +558,8 @@ export function MessageList(p: MessageListProps) {
       {/* Fehler einzelner Konten */}
       {p.errors && p.errors.length > 0 && (
         <div className="border-b border-border bg-warning/10 px-3 py-1.5 text-xs text-warning">
-          {p.errors.map((e) => (
-            <div key={e.accountId} className="flex items-center gap-1.5 truncate" title={e.message}>
+          {p.errors.map((e, i) => (
+            <div key={`${e.accountId}-${i}`} className="flex items-center gap-1.5 truncate" title={e.message}>
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" /> {e.account}: {e.message}
             </div>
           ))}

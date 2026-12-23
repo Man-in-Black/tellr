@@ -9,12 +9,13 @@ import type { SearchAdminStatus, SearchResult, SearchStatus } from '@tellr/share
 import { config } from '../../config.js';
 import { audit } from '../../core/audit.js';
 import { BadRequestError } from '../../core/errors.js';
+import { safeTimeZone } from '../../core/knowledge.js';
 import { defineModule } from '../../core/module.js';
 import { requireAdmin } from '../../routes/admin.js';
 import { parse } from '../../routes/util.js';
 import { INDEX_UID, SearchIndexer } from './indexer.js';
 import { MeiliClient } from './meili.js';
-import { plainText } from './query.js';
+import { filterLive, plainText } from './query.js';
 
 let indexer: SearchIndexer | null = null;
 
@@ -34,6 +35,7 @@ export default defineModule({
       readyAccounts: (userId) => ix.readyAccounts(userId),
       search: (userId, opts) => ix.search(userId, opts),
       plainText,
+      filterLive,
     };
     ix.start();
   },
@@ -58,7 +60,7 @@ export default defineModule({
     }));
 
     /** Schnelle Suche (z. B. Befehlspalette) – nur Index, keine Live-Suche */
-    app.get<{ Querystring: { q?: string; accountId?: string; folderId?: string; limit?: string; offset?: string } }>('/query', async (req): Promise<SearchResult> => {
+    app.get<{ Querystring: { q?: string; accountId?: string; folderId?: string; limit?: string; offset?: string; tz?: string } }>('/query', async (req): Promise<SearchResult> => {
       const ready = await ix().readyAccounts(req.user.id);
       const ids = req.query.accountId ? [...ready].filter((id) => id === req.query.accountId) : [...ready];
       const res = await ix().search(req.user.id, {
@@ -67,6 +69,7 @@ export default defineModule({
         folderId: req.query.folderId || undefined,
         limit: Math.min(Number(req.query.limit ?? 20) || 20, 100),
         offset: Math.max(Number(req.query.offset ?? 0) || 0, 0),
+        timeZone: safeTimeZone(req.query.tz),
       });
       return { ...res, indexed: true, liveAccounts: [], errors: [] };
     });

@@ -323,7 +323,8 @@ export function MailPage() {
     else next.delete('q');
     next.delete('m');
     next.delete('focus');
-    setParams(next);
+    // Eine laufende Ordnersuche ändern (Filter wirken sofort): kein eigener Verlaufseintrag je Schritt
+    setParams(next, { replace: !!q });
   };
   const setTriageParam = (name: 'sort' | 'prio', value: string | null) => {
     const next = new URLSearchParams(params);

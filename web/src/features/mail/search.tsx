@@ -5,6 +5,7 @@
 import { Mail } from 'lucide-react';
 import type { SearchResult } from '@tellr/shared';
 import { api } from '@/lib/api';
+import { browserTz } from '@/lib/queries';
 import { displayAddress, formatListDate } from '@/lib/utils';
 import type { SearchProvider } from '@/modules/types';
 import { messageUrl } from './links';
@@ -16,7 +17,7 @@ export const mailSearch: SearchProvider = {
   async search(q, { signal, features }) {
     const all = `/mail/search?q=${encodeURIComponent(q)}`;
     if (!features.search) return { hits: [], more: { label: `In E-Mails nach „${q}“ suchen`, to: all } };
-    const r = await api<SearchResult>('/search/query', { query: { q, limit: 6 }, signal });
+    const r = await api<SearchResult>('/search/query', { query: { q, limit: 6, tz: browserTz() }, signal });
     return {
       title: `E-Mails · ${r.total.toLocaleString('de-DE')} Treffer in ${r.processingTimeMs} ms`,
       hits: r.items.map((m) => ({

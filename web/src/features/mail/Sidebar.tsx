@@ -1,9 +1,9 @@
 /**
  * Seitenleiste: Verfassen, gemeinsamer Posteingang und Ordnerbäume aller Konten
- * (inkl. freigegebener Postfächer), Drag & Drop zum Verschieben von Nachrichten
+ * (inkl. freigegebener Postfächer), Drag & Drop zum Verschieben von Nachrichten und Ordnern
  * sowie zum Umsortieren von Favoriten und Konten.
  */
-import { useMemo, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { useMemo, useState, type DragEvent, type HTMLAttributes, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQueryClient, type QueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -27,6 +27,10 @@ export const DRAG_MIME = 'application/x-tellr-mail';
 /** Interne Drag-Typen zum Umsortieren (nur Kleinbuchstaben – dataTransfer.types ist kleingeschrieben) */
 const FAV_MIME = 'application/x-tellr-favorite';
 const ACCOUNT_MIME = 'application/x-tellr-account';
+const FOLDER_MIME = 'application/x-tellr-folder';
+
+/** Gerade gezogener Ordner – der Inhalt von dataTransfer ist während des Ziehens nicht lesbar */
+let draggedFolder: { accountId: string; folder: MailFolder } | null = null;
 
 /** Element `from` vor bzw. hinter `target` einsortieren (gibt bei No-op dieselbe Liste zurück) */
 function reorder<T>(list: T[], from: number, target: number, before: boolean): T[] {
@@ -557,6 +561,54 @@ function AccountSection({
   const drop = useReorderTarget(ACCOUNT_MIME, (id, before) => id && id !== account.id && moveAccount(id, account.id, before));
   const isCollapsed = collapsed.has(account.id);
 
+  /** Darf der gezogene Ordner unter `parent` (null = oberste Ebene des Postfachs)? */
+  const canDropFolder = (parent: MailFolder | null, mailboxId?: string): boolean => {
+    if (!draggedFolder || draggedFolder.accountId !== account.id) return false;
+    const f = draggedFolder.folder;
+    if ((f.parentId ?? null) === (parent?.id ?? null) || f.mailboxId !== (parent ? parent.mailboxId : mailboxId ?? f.mailboxId)) return false;
+    // Gmail: Systemordner können keine Labels enthalten
+    if (parent && account.type === 'google' && parent.role !== 'other') return false;
+    const byId = new Map((data?.folders ?? []).map((x) => [x.id, x]));
+    for (let p = parent, i = 0; p && i < 100; p = (p.parentId && byId.get(p.parentId)) || null, i++) if (p.id === f.id) return false;
+    return true;
+  };
+
+  const moveFolder = async (folderId: string, name: string, from: string | null, to: string | null, undo = false) => {
+    const label = (id: string | null) => {
+      const f = id && data?.folders.find((x) => x.id === id);
+      return f ? `nach „${folderLabel(f)}“` : 'auf die oberste Ebene';
+    };
+    const toastId = toast.loading(`Ordner „${name}“ wird verschoben …`);
+    try {
+      const res = await api<{ id: string; moved: { from: string; to: string }[] }>(`/mail/accounts/${pathId(account.id)}/folders/move`, {
+        method: 'POST',
+        body: { folderId, parentId: to },
+      });
+      // Zugeklapptes Ziel öffnen, damit der Ordner sichtbar ist
+      if (to && collapsed.has(`${account.id}|${to}`)) onToggle(`${account.id}|${to}`);
+      await qc.invalidateQueries({ queryKey: mailKeys.folders(account.id) });
+      if (res.moved.length) {
+        void qc.invalidateQueries({ queryKey: qk.settings });
+        // Offener Ordner hat eine neue ID: Ansicht mitnehmen (Stand jetzt, nicht beim Ablegen)
+        const open = res.moved.find((m) => window.location.pathname === folderPath(account.id, m.from));
+        if (open) navigate(folderPath(account.id, open.to), { replace: true });
+      }
+      toast.success(`Ordner „${name}“ ${label(to)} verschoben`, {
+        id: toastId,
+        action: undo ? undefined : { label: 'Rückgängig', onClick: () => void moveFolder(res.id, name, to, from, true) },
+      });
+    } catch (err) {
+      toast.error(errorMessage(err), { id: toastId });
+      void qc.invalidateQueries({ queryKey: mailKeys.folders(account.id) });
+    }
+  };
+
+  const dropFolder = (parent: MailFolder | null) => {
+    const f = draggedFolder?.folder;
+    draggedFolder = null;
+    if (f) void moveFolder(f.id, f.name, f.parentId ?? null, parent?.id ?? null);
+  };
+
   const groups = useMemo(() => {
     if (!data) return [];
     const mbs = data.mailboxes;
@@ -707,6 +759,18 @@ function AccountSection({
           onOpen={() => f.selectable !== false && navigate(folderPath(account.id, f.id))}
           onContextMenu={(e) => folderMenu(e, f)}
           onDrop={(e) => void dropMessages(qc, e, account.id, f)}
+          onDragStart={
+            // Standardordner (Posteingang, Gesendet …) bleiben, wo sie sind
+            f.role === 'other'
+              ? (e) => {
+                  draggedFolder = { accountId: account.id, folder: f };
+                  e.dataTransfer.setData(FOLDER_MIME, f.id);
+                  e.dataTransfer.effectAllowed = 'move';
+                }
+              : undefined
+          }
+          canDropFolder={() => canDropFolder(f)}
+          onDropFolder={() => dropFolder(f)}
         />
         {hasChildren && !closed && n.children.map(renderNode)}
       </div>
@@ -716,8 +780,11 @@ function AccountSection({
   return (
     <div className="relative mt-4" {...drop.handlers}>
       <DropLine pos={drop.pos} />
-      <div
+      <TopLevelDrop
         className="group flex items-center gap-1.5 rounded-md px-1 py-1 hover:bg-hover"
+        // Bei mehreren Postfächern ist die Zeile des Postfachs das Ziel
+        canDrop={() => groups.length === 1 && !groups[0]!.mailbox && canDropFolder(null)}
+        onDropFolder={() => dropFolder(null)}
         onContextMenu={accountMenu}
         draggable
         onDragStart={(e) => {
@@ -745,7 +812,7 @@ function AccountSection({
             <AlertTriangle className="h-3.5 w-3.5" />
           </Link>
         )}
-      </div>
+      </TopLevelDrop>
       {!isCollapsed && (
         <div className="mt-0.5">
           {loading && (
@@ -761,17 +828,19 @@ function AccountSection({
           {groups.map((g) =>
             g.mailbox ? (
               <div key={g.mailbox.id} className="mt-1">
-                <button
-                  type="button"
-                  onClick={() => onToggle(`${account.id}|mb|${g.mailbox!.id}`)}
-                  onContextMenu={(e) => mailboxMenu(e, g.folders)}
-                  className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs text-muted hover:bg-hover"
-                  title={g.mailbox.address}
-                >
-                  {collapsed.has(`${account.id}|mb|${g.mailbox.id}`) ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
-                  {g.mailbox.shared && <Users className="h-3.5 w-3.5" />}
-                  <span className="truncate font-medium">{g.mailbox.name}</span>
-                </button>
+                <TopLevelDrop className="rounded-md" canDrop={() => canDropFolder(null, g.mailbox!.id)} onDropFolder={() => dropFolder(null)}>
+                  <button
+                    type="button"
+                    onClick={() => onToggle(`${account.id}|mb|${g.mailbox!.id}`)}
+                    onContextMenu={(e) => mailboxMenu(e, g.folders)}
+                    className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs text-muted hover:bg-hover"
+                    title={g.mailbox.address}
+                  >
+                    {collapsed.has(`${account.id}|mb|${g.mailbox.id}`) ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                    {g.mailbox.shared && <Users className="h-3.5 w-3.5" />}
+                    <span className="truncate font-medium">{g.mailbox.name}</span>
+                  </button>
+                </TopLevelDrop>
                 {!collapsed.has(`${account.id}|mb|${g.mailbox.id}`) && <div className="pl-2">{g.tree.map(renderNode)}</div>}
               </div>
             ) : (
@@ -794,6 +863,37 @@ function AccountSection({
   );
 }
 
+/** Kopfzeile eines Kontos bzw. Postfachs: Ordner hier ablegen = auf die oberste Ebene verschieben */
+function TopLevelDrop({
+  canDrop,
+  onDropFolder,
+  className,
+  ...rest
+}: HTMLAttributes<HTMLDivElement> & { canDrop: () => boolean; onDropFolder: () => void }) {
+  const [over, setOver] = useState(false);
+  return (
+    <div
+      {...rest}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes(FOLDER_MIME) || !canDrop()) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        setOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false);
+      }}
+      onDrop={(e) => {
+        setOver(false);
+        if (!e.dataTransfer.types.includes(FOLDER_MIME) || !canDrop()) return;
+        e.preventDefault();
+        onDropFolder();
+      }}
+      className={cn(className, over && 'ring-2 ring-primary')}
+    />
+  );
+}
+
 function FolderRow({
   label,
   sub,
@@ -811,6 +911,9 @@ function FolderRow({
   onOpen,
   onContextMenu,
   onDrop,
+  onDragStart,
+  canDropFolder,
+  onDropFolder,
 }: {
   label: string;
   /** Zweite Zeile unter dem Namen (z. B. Konto bzw. Postfach bei Favoriten) */
@@ -830,6 +933,10 @@ function FolderRow({
   onOpen: () => void;
   onContextMenu: (e: ReactMouseEvent) => void;
   onDrop: (e: DragEvent) => void;
+  /** Gesetzt = Ordner lässt sich ziehen */
+  onDragStart?: (e: DragEvent) => void;
+  canDropFolder?: () => boolean;
+  onDropFolder?: () => void;
 }) {
   const [over, setOver] = useState(false);
   return (
@@ -840,8 +947,12 @@ function FolderRow({
       onClick={onOpen}
       onKeyDown={(e) => e.key === 'Enter' && onOpen()}
       onContextMenu={onContextMenu}
+      draggable={!!onDragStart}
+      onDragStart={onDragStart}
+      onDragEnd={() => (draggedFolder = null)}
       onDragOver={(e) => {
-        if (selectable && e.dataTransfer.types.includes(DRAG_MIME)) {
+        const types = e.dataTransfer.types;
+        if ((selectable && types.includes(DRAG_MIME)) || (types.includes(FOLDER_MIME) && canDropFolder?.())) {
           e.preventDefault();
           e.dataTransfer.dropEffect = 'move';
           setOver(true);
@@ -850,7 +961,9 @@ function FolderRow({
       onDragLeave={() => setOver(false)}
       onDrop={(e) => {
         setOver(false);
-        onDrop(e);
+        if (!e.dataTransfer.types.includes(FOLDER_MIME)) return onDrop(e);
+        e.preventDefault();
+        if (canDropFolder?.()) onDropFolder?.();
       }}
       className={cn(
         'flex cursor-pointer select-none items-center gap-1.5 rounded-md py-1 pr-2 text-fg/90 hover:bg-hover',

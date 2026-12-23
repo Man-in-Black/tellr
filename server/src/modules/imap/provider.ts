@@ -209,6 +209,28 @@ export class ImapMailProvider implements MailProvider {
     this.folderCache = null;
   }
 
+  async moveFolder(folderId: string, parentId: string | null): Promise<{ id: string; moved: { from: string; to: string }[] }> {
+    const { delimiter } = await this.loadFolders();
+    const name = folderId.split(delimiter).pop()!;
+    const res = await this.conn.run(async (c) => {
+      // Server wie Courier führen alle Ordner unter „INBOX.“ – oberste Ebene ist dort dieses Präfix
+      const root = c.namespace?.prefix ?? '';
+      const target = parentId ? `${parentId}${delimiter}${name}` : `${root}${name}`;
+      if (target === folderId) throw new BadRequestError('Der Ordner liegt bereits auf der obersten Ebene, die dieser Mailserver zulässt');
+      const before = (await c.list()).filter((l) => l.path === folderId || l.path.startsWith(folderId + delimiter));
+      const { newPath } = await c.mailboxRename(folderId, target);
+      const moved = before.map((l) => ({ from: l.path, to: newPath + l.path.slice(folderId.length), subscribed: l.subscribed }));
+      // Abonnements ziehen beim Umbenennen nicht überall mit; andere Mailprogramme zeigen sonst den Ordner nicht mehr
+      for (const m of moved.filter((x) => x.subscribed)) {
+        await c.mailboxSubscribe(m.to).catch(() => undefined);
+        await c.mailboxUnsubscribe(m.from).catch(() => undefined);
+      }
+      return { id: newPath, moved: moved.map(({ from, to }) => ({ from, to })) };
+    });
+    this.folderCache = null;
+    return res;
+  }
+
   /* ───────────────────────────── Listen ───────────────────────────── */
 
   private summary(m: FetchMessageObject, folderId: string, preview?: string): MessageSummary {

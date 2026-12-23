@@ -13,7 +13,7 @@
 import crypto from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
 import type { EmailAddress, FolderRole, MailFolder, MessageSummary, SearchAccountStatus } from '@tellr/shared';
-import { HIGHLIGHT_END, HIGHLIGHT_START } from '@tellr/shared';
+import { HIGHLIGHT_END, HIGHLIGHT_START, attachmentTypes } from '@tellr/shared';
 import { config } from '../../config.js';
 import { runInBackground } from '../../core/background.js';
 import { kv } from '../../core/db.js';
@@ -24,11 +24,12 @@ import type { AccountRecord, ModuleContext } from '../../core/module.js';
 import type { MailProvider } from '../../core/providers.js';
 import { MeiliClient, q } from './meili.js';
 import { attachmentKind, extractAttachmentText, MAX_ATTACHMENT_BYTES } from './extract.js';
-import { parseQuery, terms } from './query.js';
+import { parseQuery, terms, type ScopedText } from './query.js';
 
 export const INDEX_UID = 'tellr_messages';
 
 const PAGE = 100;
+const MAX_TOTAL_HITS = 5000;
 const HEAD_PAGE = 50;
 const MAX_PARALLEL_ACCOUNTS = 3;
 /** Konten ohne offene Arbeit frühestens nach dieser Pause erneut prüfen (knapp unter dem 20-s-Takt) */
@@ -67,6 +68,8 @@ interface MessageDoc {
   preview: string;
   body?: string;
   attachments: string[];
+  /** Arten der Anhänge (pdf, word …) nach Dateiendung; fehlt = noch offen */
+  attachmentTypes?: string[];
   /** Text aus dem Inhalt der Anhänge */
   attachmentText?: string;
   /** Anhänge ausgelesen (fehlt = noch offen) */
@@ -152,6 +155,8 @@ export class SearchIndexer {
   private dropped = new Set<string>();
   /** Konten, deren Index gerade geleert wird */
   private purges = new Map<string, Promise<void>>();
+  /** Läuft gerade ein Neuaufbau des gesamten Index? */
+  private rebuilding: Promise<void> | null = null;
   private currentFolder = new Map<string, string>();
   private forcedHead = new Set<string>();
   private timer: NodeJS.Timeout | null = null;
@@ -203,7 +208,12 @@ export class SearchIndexer {
       await client.health();
       this.reachable = true;
       if (!this.indexReady) {
-        if (!(await client.getIndex(INDEX_UID))) await client.createIndex(INDEX_UID, 'id');
+        if (!(await client.getIndex(INDEX_UID))) {
+          await client.createIndex(INDEX_UID, 'id').catch(async (err) => {
+            // Ein auslaufender Durchgang kann den Index beim Schreiben inzwischen selbst angelegt haben
+            if (!(await client.getIndex(INDEX_UID))) throw err;
+          });
+        }
         await client.updateSettings(INDEX_UID, {
           searchableAttributes: ['subject', 'from', 'to', 'attachments', 'body', 'attachmentText', 'preview'],
           filterableAttributes: [
@@ -221,12 +231,16 @@ export class SearchIndexer {
             'hasAttachments',
             'hasBody',
             'attIndexed',
+            'id',
+            'attachmentTypes',
+            'size',
+            'importance',
           ],
           sortableAttributes: ['date'],
           // Alle Suchwörter → exakt vor Tippfehler → Betreff/Absender vor Text → neueste zuerst
           rankingRules: ['words', 'typo', 'attributeRank', 'sort', 'proximity', 'wordPosition', 'exactness'],
           typoTolerance: { minWordSizeForTypos: { oneTypo: 5, twoTypos: 9 } },
-          pagination: { maxTotalHits: 5000 },
+          pagination: { maxTotalHits: MAX_TOTAL_HITS },
           // Mails enthalten oft beides – deutsch + englisch
           localizedAttributes: [{ attributePatterns: ['*'], locales: ['deu', 'eng'] }],
         });
@@ -244,7 +258,9 @@ export class SearchIndexer {
   /* ═════════════════════════════ Lebenszyklus ═════════════════════════════ */
 
   start() {
-    this.healthTimer = setInterval(() => void this.ensureIndex(), 60_000);
+    this.healthTimer = setInterval(() => {
+      if (!this.rebuilding) void this.ensureIndex();
+    }, 60_000);
     this.healthTimer.unref();
     void this.ensureIndex().then(() => this.tick());
     this.timer = setInterval(() => void this.tick(), 20_000);
@@ -255,6 +271,8 @@ export class SearchIndexer {
       if (e.type === 'mail.new') this.requestHeadSync(e.accountId);
     });
     bus.on('account.created', () => setTimeout(() => void this.tick(), 1000).unref());
+    // Der nächste Durchgang entfernt die alten Ordner und liest die neuen ein
+    bus.on('mail.folders.moved', (m) => this.requestHeadSync(m.accountId));
     bus.on('account.deleted', (acc) => void this.dropAccount(acc.id));
     bus.on('account.updated', (acc) => {
       if (acc.settings.searchIndex === false) void this.dropAccount(acc.id);
@@ -279,8 +297,10 @@ export class SearchIndexer {
   }
 
   private async tick() {
-    if (this.stopped || !this.configured) return;
+    if (this.stopped || !this.configured || this.rebuilding) return;
     if (!this.available && !(await this.ensureIndex())) return;
+    // Während des Wartens kann ein Neuaufbau begonnen haben
+    if (this.rebuilding) return;
     const now = Date.now();
     const last = (a: AccountRecord) => this.lastRun.get(a.id) ?? 0;
     // Reihum: Wer am längsten nicht dran war, kommt zuerst. In fester Reihenfolge belegten
@@ -323,6 +343,8 @@ export class SearchIndexer {
     let p = this.purges.get(accountId);
     if (!p) {
       p = (async () => {
+        // Erst den neuen Index abwarten, sonst bliebe zuletzt noch Geschriebenes darin stehen
+        await this.rebuilding?.catch(() => undefined);
         const client = this.getClient();
         if (!client || !this.available) return;
         const task = await client.deleteByFilter(INDEX_UID, `accountId = ${q(accountId)}`);
@@ -350,7 +372,19 @@ export class SearchIndexer {
     setTimeout(() => void this.tick(), 500).unref();
   }
 
+  /**
+   * Index löschen und neu aufbauen. Bis der neue Index steht, startet kein Durchgang: Er fände die alten
+   * Dokumente noch vor, überspränge sie als bereits indiziert, und nach dem Löschen fehlten sie.
+   */
   async rebuildAll() {
+    this.rebuilding ??= this.recreateIndex().finally(() => {
+      this.rebuilding = null;
+    });
+    await this.rebuilding;
+    void this.tick();
+  }
+
+  private async recreateIndex() {
     const client = this.getClient();
     if (!client) return;
     for (const id of this.running) this.dropped.add(id);
@@ -361,7 +395,6 @@ export class SearchIndexer {
     if (await client.getIndex(INDEX_UID)) await client.deleteIndex(INDEX_UID);
     this.indexReady = false;
     await this.ensureIndex();
-    void this.tick();
   }
 
   /* ═════════════════════════════ Synchronisation eines Kontos ═════════════════════════════ */
@@ -429,6 +462,7 @@ export class SearchIndexer {
         this.currentFolder.set(acc.id, 'Volltext');
         const bodiesLeft = await this.enrichBodies(acc, mail, wanted.map((f) => f.id), 8);
         more = bodiesLeft || more;
+        await this.addAttachmentTypes(acc);
         if (!bodiesLeft && !this.aborted(acc.id)) {
           this.currentFolder.set(acc.id, 'Anhänge');
           more = (await this.enrichAttachments(acc, mail, wanted.map((f) => f.id), 3)) || more;
@@ -648,7 +682,7 @@ export class SearchIndexer {
             id: d.id,
             hasBody: true,
             ...(body ? { body } : {}),
-            ...(t?.attachments.length ? { attachments: t.attachments, hasAttachments: true } : {}),
+            ...(t?.attachments.length ? { attachments: t.attachments, attachmentTypes: attachmentTypes(t.attachments), hasAttachments: true } : {}),
           };
         });
         const task = await client.updateDocuments(INDEX_UID, updates);
@@ -658,6 +692,29 @@ export class SearchIndexer {
       if (done >= batches) return true;
     }
     return false;
+  }
+
+  /**
+   * Anhangarten für Nachrichten ergänzen, die schon vor Einführung des Felds im Index waren –
+   * aus den gespeicherten Dateinamen, ohne Abruf beim Anbieter. Fehler sind unkritisch: nächster Lauf.
+   */
+  private async addAttachmentTypes(acc: AccountRecord) {
+    const client = this.getClient()!;
+    try {
+      while (!this.aborted(acc.id)) {
+        const res = await client.fetchDocuments<Pick<MessageDoc, 'id' | 'attachments'>>(INDEX_UID, {
+          filter: `accountId = ${q(acc.id)} AND hasBody = true AND hasAttachments = true AND attachmentTypes NOT EXISTS`,
+          fields: ['id', 'attachments'],
+          limit: 1000,
+        });
+        if (!res.results.length || this.aborted(acc.id)) return;
+        const task = await client.updateDocuments(INDEX_UID, res.results.map((d) => ({ id: d.id, attachmentTypes: attachmentTypes(d.attachments ?? []) })));
+        const done = await client.waitTask(task.taskUid, 120_000);
+        if (done.status !== 'succeeded') return;
+      }
+    } catch (err) {
+      this.log.debug({ err, accountId: acc.id }, 'Suchindex: Anhangarten nicht ergänzt');
+    }
   }
 
   /**
@@ -759,15 +816,27 @@ export class SearchIndexer {
 
   async search(
     userId: string,
-    opts: { q: string; accountIds: string[]; folderId?: string; limit: number; offset: number },
+    opts: { q: string; accountIds: string[]; folderId?: string; limit: number; offset: number; timeZone?: string },
   ): Promise<{ items: MessageSummary[]; total: number; processingTimeMs: number }> {
     const client = this.getClient();
     if (!client || !opts.accountIds.length) return { items: [], total: 0, processingTimeMs: 0 };
-    const parsed = parseQuery(opts.q);
+    const parsed = parseQuery(opts.q, opts.timeZone);
     const filters = [`userId = ${q(userId)}`, `accountId IN [${opts.accountIds.map(q).join(', ')}]`, ...parsed.filters];
     if (opts.folderId) filters.push(`folderId = ${q(opts.folderId)}`);
+    // Reine Betreff- oder Dateinamensuche direkt auf das Feld beschränken; sonst je Feld vorab die
+    // passenden Nachrichten ermitteln – Meilisearch kann Felder nur für die ganze Abfrage eingrenzen
+    const single = !parsed.text && parsed.scoped.length === 1 && !parsed.scoped[0]!.negated ? parsed.scoped[0]! : undefined;
+    let extraMs = 0;
+    if (!single) {
+      const base = filters.join(' AND ');
+      for (const r of await Promise.all(parsed.scoped.map((s) => this.scopedIds(client, s, base)))) {
+        filters.push(r.filter);
+        extraMs = Math.max(extraMs, r.ms);
+      }
+    }
     const res = await client.search<MessageDoc>(INDEX_UID, {
-      q: parsed.text,
+      q: single ? single.text : parsed.text,
+      ...(single ? { attributesToSearchOn: [single.field] } : {}),
       filter: filters.join(' AND '),
       sort: ['date:desc'],
       limit: opts.limit,
@@ -806,7 +875,21 @@ export class SearchIndexer {
         highlight: has(f.subject) || snippet ? { subject: has(f.subject) ? f.subject : undefined, snippet } : undefined,
       };
     });
-    return { items, total: res.estimatedTotalHits ?? res.totalHits ?? items.length, processingTimeMs: res.processingTimeMs };
+    return { items, total: res.estimatedTotalHits ?? res.totalHits ?? items.length, processingTimeMs: res.processingTimeMs + extraMs };
+  }
+
+  /** Nachrichten mit Treffer in genau einem Feld als Filterausdruck (höchstens so viele, wie der Index je Suche liefert) */
+  private async scopedIds(client: MeiliClient, s: ScopedText, base: string): Promise<{ filter: string; ms: number }> {
+    const res = await client.search<Pick<MessageDoc, 'id'>>(INDEX_UID, {
+      q: s.text,
+      attributesToSearchOn: [s.field],
+      filter: base,
+      sort: ['date:desc'],
+      limit: MAX_TOTAL_HITS,
+      attributesToRetrieve: ['id'],
+      matchingStrategy: 'all',
+    });
+    return { filter: `id ${s.negated ? 'NOT IN' : 'IN'} [${res.hits.map((h) => q(h.id)).join(', ')}]`, ms: res.processingTimeMs };
   }
 
   /* ═════════════════════════════ Status ═════════════════════════════ */

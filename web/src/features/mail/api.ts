@@ -16,6 +16,7 @@ import type {
   ThreadResult,
 } from '@tellr/shared';
 import { api } from '@/lib/api';
+import { browserTz } from '@/lib/queries';
 import { notifyOtherWindows } from '@/lib/events';
 
 /* ───────────────────────────── Ansichten ───────────────────────────── */
@@ -168,7 +169,7 @@ async function fetchListPageRaw(view: ListView, cursor?: string): Promise<ListPa
       liveAccounts?: string[];
       nextCursor?: string | null;
     }>('/mail/search', {
-      query: { q: view.q, accountId: view.accountId, limit: PAGE, offset: cursor ? Number(cursor) : undefined },
+      query: { q: view.q, accountId: view.accountId, limit: PAGE, offset: cursor ? Number(cursor) : undefined, tz: browserTz() },
     });
     return {
       items: r.items,
@@ -183,6 +184,7 @@ async function fetchListPageRaw(view: ListView, cursor?: string): Promise<ListPa
       cursor,
       limit: PAGE,
       search: view.search,
+      tz: view.search ? browserTz() : undefined,
       unreadOnly: view.unreadOnly || undefined,
       flaggedOnly: view.flaggedOnly || undefined,
     },

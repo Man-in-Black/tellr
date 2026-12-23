@@ -30,6 +30,7 @@ import type { FastifyRequest } from 'fastify';
 import { audit } from '../../core/audit.js';
 import { runInBackground } from '../../core/background.js';
 import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
+import { moveFolderRefs } from '../../core/folder-refs.js';
 import { byNet } from '../../core/ip.js';
 import { defineModule, type AccountRecord, type ModuleContext } from '../../core/module.js';
 import type { MailProvider, TasksProvider } from '../../core/providers.js';
@@ -476,6 +477,15 @@ export default defineModule({
 
     ctx.bus.internal.on('mail.mutated', (m) => {
       if (m.action === 'delete') snoozeStore.removeMessages(m.userId, m.accountId, m.folderId, m.ids);
+    });
+
+    ctx.bus.internal.on('mail.folders.moved', (m) => {
+      try {
+        moveFolderRefs(['mail_snoozes', 'mail_followups'], m);
+        rulesStore.moveFolders(m);
+      } catch (err) {
+        log().warn({ err }, 'Mail-Werkzeuge: Verweise auf verschobenen Ordner nicht angepasst');
+      }
     });
 
     ctx.bus.internal.on('account.deleted', (acc) => {

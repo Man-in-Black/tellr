@@ -210,9 +210,26 @@ export class GmailProvider implements MailProvider {
     if (!label) throw new NotFoundError('Label');
     const segments = label.name.split('/');
     segments[segments.length - 1] = name.trim();
-    const newName = segments.join('/');
-    await this.g.json(`${BASE}/labels/${encodeURIComponent(folderId)}`, { method: 'PATCH', body: { name: newName } });
-    // Unterlabels mitziehen (Gmail verschachtelt nur über den Namen)
+    await this.relabel(labels, label, segments.join('/'));
+  }
+
+  async moveFolder(folderId: string, parentId: string | null): Promise<{ id: string; moved: { from: string; to: string }[] }> {
+    if ([folderId, parentId].some((id) => SYSTEM_LABELS.some((s) => s.id === id))) {
+      throw new BadRequestError('Bei Gmail lassen sich Labels nur unter andere eigene Labels verschieben');
+    }
+    const { labels = [] } = await this.g.json<{ labels?: GmailLabel[] }>(`${BASE}/labels`);
+    const label = labels.find((l) => l.id === folderId);
+    const parent = parentId ? labels.find((l) => l.id === parentId) : undefined;
+    if (!label || (parentId && !parent)) throw new NotFoundError('Label');
+    const name = label.name.split('/').pop()!;
+    await this.relabel(labels, label, parent ? `${parent.name}/${name}` : name);
+    return { id: folderId, moved: [] };
+  }
+
+  /** Label umbenennen (voller Name samt Pfad) und Unterlabels mitziehen */
+  private async relabel(labels: GmailLabel[], label: GmailLabel, newName: string): Promise<void> {
+    await this.g.json(`${BASE}/labels/${encodeURIComponent(label.id)}`, { method: 'PATCH', body: { name: newName } });
+    // Gmail verschachtelt nur über den Namen
     for (const child of labels.filter((l) => l.type === 'user' && l.name.startsWith(`${label.name}/`))) {
       await this.g.json(`${BASE}/labels/${encodeURIComponent(child.id)}`, {
         method: 'PATCH',

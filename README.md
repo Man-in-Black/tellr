@@ -18,6 +18,7 @@ Läuft als ein Docker-Container.
 | **IMAP / SMTP** | Beliebige Anbieter, IMAP IDLE (Push), Sent-Ablage, Aliasse, Autokonfiguration (Thunderbird-ISPDB) |
 | **CalDAV / CardDAV** | Kalender (inkl. Serienterminen), Aufgaben (VTODO), Adressbücher – z. B. Radicale, Baïkal, SOGo, mailbox.org |
 | **Nextcloud / WebDAV** | Kalender, Kontakte, Aufgaben und Dateien inkl. Freigabelinks |
+| **Ordner** | Anlegen, umbenennen, löschen und per **Drag & Drop verschieben**: auf einen anderen Ordner oder, für die oberste Ebene, auf die Kontozeile (bei mehreren Postfächern auf die Zeile des Postfachs) ziehen; Unterordner, Favoriten und Mailregeln ziehen mit |
 | **Mehrere Konten** | Gemeinsamer Posteingang (kontoübergreifend sortiert), Suche im Ordner, im ganzen Konto (alle Unterordner) oder kontoübergreifend, Farben pro Konto |
 | **Konversationsansicht** | Nachrichten nach Unterhaltung gruppiert (Thread-ID von Microsoft/Gmail, bei IMAP über Message-ID/In-Reply-To und Betreff), Leseansicht mit allen Nachrichten des Threads – *Einstellungen → Allgemein*; Doppelklick öffnet eine Nachricht oder Unterhaltung (auch eine einzelne Nachricht einer aufgeklappten Unterhaltung) in einem **eigenen Fenster** |
 | **Aufgaben** | Microsoft To Do, Google Tasks, CalDAV (VTODO) und **Tellr-eigene Aufgabenlisten** (in der Tellr-Datenbank, auch ohne passendes Konto; Listen anlegen, umbenennen, löschen) in einer Ansicht, „Fällig & überfällig“ über alle Listen; aus jeder Mail per Klick eine **Aufgabe** (mit Verweis zurück auf die Mail) oder einen **Termin** anlegen – auf Wunsch als Besprechung mit Absender oder allen Beteiligten; **Aufgaben-Vorlagen** (Rückruf, Antworten, Nachfassen, Erledigen) an Mails (auch im Rechtsklick-Menü) und Chat-Nachrichten, gesammelt in eigenen Listen „E-Mail“ und „Chat“, mit Hinweis an Mail bzw. Nachricht und direkt abhakbar |
@@ -795,8 +796,12 @@ damit nach Sekunden durchsuchbar –, danach werden Nachrichtentexte und Anhangn
 
 - Kontoübergreifende Suche **beim Tippen**, Treffer typischerweise in 1–10 ms, sortiert nach Relevanz
   (Betreff/Absender vor Text) und Datum
-- Suchbefehle: `from:anna` `to:bob@firma.de` `subject:rechnung` `has:attachment` `is:unread` `is:flagged`
-  `in:sent` `after:2026-01-01` `before:31.12.2025` `"exakte phrase"`
+- **Filter** neben dem Suchfeld: Absender, Empfänger, Betreff, Zeitraum, Ordner, Art/Name des Anhangs, Größe,
+  Status und Wichtigkeit – aktive Filter stehen als entfernbare Marken unter dem Suchfeld
+- Dieselben Filter als Suchbefehle: `from:anna` `to:bob@firma.de` `subject:rechnung` `has:attachment` `type:pdf`
+  `filename:angebot` `is:unread` `is:flagged` `importance:high` `in:sent` `after:2026-01-01` `before:31.12.2025`
+  `on:gestern` `newer:7d` `older:1y` `larger:5mb` `smaller:100kb` `"exakte phrase"`; ein `-` davor schließt aus
+  (`-from:shop.de`, `-newsletter`)
 - Strg/⌘+K zeigt passende Mails direkt in der Befehlspalette
 - Konten, die (noch) nicht indiziert sind, werden weiterhin live beim Anbieter durchsucht
 - Verschlüsselte S/MIME-Inhalte werden bewusst nicht im Klartext indiziert

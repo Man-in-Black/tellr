@@ -118,6 +118,11 @@ export interface MailProvider {
   createFolder?(name: string, parentId?: string | null): Promise<{ id: string }>;
   renameFolder?(folderId: string, name: string): Promise<void>;
   deleteFolder?(folderId: string): Promise<void>;
+  /**
+   * Ordner samt Unterordnern unter einen anderen hängen (null = oberste Ebene). `moved` nennt alle Ordner,
+   * deren ID sich dadurch geändert hat.
+   */
+  moveFolder?(folderId: string, parentId: string | null): Promise<{ id: string; moved: { from: string; to: string }[] }>;
 
   /**
    * Optional, für den Suchindex: Texte (und Anhangnamen) mehrerer Nachrichten in einem Abruf.

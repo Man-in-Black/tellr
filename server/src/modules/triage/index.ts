@@ -23,6 +23,7 @@ import {
 import { config } from '../../config.js';
 import { getDb } from '../../core/db.js';
 import { AppError, BadRequestError } from '../../core/errors.js';
+import { moveFolderRefs } from '../../core/folder-refs.js';
 import { defineModule, type ModuleContext } from '../../core/module.js';
 import { users } from '../../core/users.js';
 import { parse } from '../../routes/util.js';
@@ -100,6 +101,14 @@ export default defineModule({
       const t = triageStore.lookup(c.userId, [{ accountId: c.accountId, folderId: c.folderId, id: msg.id, messageIdHeader: msg.messageIdHeader }]);
       const triage = t.values().next().value;
       return triage ? { ...msg, triage } : msg;
+    });
+
+    ctx.bus.internal.on('mail.folders.moved', (m) => {
+      try {
+        moveFolderRefs(['triage', 'triage_failed'], m);
+      } catch (err) {
+        ctx.log.warn({ err }, 'Triage: Verweise auf verschobenen Ordner nicht angepasst');
+      }
     });
 
     ctx.bus.internal.on('account.deleted', (acc) => {

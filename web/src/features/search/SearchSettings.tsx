@@ -14,12 +14,17 @@ const statusKey = ['search', 'status'] as const;
 export const SEARCH_SYNTAX: { cmd: string; desc: string }[] = [
   { cmd: 'from:anna', desc: 'Absender (Name, Adresse oder Domain)' },
   { cmd: 'to:bob@firma.de', desc: 'Empfänger (An/Cc)' },
-  { cmd: 'subject:rechnung', desc: 'Begriff (auch im Betreff)' },
-  { cmd: 'has:attachment', desc: 'nur mit Anhang' },
+  { cmd: 'subject:rechnung', desc: 'nur im Betreff' },
+  { cmd: 'has:attachment · filename:angebot', desc: 'mit Anhang · Name des Anhangs' },
+  { cmd: 'type:pdf · type:word,excel', desc: 'Art des Anhangs (auch powerpoint, image, archive, calendar, media)' },
   { cmd: 'is:unread · is:read · is:flagged', desc: 'Status' },
+  { cmd: 'importance:high', desc: 'Wichtigkeit laut Absender' },
   { cmd: 'in:inbox · in:sent · in:archive', desc: 'Ordnerart (oder Ordnername)' },
-  { cmd: 'after:2026-01-01 · before:31.12.2025', desc: 'Zeitraum' },
+  { cmd: 'after:2026-01-01 · before:31.12.2025 · on:gestern', desc: 'Zeitraum bzw. Tag' },
+  { cmd: 'newer:7d · older:1y', desc: 'Alter (Tage d, Wochen w, Monate m, Jahre y)' },
+  { cmd: 'larger:5mb · smaller:100kb', desc: 'Größe (nicht bei Microsoft-365-Konten)' },
   { cmd: '"exakte phrase"', desc: 'Wortgruppe' },
+  { cmd: '-newsletter · -from:shop.de', desc: 'Treffer ausschließen' },
 ];
 
 export function SearchSettings() {
@@ -81,7 +86,7 @@ export function SearchSettings() {
         </Card>
       )}
 
-      <Card title="Suchbefehle" description="Lassen sich frei kombinieren, z. B. „from:anna has:attachment angebot after:2026-01-01“.">
+      <Card title="Suchbefehle" description="Lassen sich frei kombinieren – oder in der Mail-Suche über „Filter“ zusammenklicken, z. B. „from:anna has:attachment angebot after:2026-01-01“.">
         <div className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
           {SEARCH_SYNTAX.map((s) => (
             <div key={s.cmd} className="flex flex-col">

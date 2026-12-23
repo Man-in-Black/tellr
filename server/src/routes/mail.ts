@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { SERVER_RULE_LIMITS, type FolderRole, type MessageSummary, type OutgoingMessage, type Paged, type ThreadResult } from '@tellr/shared';
-import { BadRequestError } from '../core/errors.js';
+import { SERVER_RULE_LIMITS, type FolderRole, type MailFolder, type MessageSummary, type OutgoingMessage, type Paged, type ThreadResult } from '@tellr/shared';
+import { BadRequestError, NotFoundError } from '../core/errors.js';
 import type { AccountRecord, ModuleContext } from '../core/module.js';
 import type { MailProvider } from '../core/providers.js';
 import type { MailMutation } from '../core/events.js';
@@ -9,6 +9,7 @@ import { users } from '../core/users.js';
 import { buildInviteReply, buildInviteReplyMime, emlFilename, findIcs, parseRawMessage } from '../core/mime.js';
 import { uploads } from '../core/uploads.js';
 import { byNet } from '../core/ip.js';
+import { safeTimeZone } from '../core/knowledge.js';
 import { decodeCursor, encodeCursor, parse, sendFile, settleByAccount } from './util.js';
 
 type AccParams = { Params: { accountId: string } };
@@ -137,6 +138,27 @@ const serverRuleSchema = z
     { path: ['actions'], message: 'Mindestens eine Aktion' },
   );
 
+/** Darf der Ordner dorthin? Prüft an der aktuellen Ordnerliste, bevor beim Anbieter etwas geändert wird. */
+function checkFolderMove(folders: MailFolder[], folderId: string, parentId: string | null) {
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const folder = byId.get(folderId);
+  if (!folder) throw new NotFoundError('Ordner');
+  if (folder.role !== 'other') throw new BadRequestError('Standardordner wie Posteingang oder Gesendet können nicht verschoben werden');
+  const parent = parentId === null ? null : byId.get(parentId);
+  if (parent === undefined) throw new NotFoundError('Zielordner');
+  if (parent && parent.mailboxId !== folder.mailboxId) throw new BadRequestError('Ordner können nur innerhalb desselben Postfachs verschoben werden');
+  if ((folder.parentId ?? null) === parentId) throw new BadRequestError('Der Ordner liegt bereits dort');
+  const seen = new Set<string>();
+  for (let p: MailFolder | null | undefined = parent; p && !seen.has(p.id); p = p.parentId ? byId.get(p.parentId) : null) {
+    if (p.id === folderId) throw new BadRequestError('Ein Ordner kann nicht in sich selbst oder einen seiner Unterordner verschoben werden');
+    seen.add(p.id);
+  }
+  const name = folder.name.toLowerCase();
+  if (folders.some((f) => f.id !== folderId && (f.parentId ?? null) === parentId && f.mailboxId === folder.mailboxId && f.name.toLowerCase() === name)) {
+    throw new BadRequestError(`Dort gibt es bereits einen Ordner „${folder.name}“`);
+  }
+}
+
 export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
   const { accounts } = ctx;
   const mail = (userId: string, accountId: string): MailProvider => accounts.require(userId, accountId, 'mail');
@@ -161,6 +183,28 @@ export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
     return { ok: true };
   });
 
+  app.post<AccParams>('/api/mail/accounts/:accountId/folders/move', async (req) => {
+    const body = parse(z.object({ folderId: z.string().min(1).max(2000), parentId: z.string().min(1).max(2000).nullable() }), req.body);
+    const { accountId } = req.params;
+    const m = mail(req.user.id, accountId);
+    if (!m.moveFolder) throw new BadRequestError('Ordner verschieben wird nicht unterstützt');
+    checkFolderMove((await m.listFolders()).folders, body.folderId, body.parentId);
+    const res = await m.moveFolder(body.folderId, body.parentId);
+    if (res.moved.length) {
+      // Gespeicherte Verweise mitziehen: Favoriten hier, Regeln, Wiedervorlagen usw. in ihren Modulen
+      const to = new Map(res.moved.map((x) => [x.from, x.to]));
+      const { favoriteFolders } = users.getSettings(req.user.id);
+      if (favoriteFolders.some((f) => f.accountId === accountId && to.has(f.folderId))) {
+        users.saveSettings(req.user.id, {
+          favoriteFolders: favoriteFolders.map((f) => (f.accountId === accountId ? { ...f, folderId: to.get(f.folderId) ?? f.folderId } : f)),
+        });
+      }
+      ctx.bus.internal.emit('mail.folders.moved', { userId: req.user.id, accountId, moved: res.moved });
+    }
+    ctx.bus.publish(req.user.id, { type: 'mail.changed', accountId });
+    return res;
+  });
+
   app.delete<AccParams & { Querystring: { folderId: string } }>('/api/mail/accounts/:accountId/folders', async (req) => {
     const m = mail(req.user.id, req.params.accountId);
     if (!m.deleteFolder) throw new BadRequestError('Löschen wird nicht unterstützt');
@@ -168,7 +212,7 @@ export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
     return { ok: true };
   });
 
-  app.get<AccParams & { Querystring: { folderId: string; cursor?: string; limit?: string; search?: string; unreadOnly?: string; flaggedOnly?: string } }>(
+  app.get<AccParams & { Querystring: { folderId: string; cursor?: string; limit?: string; search?: string; unreadOnly?: string; flaggedOnly?: string; tz?: string } }>(
     '/api/mail/accounts/:accountId/messages',
     async (req) => {
       const q = req.query;
@@ -179,17 +223,24 @@ export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
       if (q.search && idx && (!q.cursor || q.cursor.startsWith('idx:')) && (await idx.readyAccounts(req.user.id)).has(req.params.accountId)) {
         const offset = q.cursor ? Number(q.cursor.slice(4)) || 0 : 0;
         const filters = [q.unreadOnly === 'true' ? 'is:unread' : '', q.flaggedOnly === 'true' ? 'is:flagged' : ''].filter(Boolean).join(' ');
-        const res = await idx.search(req.user.id, { q: `${q.search} ${filters}`.trim(), accountIds: [req.params.accountId], folderId: q.folderId, limit, offset });
+        const res = await idx.search(req.user.id, { q: `${q.search} ${filters}`.trim(), accountIds: [req.params.accountId], folderId: q.folderId, limit, offset, timeZone: safeTimeZone(q.tz) });
         return { items: await ctx.hooks.runMessageList(hookCtx, res.items), nextCursor: offset + limit < res.total ? `idx:${offset + limit}` : null };
       }
-      const page = await mail(req.user.id, req.params.accountId).listMessages({
-        folderId: q.folderId,
-        cursor: q.cursor || undefined,
-        limit,
-        search: (q.search && idx ? idx.plainText(q.search) : q.search) || undefined,
-        unreadOnly: q.unreadOnly === 'true',
-        flaggedOnly: q.flaggedOnly === 'true',
-      });
+      const m = mail(req.user.id, req.params.accountId);
+      const load = async (cursor: string | undefined) => {
+        const p = await m.listMessages({
+          folderId: q.folderId,
+          cursor,
+          limit,
+          search: (q.search && idx ? idx.plainText(q.search) : q.search) || undefined,
+          unreadOnly: q.unreadOnly === 'true',
+          flaggedOnly: q.flaggedOnly === 'true',
+        });
+        return q.search && idx ? { ...p, items: idx.filterLive(q.search, p.items, safeTimeZone(q.tz)).items } : p;
+      };
+      let page = await load(q.cursor || undefined);
+      // Suchbefehle ohne Index: ganze Seiten können herausfallen – dann ein Stück weitersuchen
+      for (let i = 0; q.search && i < 5 && !page.items.length && page.nextCursor; i++) page = await load(page.nextCursor);
       return { ...page, items: await ctx.hooks.runMessageList(hookCtx, page.items) };
     },
   );
@@ -297,10 +348,11 @@ export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
    * Kontoübergreifende Suche: Konten mit fertigem Suchindex werden über den Index
    * durchsucht (Millisekunden, Suchbefehle, Hervorhebung), alle anderen live beim Anbieter.
    */
-  app.get<{ Querystring: { q: string; accountId?: string; limit?: string; offset?: string } }>('/api/mail/search', async (req) => {
+  app.get<{ Querystring: { q: string; accountId?: string; limit?: string; offset?: string; tz?: string } }>('/api/mail/search', async (req) => {
     const q = (req.query.q ?? '').trim();
     if (!q) return { items: [], errors: [], total: 0, indexed: false, liveAccounts: [], processingTimeMs: 0 };
     const started = Date.now();
+    const timeZone = safeTimeZone(req.query.tz);
     const limit = Math.min(Number(req.query.limit ?? 50) || 50, 200);
     const offset = Math.max(Number(req.query.offset ?? 0) || 0, 0);
     const accs = accounts.withCapability(req.user.id, 'mail').filter((a) => !req.query.accountId || a.id === req.query.accountId);
@@ -309,7 +361,7 @@ export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
     const indexedIds = accs.filter((a) => ready.has(a.id)).map((a) => a.id);
     const live = accs.filter((a) => !ready.has(a.id));
 
-    const indexedPromise = idx && indexedIds.length ? idx.search(req.user.id, { q, accountIds: indexedIds, limit, offset }) : null;
+    const indexedPromise = idx && indexedIds.length ? idx.search(req.user.id, { q, accountIds: indexedIds, limit, offset, timeZone }) : null;
     const liveText = idx ? idx.plainText(q) : q;
     const { results, errors } =
       live.length && liveText && offset === 0
@@ -320,7 +372,25 @@ export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
             return inbox ? (await m.listMessages({ folderId: inbox, search: liveText, limit })).items : [];
           })
         : { results: [] as { accountId: string; value: MessageSummary[] }[], errors: [] as { accountId: string; account: string; message: string }[] };
-    const indexed = indexedPromise ? await indexedPromise.catch(() => null) : null;
+    const indexed = indexedPromise
+      ? await indexedPromise.catch((err: unknown) => {
+          req.log.warn({ err }, 'Suche im Index fehlgeschlagen');
+          errors.push({ accountId: 'index', account: 'Suchindex', message: 'Suche im Index fehlgeschlagen – bitte gleich noch einmal versuchen' });
+          return null;
+        })
+      : null;
+    // Konten ohne fertigen Index: Suchbefehle an den Kopfdaten der Treffer prüfen und sagen, was dort nicht geht
+    if (idx) {
+      for (const res of results) res.value = idx.filterLive(q, res.value, timeZone).items;
+      const { ignored } = idx.filterLive(q, [], timeZone);
+      if (!liveText || ignored.length)
+        for (const a of live)
+          errors.push({
+            accountId: a.id,
+            account: a.name,
+            message: liveText ? `Noch nicht im Suchindex – ohne Wirkung: ${ignored.join(' ')}` : 'Noch nicht im Suchindex – bitte zusätzlich einen Suchbegriff eingeben',
+          });
+    }
 
     const items = [...(indexed?.items ?? []), ...results.flatMap((r) => r.value)].sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, limit);
     const total = (indexed?.total ?? 0) + results.reduce((n, r) => n + r.value.length, 0);

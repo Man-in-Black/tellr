@@ -595,6 +595,18 @@ export class GraphMailProvider implements MailProvider {
     await this.graph.raw(`${mbPath(f.mb)}/mailFolders/${enc(f.id)}`, { method: 'DELETE' });
   }
 
+  async moveFolder(folderId: string, parentId: string | null): Promise<{ id: string; moved: { from: string; to: string }[] }> {
+    const f = decId(folderId);
+    const parent = parentId ? decId(parentId) : null;
+    if (parent && parent.mb !== f.mb) throw new BadRequestError('Ordner können nur innerhalb desselben Postfachs verschoben werden');
+    const res = await this.graph.json<GFolder>(`${mbPath(f.mb)}/mailFolders/${enc(f.id)}/move`, {
+      method: 'POST',
+      body: { destinationId: parent?.id ?? 'msgfolderroot' },
+    });
+    const id = encId(f.mb, res.id);
+    return { id, moved: id === folderId ? [] : [{ from: folderId, to: id }] };
+  }
+
   /* ───────────── Listen & Suche ───────────── */
 
   async listMessages(q: MessageListQuery): Promise<Paged<MessageSummary>> {

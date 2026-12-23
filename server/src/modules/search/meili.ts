@@ -143,14 +143,18 @@ export class MeiliClient {
     await this.waitTask(t.taskUid, 300_000);
   }
 
+  /*
+   * Primärschlüssel bei jedem Schreiben mitgeben: Fehlt der Index gerade (Neuaufbau), legt Meilisearch ihn
+   * dabei selbst an – ohne Angabe womöglich ohne Schlüssel, und jedes weitere Schreiben schlüge fehl.
+   */
   /** Dokumente hinzufügen/ersetzen (asynchron in Meilisearch) */
   addDocuments(uid: string, docs: object[]) {
-    return this.request<MeiliTask>('POST', `/indexes/${uid}/documents`, docs, 60_000);
+    return this.request<MeiliTask>('POST', `/indexes/${uid}/documents?primaryKey=id`, docs, 60_000);
   }
 
   /** Teil-Update vorhandener Dokumente */
   updateDocuments(uid: string, docs: object[]) {
-    return this.request<MeiliTask>('PUT', `/indexes/${uid}/documents`, docs, 60_000);
+    return this.request<MeiliTask>('PUT', `/indexes/${uid}/documents?primaryKey=id`, docs, 60_000);
   }
 
   deleteByFilter(uid: string, filter: string) {

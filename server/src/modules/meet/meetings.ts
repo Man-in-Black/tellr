@@ -57,7 +57,7 @@ export interface Meeting {
 export const newLinkToken = () => randomBytes(18).toString('base64url');
 
 /** Vollständiger Link zum Beitreten */
-export const joinUrl = (token: string) => `${config.publicUrl}/join/${token}`;
+export const joinUrl = (token: string) => `${config.linkUrl}/join/${token}`;
 
 const toMeeting = (r: MeetingRow): Meeting => ({
   id: r.id,

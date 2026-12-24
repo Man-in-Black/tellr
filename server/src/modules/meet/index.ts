@@ -85,7 +85,7 @@ const HOST_RE = /^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::\d{1,5})?$/i;
  * WebSocket-Adresse für den Browser: eigene LiveKit-Adresse oder über Tellr selbst. Host aus der
  * Anfrage, damit auch der Zugriff über LAN-IP bzw. weitere Hostnamen klappt (ein gefälschter
  * Host-Header betrifft nur die eigene Antwort). wss, wenn die Anfrage per HTTPS kam oder – hinter
- * einem TLS-Proxy, dem Tellr nicht vertraut (req.protocol wäre http) – der Host der von PUBLIC_URL
+ * einem TLS-Proxy, dem Tellr nicht vertraut (req.protocol wäre http) – der Host der von PUBLIC_URL bzw. PUBLIC_LINK_URL
  * ist und diese mit https beginnt; sonst ws (z. B. http://192.168.…:3000 im LAN). Der Browser hebt
  * ws auf einer HTTPS-Seite zusätzlich selbst auf wss an (CallRoom), Mixed Content gibt es so nicht.
  */
@@ -95,13 +95,16 @@ function browserUrl(req: FastifyRequest): string {
   const fallback = `${config.publicUrl.replace(/^http(s?):\/\//i, 'ws$1://')}${PROXY_PREFIX}`;
   const host = req.host;
   if (!host || !HOST_RE.test(host)) return fallback;
-  let publicHost = '';
-  try {
-    publicHost = new URL(config.publicUrl).host;
-  } catch {
-    /* PUBLIC_URL ungültig: nur nach Protokoll der Anfrage */
-  }
-  const secure = req.protocol === 'https' || (/^https:/i.test(config.publicUrl) && host.toLowerCase() === publicHost.toLowerCase());
+  // Bekannte eigene Adressen (PUBLIC_URL, PUBLIC_LINK_URL) mit https
+  const knownHttps = [config.publicUrl, config.linkUrl].some((own) => {
+    try {
+      const u = new URL(own);
+      return u.protocol === 'https:' && u.host.toLowerCase() === host.toLowerCase();
+    } catch {
+      return false; // ungültig: nur nach Protokoll der Anfrage
+    }
+  });
+  const secure = req.protocol === 'https' || knownHttps;
   return `${secure ? 'wss' : 'ws'}://${host}${PROXY_PREFIX}`;
 }
 
@@ -409,7 +412,7 @@ export default defineModule({
     /** Infos zum Link für die Gastseite */
     app.get<TokenParams>(
       '/links/:token',
-      { config: { public: true, rateLimit: { max: 60, timeWindow: '1 minute', keyGenerator: byNet } } },
+      { config: { public: true, external: true, rateLimit: { max: 60, timeWindow: '1 minute', keyGenerator: byNet } } },
       async (req): Promise<MeetLinkInfo> => {
         ensureAvailable();
         return meetCalls.linkInfo(req.params.token);
@@ -420,7 +423,7 @@ export default defineModule({
     app.post<TokenParams>(
       '/links/:token/knock',
       // Je Netz großzügig (geteilte Adressen); die Grenze je Anruf/Meeting setzt knock() selbst
-      { config: { public: true, rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: byNet } } },
+      { config: { public: true, external: true, rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: byNet } } },
       async (req): Promise<MeetKnockResult> => {
         ensureAvailable();
         const b = parse(z.object({ name: guestName }), req.body);
@@ -431,7 +434,7 @@ export default defineModule({
     /** Stand des Anklopfens; nach dem Zulassen mit Zugang zum Anruf */
     app.get<RequestParams & { Querystring: { secret: string } }>(
       '/lobby/:requestId',
-      { config: { public: true, rateLimit: { max: 120, timeWindow: '1 minute', keyGenerator: byNet } } },
+      { config: { public: true, external: true, rateLimit: { max: 120, timeWindow: '1 minute', keyGenerator: byNet } } },
       async (req): Promise<MeetLobbyStatus> => {
         ensureAvailable();
         const q = parse(secretQuery, req.query);
@@ -454,7 +457,7 @@ export default defineModule({
     /** Gast geht bzw. bricht das Warten ab */
     app.post<RequestParams & { Querystring: { secret: string } }>(
       '/lobby/:requestId/leave',
-      { config: { public: true, rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: byNet } } },
+      { config: { public: true, external: true, rateLimit: { max: 30, timeWindow: '1 minute', keyGenerator: byNet } } },
       async (req) => {
         const q = parse(secretQuery, req.query);
         meetCalls.guestLeave(req.params.requestId, q.secret);
@@ -468,7 +471,7 @@ export default defineModule({
      *  begrenzt (der Client fragt nur nach Verbindungsfehlern nach). */
     app.get<{ Params: { '*': string } }>(
       '/lk/*',
-      { logLevel: 'silent', config: { public: true, rateLimit: { max: 60, timeWindow: '1 minute', keyGenerator: byNet } } },
+      { logLevel: 'silent', config: { public: true, external: true, rateLimit: { max: 60, timeWindow: '1 minute', keyGenerator: byNet } } },
       async (req, reply) => {
         ensureAvailable();
         const q = req.url.indexOf('?');

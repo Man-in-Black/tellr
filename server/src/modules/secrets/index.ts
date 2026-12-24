@@ -77,7 +77,7 @@ interface Row {
   revoked_at: string | null;
 }
 
-const linkUrl = (id: string) => `${config.publicUrl}/s/${id}`;
+const linkUrl = (id: string) => `${config.linkUrl}/s/${id}`;
 
 function status(r: Row): SecretLinkStatus {
   if (r.revoked_at) return 'revoked';
@@ -114,7 +114,7 @@ function cleanup(ctx: ModuleContext) {
   db.prepare(`DELETE FROM secret_links WHERE expires_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now', '-${KEEP_DAYS} days')`).run();
 }
 
-const pub = (max: number, timeWindow: string) => ({ config: { public: true, rateLimit: { max, timeWindow, keyGenerator: byNet } } });
+const pub = (max: number, timeWindow: string) => ({ config: { public: true, external: true, rateLimit: { max, timeWindow, keyGenerator: byNet } } });
 
 export default defineModule({
   id: 'secrets',

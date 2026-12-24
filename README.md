@@ -142,6 +142,39 @@ Caddy: `tellr.example.com { reverse_proxy 127.0.0.1:8080 { flush_interval -1 } }
 
 ---
 
+### Eigene Adresse für Externe (optional)
+
+Soll Tellr selbst nur aus eigenen Netzen erreichbar sein (Firewall, Cloudflare …), fielen auch die Seiten für Externe
+aus. Mit `PUBLIC_LINK_URL=https://link.example.com` bekommen sie eine zweite Adresse auf **demselben** Server:
+
+| Adresse | Inhalt | erreichbar |
+|---|---|---|
+| `PUBLIC_URL` | alles wie bisher | nur eigene Netze |
+| `PUBLIC_LINK_URL` | sichere Links (`/s/…`), Terminbuchung (`/book/…`), Gäste in Anrufen (`/join/…`), Chat-Einladungen (`/invite/…`), Anmeldung mit **Gastkonten** | überall |
+
+- Neue Links zeigen auf die Adresse für Externe, ebenso die Links in Chat-Mails an Gäste. Tellr beantwortet dort nur die
+  API-Aufrufe dieser Seiten und das, was Gastkonten ohnehin dürfen (Chat, Anrufe, Profil); alles andere ist 404.
+- **Nur Gastkonten** können sich dort anmelden. Interne Konten bekommen auch mit richtigem Passwort „E-Mail oder Passwort
+  falsch“, ihre Sitzungen und alle API-Tokens gelten dort nicht, und Fehlversuche sperren sie intern nicht aus.
+- Die Adresse braucht einen **anderen Hostnamen** als `PUBLIC_URL`, und der Proxy muss den ursprünglichen `Host`
+  (oder `X-Forwarded-Host`) weitergeben. Ein falscher Wert bricht den Start ab.
+- Interne Benutzer kommen von der Anmeldeseite per „Zur internen Anmeldung“ zu `PUBLIC_URL`; Anruf-Links aus dem
+  Kalender öffnet Tellr direkt.
+- Bestehende Gäste melden sich unter der neuen Adresse einmal neu an und schalten Push-Benachrichtigungen dort neu ein.
+- Ist unter *Admin → Anrufe* eine eigene LiveKit-Adresse eingetragen, muss auch sie für Gäste erreichbar sein, ebenso
+  die Medien-Ports (TCP 7881, UDP 7882, ggf. TURN).
+
+**Cloudflare Tunnel:** zweiten Hostnamen auf denselben Dienst (`http://localhost:8080`) legen, `PUBLIC_LINK_URL` setzen,
+Tellr neu starten und die neue Adresse testen. Erst **danach** sperren (Netze anpassen, auch **IPv6**):
+
+1. *Rules → Redirect Rules*, damit schon verschickte Links weiter gehen (läuft vor der Sperre):
+   `http.host eq "tellr.example.com" and not ip.src in {203.0.113.0/24 2001:db8::/48} and (starts_with(http.request.uri.path, "/s/") or starts_with(http.request.uri.path, "/book/") or starts_with(http.request.uri.path, "/join/") or starts_with(http.request.uri.path, "/invite/") or starts_with(http.request.uri.path, "/chat"))`
+   → dynamisch `concat("https://link.example.com", http.request.uri.path)`, Status 302, Query-String beibehalten.
+2. *Security → Security rules (WAF)*, Aktion *Block*, auch für einen Office-Editor mit eigenem Hostnamen:
+   `http.host in {"tellr.example.com" "office.example.com"} and not ip.src in {203.0.113.0/24 2001:db8::/48}`
+
+Port 8080 darf nicht am Tunnel vorbei erreichbar sein, sonst greift die Sperre nicht.
+
 ## Einrichtungsassistent
 
 Neue Benutzer landen nach der ersten Anmeldung im **Einrichtungsassistenten** (`/onboarding`): Schritt für Schritt
@@ -559,8 +592,8 @@ Fernsteuerung und Fernsteuerung durch Gäste lassen sich unter *Admin → Anrufe
 - **Spontanmeeting** (im Chat über „Neu“ bzw. als Aktion in Seitenleiste und Befehlspalette): legt ohne Termin ein
   Meeting mit eigenem Link an, tritt sofort bei und öffnet „Personen“ zum Dazuholen bzw. Kopieren des Gast-Links.
   Spontane Meetings verfallen nach 7 Tagen von selbst.
-- Gäste lassen sich unter *Admin → Anrufe* abschalten. Die Links bauen auf `PUBLIC_URL` auf – die Variable muss die
-  externe Adresse enthalten.
+- Gäste lassen sich unter *Admin → Anrufe* abschalten. Die Links bauen auf `PUBLIC_LINK_URL` bzw. `PUBLIC_URL` auf – die
+  Variable muss die externe Adresse enthalten.
 
 Audio und Video laufen über einen eigenen **LiveKit-Server** (Open Source, SFU – auch für größere Gruppen):
 
@@ -765,7 +798,7 @@ ohne Änderung werden nach `TEAMINBOX_RETENTION_DAYS` (Vorgabe 365) entfernt.
 Unter *Einstellungen → Terminbuchung* legt jeder Buchungsseiten an: Titel, Dauer(n), Ort (Tellr-Anruf mit eigenem
 Link, Teams/Google Meet, Telefon oder vor Ort), wöchentliche Verfügbarkeit, Puffer, Mindestvorlauf, maximale Tage im
 Voraus und Buchungen pro Tag, zu prüfende Kalender und den Zielkalender sowie eigene Fragen. Die Seite ist unter
-`<PUBLIC_URL>/book/<name>-<zufall>` ohne Anmeldung erreichbar. Freie Zeiten ergeben sich aus der Verfügbarkeit minus
+`<PUBLIC_URL>/book/<name>-<zufall>` (bzw. `PUBLIC_LINK_URL`) ohne Anmeldung erreichbar. Freie Zeiten ergeben sich aus der Verfügbarkeit minus
 belegter Zeiten – Details fremder Termine gehen nie nach außen. Eine Buchung landet sofort im Kalender: bei
 Microsoft/Google mit Einladung durch den Anbieter, sonst mit Bestätigungsmail samt `.ics`; der Besucher bekommt einen
 Storno-Link. Öffentliche Aufrufe sind je Netz streng begrenzt. Abschalten für alle: *Admin → Richtlinien*.
@@ -935,6 +968,7 @@ Alle Variablen mit Erklärung: [`.env.example`](.env.example). Die wichtigsten:
 | Variable | Bedeutung |
 |---|---|
 | `PUBLIC_URL` | Externe URL (OAuth-Redirects, sichere Cookies) |
+| `PUBLIC_LINK_URL` | Optional: [eigene Adresse für Externe](#eigene-adresse-für-externe-optional) (sichere Links, Terminbuchung, Gäste) |
 | `APP_SECRET` | Schlüssel für Sitzungen & Verschlüsselung (sonst automatisch erzeugt) |
 | `MS_CLIENT_ID` / `MS_CLIENT_SECRET` / `MS_TENANT` | Microsoft 365 (Vorgabe, auch im Admin-Bereich einstellbar) |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google (Vorgabe, auch im Admin-Bereich einstellbar) |

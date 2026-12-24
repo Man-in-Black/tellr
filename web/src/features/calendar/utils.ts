@@ -1,6 +1,7 @@
 import { addDays, differenceInCalendarDays, format, isSameDay } from 'date-fns';
 import { de } from 'date-fns/locale';
 import type { AccountInfo, CalendarEvent, CalendarInfo } from '@tellr/shared';
+import { isOwnOrigin } from '@/lib/link-origin';
 import { safeHttpUrl } from '@/lib/utils';
 
 export const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
@@ -89,7 +90,7 @@ const JOIN_LINK = /https?:\/\/[^\s<>"')\]]{1,300}\/join\/[\w-]{16,64}/g;
 export function tellrJoinPath(url: string): string | null {
   try {
     const u = new URL(url);
-    return u.origin === window.location.origin && /^\/join\/[\w-]{16,64}\/?$/.test(u.pathname) ? u.pathname : null;
+    return isOwnOrigin(u.origin) && /^\/join\/[\w-]{16,64}\/?$/.test(u.pathname) ? u.pathname : null;
   } catch {
     return null;
   }

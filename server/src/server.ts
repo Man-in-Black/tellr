@@ -20,6 +20,7 @@ import { AccountService } from './core/accounts.js';
 import { getDb, kv, registerMigration, runMigrations } from './core/db.js';
 import { AppError, AuthError, HttpError, publicErrorMessage } from './core/errors.js';
 import { EventBus } from './core/events.js';
+import { isExternalHost } from './core/external-host.js';
 import { byNet } from './core/ip.js';
 import { Hooks } from './core/hooks.js';
 import { MailService } from './core/mail-service.js';
@@ -78,7 +79,7 @@ function cspOrigin(url: string): string | null {
  * beliebige Server schicken kann. Der Client spricht sonst nur mit Tellr selbst (API, SSE /api/events,
  * MediaPipe-Modelle unter /mediapipe, Excalidraw unter /excalidraw); GIFs (Giphy/Tenor) und Avatare verbundener
  * Dienste laufen über den Server bzw. als <img> (img-src).
- * - 'self' + ws(s)://<PUBLIC_URL>: LiveKit über den Tellr-Proxy (ältere Safari-Versionen zählen ws: nicht zu 'self').
+ * - 'self' + ws(s)://<PUBLIC_URL> bzw. <PUBLIC_LINK_URL>: LiveKit über den Tellr-Proxy (ältere Safari-Versionen zählen ws: nicht zu 'self').
  * - LIVEKIT_PUBLIC_URL (Admin → Anrufe): eigene LiveKit-Adresse, als ws(s):// und http(s):// (der Client prüft
  *   Verbindungsfehler per HTTP unter /rtc/validate).
  * - https://esm.sh: Excalidraw lädt die CJK-Schrift (Xiaolai) für den SVG-/PNG-Export per fetch.
@@ -92,6 +93,7 @@ function connectSources(): string {
     src.add(o.replace(/^ws(s?):/, 'http$1:'));
   };
   add(config.publicUrl);
+  add(config.linkUrl);
   try {
     const pub = meetConfig.get().publicUrl;
     if (pub) add(pub);
@@ -334,6 +336,12 @@ export async function buildServer(): Promise<{ app: FastifyInstance; ctx: Module
   const guestCheck = (req: FastifyRequest) => {
     if (req.user.isGuest && !guestAllow(routePath(req))) throw new AppError(403, 'guest_forbidden', 'Für Gäste nicht verfügbar');
   };
+  /** Über die Adresse für Externe erreichbar? Öffentliche Routen nur mit `external`, angemeldete nur, soweit für Gäste erlaubt */
+  const externalAllow = (req: FastifyRequest) => {
+    const c = req.routeOptions.config;
+    if (c?.ownAuth) return false;
+    return c?.public ? !!c.external : guestAllow(routePath(req));
+  };
 
   /**
    * Einmal je Prozess warnen, wenn ein Reverse Proxy davorsitzt, dem Tellr nicht vertraut: Dann ist req.ip die
@@ -346,6 +354,13 @@ export async function buildServer(): Promise<{ app: FastifyInstance; ctx: Module
     // sonst würde Fastify ihn bis zum bodyLimit einlesen und erst danach den Not-Found-Handler aufrufen
     // (unangemeldeter Speicher-/Bandbreitenverbrauch). Mit Body die Verbindung schließen statt den Rest zu lesen.
     if (req.is404) {
+      if (req.headers['content-length'] !== undefined || req.headers['transfer-encoding'] !== undefined) reply.header('Connection', 'close');
+      return reply.status(404).send(notFound(req));
+    }
+    // Adresse für Externe (PUBLIC_LINK_URL): nur freigegebene Routen, sonst 404 wie bei unbekannten (externalAllow).
+    // Die Dateien der Web-Oberfläche sind frei – ohne API-Zugriff zeigt sie nur die Anmeldung für Gastkonten.
+    const external = isExternalHost(req.headers);
+    if (external && routePath(req).startsWith('/api/') && !externalAllow(req)) {
       if (req.headers['content-length'] !== undefined || req.headers['transfer-encoding'] !== undefined) reply.header('Connection', 'close');
       return reply.status(404).send(notFound(req));
     }
@@ -363,7 +378,8 @@ export async function buildServer(): Promise<{ app: FastifyInstance; ctx: Module
     if (!route.startsWith('/api/') || isPublicPath(route)) return;
     if (req.routeOptions.config?.ownAuth) return;
     const authz = req.headers.authorization;
-    const bearer = authz?.startsWith('Bearer ') ? authz.slice(7).trim() : undefined;
+    // Über die Adresse für Externe gelten API-Tokens nicht
+    const bearer = !external && authz?.startsWith('Bearer ') ? authz.slice(7).trim() : undefined;
 
     if (bearer) {
       // API-Token: kein CSRF-Header nötig, dafür Scope-Prüfung
@@ -400,7 +416,8 @@ export async function buildServer(): Promise<{ app: FastifyInstance; ctx: Module
     }
     if (req.routeOptions.config?.public) return;
     const s = sessions.resolveWithId(req);
-    if (!s) throw new AppError(401, 'unauthenticated', 'Nicht angemeldet');
+    // Adresse für Externe: Sitzungen interner Konten gelten dort nicht
+    if (!s || (external && !s.user.isGuest)) throw new AppError(401, 'unauthenticated', 'Nicht angemeldet');
     if (s.user.mustSetup2fa && !restrictedAllow(routePath(req))) {
       throw new AppError(403, 'two_factor_setup_required', 'Bitte zuerst die Zwei-Faktor-Authentifizierung einrichten');
     }

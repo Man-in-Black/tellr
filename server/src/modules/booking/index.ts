@@ -654,7 +654,7 @@ async function cancelBooking(b: BookingRecord, by: 'visitor' | 'owner') {
 /* ═════════════════════════════ Modul ═════════════════════════════ */
 
 /** Öffentliche Routen: eng je Client-Netz (IPv6 je /64) */
-const pub = (max: number, timeWindow: string) => ({ config: { public: true, rateLimit: { max, timeWindow, keyGenerator: byNet } } });
+const pub = (max: number, timeWindow: string) => ({ config: { public: true, external: true, rateLimit: { max, timeWindow, keyGenerator: byNet } } });
 
 type SlugParams = { Params: { slug: string } };
 type TokenParams = { Params: { token: string } };

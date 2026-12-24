@@ -212,6 +212,29 @@ function merged<K extends keyof ServiceConfig>(key: K): ServiceConfig[K] {
 const publicUrl = env('PUBLIC_URL', `http://localhost:${env('PORT', '8080')}`).replace(/(?<!\/)\/+$/, '');
 
 /**
+ * PUBLIC_LINK_URL: eigene Adresse für Externe (sichere Links, Terminbuchung, Gast-Links zu Anrufen), siehe
+ * core/external-host.ts. Leer = PUBLIC_URL. Braucht einen eigenen Hostnamen – daran erkennt Tellr die Anfragen;
+ * Tippfehler brechen den Start ab, damit die Beschränkung nicht unbemerkt fehlt.
+ */
+function linkUrl(): string {
+  const v = env('PUBLIC_LINK_URL').trim().replace(/(?<!\/)\/+$/, '');
+  if (!v || v === publicUrl) return publicUrl;
+  let u: URL | null = null;
+  try {
+    u = new URL(v);
+  } catch {
+    /* unten */
+  }
+  if (!u || !/^https?:$/.test(u.protocol) || u.pathname !== '/' || u.search || u.hash || u.username) {
+    throw new Error('PUBLIC_LINK_URL ist ungültig – erwartet wird eine Adresse ohne Pfad, z. B. https://link.example.com');
+  }
+  if (u.hostname === new URL(publicUrl).hostname) {
+    throw new Error('PUBLIC_LINK_URL braucht einen anderen Hostnamen als PUBLIC_URL (ein anderer Port genügt nicht)');
+  }
+  return u.origin;
+}
+
+/**
  * TRUST_PROXY: welchen vorgeschalteten Proxys X-Forwarded-For/-Proto geglaubt wird.
  * Leer (Standard) = nur Loopback (127.0.0.0/8, ::1) – nginx/Caddy auf demselben Host ohne Docker.
  * Bewusst NICHT pauschal private Netze: Clients im Büro-LAN (10/8, 192.168/16 …) könnten ihre IP sonst per
@@ -243,6 +266,8 @@ export const config = {
   port: Number(env('PORT', '8080')),
   host: env('HOST', '0.0.0.0'),
   publicUrl,
+  /** Adresse in Links für Externe (PUBLIC_LINK_URL, sonst = publicUrl) */
+  linkUrl: linkUrl(),
   secureCookies: publicUrl.startsWith('https://'),
   /** Vertrauenswürdige Reverse Proxys (bestimmt req.ip für Rate-Limits, Sitzungen und Audit-Log) */
   trustProxy: trustProxy(),

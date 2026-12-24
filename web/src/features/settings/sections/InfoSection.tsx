@@ -52,6 +52,12 @@ export function InfoSection() {
           </dd>
           <dt className="text-muted">Öffentliche URL</dt>
           <dd className="font-mono text-xs">{app.publicUrl}</dd>
+          {app.linkUrl && app.linkUrl !== app.publicUrl && (
+            <>
+              <dt className="text-muted">Adresse für Externe</dt>
+              <dd className="font-mono text-xs">{app.linkUrl}</dd>
+            </>
+          )}
           <dt className="text-muted">OAuth-Weiterleitung</dt>
           <dd className="flex items-center gap-2">
             <code className="truncate rounded bg-surface-2 px-1.5 py-0.5 font-mono text-xs">{redirect}</code>

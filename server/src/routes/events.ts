@@ -1,9 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import type { ServerEvent } from '@tellr/shared';
 import { visibleEvent } from '../core/module-access.js';
+import { isExternalHost } from '../core/external-host.js';
 import type { ModuleContext } from '../core/module.js';
 import { apiTokens } from '../core/tokens.js';
-import { sessions } from '../core/users.js';
+import { sessions, users } from '../core/users.js';
 
 /** Abstand, in dem offene Verbindungen gegen Sitzung/Token und Sperre geprüft werden (eine indizierte Abfrage) */
 const RECHECK_MS = 10_000;
@@ -13,7 +14,10 @@ export async function eventRoutes(app: FastifyInstance, ctx: ModuleContext) {
   app.get('/api/events', async (req, reply) => {
     // Abmelden, Sitzung/Token widerrufen, Benutzer gesperrt oder gelöscht → Verbindung beenden
     const auth = req.auth;
-    const stillValid = () => (auth.type === 'session' ? sessions.isActive(auth.sessionId) : apiTokens.isActive(auth.tokenId));
+    // Adresse für Externe: auch, wenn das Gastkonto inzwischen zum internen Konto hochgestuft wurde
+    const external = isExternalHost(req.headers);
+    const stillValid = () =>
+      (auth.type === 'session' ? sessions.isActive(auth.sessionId) : apiTokens.isActive(auth.tokenId)) && (!external || !!users.row(req.user.id)?.is_guest);
     reply.hijack();
     const res = reply.raw;
     res.writeHead(200, {

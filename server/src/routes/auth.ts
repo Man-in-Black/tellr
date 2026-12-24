@@ -5,6 +5,7 @@ import type { AppInfo, LoginResult, TwoFactorSetup, TwoFactorStatus } from '@tel
 import { config } from '../config.js';
 import { audit } from '../core/audit.js';
 import { randomId } from '../core/crypto.js';
+import { isExternalHost } from '../core/external-host.js';
 import { byNet } from '../core/ip.js';
 import { AppError, BadRequestError } from '../core/errors.js';
 import { MAIL, moduleAllowed } from '../core/module-access.js';
@@ -115,8 +116,29 @@ function guestFeatures(ctx: ModuleContext, ip: string): Record<string, boolean> 
 }
 
 export async function authRoutes(app: FastifyInstance, ctx: ModuleContext) {
-  app.get('/api/app', { config: { public: true } }, async (req): Promise<AppInfo> => {
+  app.get('/api/app', { config: { public: true, external: true } }, async (req): Promise<AppInfo> => {
     const resolved = sessions.resolve(req) ?? null;
+    // Adresse für Externe: ohne angemeldetes Gastkonto (auch bei einer Sitzung interner Konten) nur das Nötigste
+    const external = isExternalHost(req.headers);
+    if (external && !resolved?.isGuest) {
+      return {
+        name: config.appName,
+        version: '',
+        setupRequired: false,
+        allowRegistration: false,
+        user: null,
+        modules: [],
+        accountTypes: [],
+        features: {},
+        vapidPublicKey: null,
+        publicUrl: config.publicUrl,
+        linkUrl: config.linkUrl,
+        external: true,
+        policies: { require2fa: false, usersCanCreateApiTokens: false, usersCanInviteGuests: false, linkOpenMode: 'browser', linkOpenModeEnforced: false },
+        apiDocsUrl: '',
+        sso: null,
+      };
+    }
     // Berechtigungen aus Rollen (Super-Admins dürfen ohnehin alles, Gäste nichts)
     const user = resolved && { ...resolved, permissions: resolved.isAdmin || resolved.isGuest ? [] : roles.permissionsFor(resolved.id) };
     const p = policies.get();
@@ -132,6 +154,8 @@ export async function authRoutes(app: FastifyInstance, ctx: ModuleContext) {
       features: user?.isGuest ? guestFeatures(ctx, req.ip) : { ...ctx.registry.features(req.ip), mail: moduleAllowed(MAIL, req.ip), ...(user && placesAvailable() ? { places: true } : {}) },
       vapidPublicKey: (ctx.kv.get<string>('push', 'vapidPublicKey') ?? config.vapid.publicKey) || null,
       publicUrl: config.publicUrl,
+      linkUrl: config.linkUrl,
+      ...(external ? { external } : {}),
       policies: {
         require2fa: p.require2fa,
         usersCanCreateApiTokens: p.usersCanCreateApiTokens && !user?.isGuest,
@@ -141,7 +165,7 @@ export async function authRoutes(app: FastifyInstance, ctx: ModuleContext) {
         chatMail: { enabled: !!user && p.chatMailEnabled && (!user.isGuest || p.chatMailGuests), delayMin: p.chatMailDelayMin },
       },
       apiDocsUrl: '/api/docs',
-      sso: ssoInfo(),
+      sso: external ? null : ssoInfo(),
     };
   });
 
@@ -169,28 +193,34 @@ export async function authRoutes(app: FastifyInstance, ctx: ModuleContext) {
    * genau dieses Konto, zählen Fehlversuche nur auf dieses Gerät (eigene Sperre) – das Limit je E-Mail und die
    * Konto-Sperre greifen dann nicht. Ohne Cookie zählen sie wie bisher auf das Konto bzw. die E-Mail-Adresse.
    */
-  app.post('/api/auth/login', { bodyLimit: PUBLIC_BODY_LIMIT, config: { public: true, rateLimit: { max: 10, timeWindow: '1 minute', keyGenerator: byNet } } }, async (req, reply): Promise<LoginResult> => {
+  app.post('/api/auth/login', { bodyLimit: PUBLIC_BODY_LIMIT, config: { public: true, external: true, rateLimit: { max: 10, timeWindow: '1 minute', keyGenerator: byNet } } }, async (req, reply): Promise<LoginResult> => {
     const body = parse(credentials, req.body);
-    const known = users.lookupLogin(body.email);
+    // Adresse für Externe: nur Gastkonten. Interne Konten verhalten sich dort in allem wie unbekannte (Antwort, Dauer,
+    // Sperre) – sonst ließe sich ihr Passwort von außen prüfen oder das Konto von außen für die Anmeldung intern sperren.
+    const external = isExternalHost(req.headers);
+    const found = users.lookupLogin(body.email);
+    const known = external && !found?.is_guest ? undefined : found;
+    const limitKey = external && !known ? `extern:${body.email}` : body.email;
     const deviceId = known ? deviceCookie.forUser(req, known) : null;
     let key: string;
     if (known && deviceId) {
       key = loginGuard.keyForDevice(known.id, deviceId);
     } else {
       // Limit je E-Mail-Adresse (das Routen-Limit gilt je IP) – erst nach der Geräte-Prüfung, sonst sperrte es auch bekannte Geräte aus
-      const wait = loginMailLimit.hit(body.email);
+      const wait = loginMailLimit.hit(limitKey);
       if (wait) {
         throw new AppError(429, 'rate_limited', `Zu viele Anmeldeversuche für diese E-Mail-Adresse – bitte in ${Math.max(1, Math.ceil(wait / 60))} Minuten erneut versuchen`);
       }
       // Sperre je Konto (bzw. je unbekannter E-Mail, damit die Sperre nicht verrät, ob es das Konto gibt)
-      key = known ? loginGuard.keyForUser(known.id) : loginGuard.keyForEmail(body.email);
+      key = known ? loginGuard.keyForUser(known.id) : loginGuard.keyForEmail(limitKey);
     }
     loginGuard.assertNotLocked(key);
-    const row = await users.verify(body.email, body.password);
+    const verified = await users.verify(body.email, body.password);
+    const row = external && !verified?.is_guest ? undefined : verified;
     // Gesperrtes Konto bzw. „nur SSO“ erst nach richtigem Passwort zu melden, verriete das Passwort → gleiche 401
     if (!row || !passwordLoginAllowed(row)) {
-      const reason = !row ? (known?.disabled ? 'disabled_or_wrong_password' : 'invalid') : 'sso_only';
-      audit.log('auth.login_failed', { req, actorId: null, userId: known?.id ?? null, details: { email: clip(body.email), reason } });
+      const reason = external && found && !known ? 'external_internal_account' : !row ? (known?.disabled ? 'disabled_or_wrong_password' : 'invalid') : 'sso_only';
+      audit.log('auth.login_failed', { req, actorId: null, userId: found?.id ?? null, details: { email: clip(body.email), reason } });
       countFailure(req, key, known?.id ?? null);
       throw new AppError(401, 'invalid_credentials', 'E-Mail oder Passwort falsch');
     }
@@ -211,16 +241,16 @@ export async function authRoutes(app: FastifyInstance, ctx: ModuleContext) {
     return { user: toUser(row) };
   });
 
-  app.post('/api/auth/login/2fa', { bodyLimit: PUBLIC_BODY_LIMIT, config: { public: true, rateLimit: { max: 10, timeWindow: '1 minute', keyGenerator: byNet } } }, async (req, reply): Promise<LoginResult> => {
+  app.post('/api/auth/login/2fa', { bodyLimit: PUBLIC_BODY_LIMIT, config: { public: true, external: true, rateLimit: { max: 10, timeWindow: '1 minute', keyGenerator: byNet } } }, async (req, reply): Promise<LoginResult> => {
     const body = parse(z.object({ ticket: z.string().max(100), code: z.string().min(6).max(20) }), req.body);
     const t = loginTickets.get(body.ticket);
     if (!t || t.created < Date.now() - TICKET_TTL_MS) {
       loginTickets.delete(body.ticket);
       throw new AppError(401, 'ticket_expired', 'Anmeldung abgelaufen – bitte erneut mit Passwort anmelden');
     }
-    // Inzwischen neues Passwort, gesperrt oder nur noch SSO: Der Passwortschritt gilt nicht mehr
+    // Inzwischen neues Passwort, gesperrt oder nur noch SSO: Der Passwortschritt gilt nicht mehr (Adresse für Externe: nur Gastkonten)
     const row = users.row(t.userId);
-    if (!row || row.disabled || row.password_hash !== t.passwordHash || !passwordLoginAllowed(row)) {
+    if (!row || row.disabled || row.password_hash !== t.passwordHash || !passwordLoginAllowed(row) || (isExternalHost(req.headers) && !row.is_guest)) {
       loginTickets.delete(body.ticket);
       throw new AppError(401, 'ticket_expired', 'Anmeldung abgelaufen – bitte erneut mit Passwort anmelden');
     }
@@ -257,7 +287,7 @@ export async function authRoutes(app: FastifyInstance, ctx: ModuleContext) {
   });
 
   /** Abmelden; bei SSO-Sitzungen ggf. mit Adresse zum Abmelden beim Anbieter */
-  app.post('/api/auth/logout', { bodyLimit: PUBLIC_BODY_LIMIT, config: { public: true } }, async (req, reply) => {
+  app.post('/api/auth/logout', { bodyLimit: PUBLIC_BODY_LIMIT, config: { public: true, external: true } }, async (req, reply) => {
     const sso = sessions.resolveWithId(req)?.sso ?? false;
     sessions.destroy(req, reply);
     const redirect = sso ? await ssoLogoutUrl() : null;

@@ -940,7 +940,7 @@ export default defineModule({
       const direct = body.direct ?? !conversationId;
       const { invite, token } = chatInvites.create({ createdBy: req.user.id, conversationId, direct, groupIds, note: body.note, days: body.days });
       audit.log('chat.guest_invited', { req, details: { inviteId: invite.id, conversationId, direct, groupIds: invite.groupIds, note: invite.note } });
-      return { invite, url: `${config.publicUrl}/invite/${token}` };
+      return { invite, url: `${config.linkUrl}/invite/${token}` };
     });
 
     /** Eigene Einladungen; Admins mit ?all=1 alle */
@@ -958,7 +958,7 @@ export default defineModule({
     /** Öffentlich: Angaben zur Einladung für die Beitrittsseite */
     app.get<{ Params: { token: string } }>(
       '/join/:token',
-      { config: { public: true, rateLimit: { max: 30, timeWindow: '1 minute' } } },
+      { config: { public: true, external: true, rateLimit: { max: 30, timeWindow: '1 minute' } } },
       async (req): Promise<ChatInvitePublic> => {
         const r = chatInvites.validate(req.params.token);
         return { appName: config.appName, ...chatInvites.publicInfo(r), canRegister: passwordLoginAllowed({ is_admin: 0, is_guest: 1 }) };
@@ -977,7 +977,7 @@ export default defineModule({
     /** Öffentlich: als Gast mit neuem Konto beitreten (Name, E-Mail, Passwort) */
     app.post<{ Params: { token: string } }>(
       '/join/:token/register',
-      { config: { public: true, rateLimit: { max: 5, timeWindow: '1 minute' } } },
+      { config: { public: true, external: true, rateLimit: { max: 5, timeWindow: '1 minute' } } },
       async (req, reply): Promise<LoginResult & ChatInviteAccepted> => {
         const body = parse(z.object({ name: z.string().trim().min(1).max(200), email: z.string().trim().email().max(200), password: z.string().min(8).max(500) }), req.body);
         const invite = chatInvites.validate(req.params.token);

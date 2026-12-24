@@ -146,8 +146,8 @@ export function slugName(input: string): string {
   return bookingSlugName(input) || 'termin';
 }
 
-export const pageUrl = (slug: string) => `${config.publicUrl}/book/${slug}`;
-export const cancelUrl = (token: string) => `${config.publicUrl}/book/cancel/${token}`;
+export const pageUrl = (slug: string) => `${config.linkUrl}/book/${slug}`;
+export const cancelUrl = (token: string) => `${config.linkUrl}/book/cancel/${token}`;
 
 export const newCancelToken = () => randomBytes(24).toString('base64url');
 export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');

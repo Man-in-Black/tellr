@@ -188,7 +188,8 @@ function summarize(userId: string, rows: PendingRow[], opts: { withPreview: bool
 /** via: Gast-Mail über das Postfach dieser Person (statt über das eigene) */
 export function buildNotificationMail(name: string, convs: ConvSummary[], via?: string): { subject: string; html: string; text: string } {
   const app = config.appName;
-  const base = config.publicUrl;
+  // Gäste erreichen Tellr ggf. nur über die Adresse für Externe (PUBLIC_LINK_URL)
+  const base = via ? config.linkUrl : config.publicUrl;
   const link = (id?: string) => (id ? `${base}/chat/${encodeURIComponent(id)}` : `${base}/chat`);
   const total = convs.reduce((s, c) => s + c.count, 0);
   const single = convs.length === 1 ? convs[0]! : null;

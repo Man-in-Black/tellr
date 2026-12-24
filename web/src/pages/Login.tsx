@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Fingerprint, KeyRound, LogIn, ShieldCheck, UserPlus } from 'lucide-react';
 import type { LoginResult, SsoInfo } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
-import { qk } from '@/lib/queries';
+import { qk, useAppInfo } from '@/lib/queries';
 import { Button, Field, Input } from '@/components/ui';
 import { AuthHeading, AuthLayout, ErrorBox } from './AuthLayout';
 import { CodeInput } from './CodeInput';
@@ -39,6 +39,7 @@ function useSsoError(): string | null {
 /** Anmeldung (inkl. zweitem Faktor und SSO), Registrierung bzw. Ersteinrichtung (erster Benutzer = Administrator). */
 export function LoginPage({ setup, allowRegistration, sso }: { setup: boolean; allowRegistration: boolean; sso: SsoInfo | null }) {
   const qc = useQueryClient();
+  const { data: app } = useAppInfo();
   const [mode, setMode] = useState<'login' | 'register'>(setup ? 'register' : 'login');
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
@@ -170,6 +171,8 @@ export function LoginPage({ setup, allowRegistration, sso }: { setup: boolean; a
 
   /* ───────────── Schritt 1: Zugangsdaten ───────────── */
   const isRegister = mode === 'register';
+  // Adresse für Externe (PUBLIC_LINK_URL): Hier melden sich nur Gastkonten an, alle anderen unter der eigentlichen Adresse
+  const internalUrl = app?.external ? `${app.publicUrl}${window.location.pathname}` : null;
   const ssoButton = !setup && !isRegister && sso;
   const passwordForm = setup || !sso || sso.passwordLogin || showPassword;
   const startSso = () => {
@@ -180,13 +183,15 @@ export function LoginPage({ setup, allowRegistration, sso }: { setup: boolean; a
     <AuthLayout>
       <AuthHeading
         icon={setup ? <KeyRound /> : isRegister ? <UserPlus /> : <LogIn />}
-        title={setup ? 'Willkommen bei Tellr' : isRegister ? 'Konto erstellen' : 'Willkommen zurück'}
+        title={setup ? 'Willkommen bei Tellr' : internalUrl ? 'Anmeldung für Gäste' : isRegister ? 'Konto erstellen' : 'Willkommen zurück'}
         subtitle={
           setup
             ? 'Lege das Administrator-Konto an. Weitere Benutzer verwaltest du anschließend im Admin-Bereich.'
             : isRegister
               ? 'Erstelle ein neues Benutzerkonto.'
-              : sso && !sso.passwordLogin
+              : internalUrl
+                ? 'Melde dich mit deinem Gastkonto an.'
+                : sso && !sso.passwordLogin
                 ? 'Melde dich über den Anmeldedienst deiner Organisation an.'
                 : 'Melde dich mit deiner E-Mail-Adresse an.'
         }
@@ -261,6 +266,14 @@ export function LoginPage({ setup, allowRegistration, sso }: { setup: boolean; a
           </p>
         )}
       </form>}
+      {internalUrl && (
+        <p className="mt-4 text-center text-xs text-muted">
+          Kein Gastkonto?{' '}
+          <a href={internalUrl} className="font-medium text-primary hover:underline">
+            Zur internen Anmeldung
+          </a>
+        </p>
+      )}
     </AuthLayout>
   );
 }

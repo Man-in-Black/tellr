@@ -54,6 +54,10 @@ export interface AppInfo {
   features: Record<string, boolean>;
   vapidPublicKey?: string | null;
   publicUrl: string;
+  /** Adresse in Links für Externe (PUBLIC_LINK_URL, sonst = publicUrl; fehlt bei älteren Servern) */
+  linkUrl?: string;
+  /** Aufruf über die Adresse für Externe: nur Gastseiten und Anmeldung mit Gastkonten */
+  external?: boolean;
   policies: {
     require2fa: boolean;
     usersCanCreateApiTokens: boolean;

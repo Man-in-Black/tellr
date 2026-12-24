@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { AccountInfo, AppInfo, Capability, ProfileInfo, Signature, UserSettings } from '@tellr/shared';
 import { DEFAULT_USER_SETTINGS } from '@tellr/shared';
 import { api } from './api';
+import { setLinkOrigin } from './link-origin';
 
 export const qk = {
   app: ['app'] as const,
@@ -13,7 +14,15 @@ export const qk = {
 };
 
 export function useAppInfo() {
-  return useQuery({ queryKey: qk.app, queryFn: () => api<AppInfo>('/app'), staleTime: 60_000 });
+  return useQuery({
+    queryKey: qk.app,
+    queryFn: async () => {
+      const app = await api<AppInfo>('/app');
+      setLinkOrigin(app.linkUrl);
+      return app;
+    },
+    staleTime: 60_000,
+  });
 }
 
 /** Feature-Flag eines Server-Moduls (z. B. "ai", "smime", "push") */

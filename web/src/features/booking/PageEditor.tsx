@@ -146,7 +146,7 @@ export function PageEditor({ page, meetAvailable, onClose, onSaved }: { page: Bo
     }
   };
 
-  const slugPreview = page && page.slugName === d.slugName ? page.url : `${app?.publicUrl ?? window.location.origin}/book/${d.slugName || 'name'}-${page ? page.slug.slice(-8) : 'xxxxxxxx'}`;
+  const slugPreview = page && page.slugName === d.slugName ? page.url : `${app?.linkUrl ?? app?.publicUrl ?? window.location.origin}/book/${d.slugName || 'name'}-${page ? page.slug.slice(-8) : 'xxxxxxxx'}`;
 
   return (
     <Modal

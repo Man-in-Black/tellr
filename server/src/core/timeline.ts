@@ -6,7 +6,7 @@
 import type { Contact, TimelineItem, TimelineMode, TimelineResult, TimelineSourceInfo, TimelineSubject } from '@tellr/shared';
 import { AppError } from './errors.js';
 import { domainMatchable, domainOf } from './freemail.js';
-import type { TimelineQuery, TimelineSource } from './hooks.js';
+import type { ContactSource, TimelineQuery, TimelineSource } from './hooks.js';
 import type { ModuleContext } from './module.js';
 import { within } from './contact-search.js';
 import { isEmailAddress as isEmail } from './text.js';
@@ -170,23 +170,33 @@ function buildContactIndex(all: Contact[]): ContactIndex {
   return idx;
 }
 
+const sourceAvailable = (s: ContactSource, userId: string) => {
+  try {
+    return s.available(userId);
+  } catch {
+    return false;
+  }
+};
+
 /** Kontaktindex des Benutzers; abgelaufen → im Hintergrund neu aufbauen und bis dahin den alten Stand liefern */
 function contactIndex(ctx: ModuleContext, userId: string): Promise<ContactIndex> {
-  let entry = indexes.get(userId);
+  // Je Auswahl verfügbarer Kontaktquellen ein eigener Stand: Welche Quellen gelten, kann von der Anfrage abhängen
+  const key = [userId, ...ctx.hooks.contactSources.filter((s) => sourceAvailable(s, userId)).map((s) => s.id)].join('\u0000');
+  let entry = indexes.get(key);
   if (!entry || Date.now() - entry.at >= INDEX_TTL) {
     const data = allContacts(ctx, userId).then(buildContactIndex);
     const next: IndexEntry = { at: Date.now(), data, ready: entry?.ready ?? null };
     entry = next;
-    indexes.set(userId, next);
+    indexes.set(key, next);
     data.then(
       (idx) => {
         next.ready = idx;
       },
       () => {
-        if (indexes.get(userId) !== next) return;
+        if (indexes.get(key) !== next) return;
         // Fehlgeschlagen: alten Stand behalten, beim nächsten Zugriff erneut versuchen
         if (next.ready) next.at = 0;
-        else indexes.delete(userId);
+        else indexes.delete(key);
       },
     );
   }

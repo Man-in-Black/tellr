@@ -62,6 +62,12 @@ const unsubscribeRateLimit = {
 
 const log = () => ctxRef!.log.child({ module: 'mailtools' });
 
+/** Konto aus dem Netz der Anfrage erreichbar? (Admin → Module) */
+const reachable = (ctx: ModuleContext, accountId: string) => {
+  const acc = ctx.accounts.findById(accountId);
+  return !acc || ctx.accounts.allowed(acc);
+};
+
 /** Konto des Benutzers mit Mail – sonst null (gelöscht, deaktiviert, fremd) */
 function mailOf(userId: string, accountId: string): { acc: AccountRecord; mail: MailProvider } | null {
   const ctx = ctxRef!;
@@ -533,7 +539,7 @@ export default defineModule({
 
     /* ───────────── Wiedervorlage ───────────── */
 
-    app.get('/snoozes', async (req): Promise<SnoozedItem[]> => snoozeStore.list(req.user.id));
+    app.get('/snoozes', async (req): Promise<SnoozedItem[]> => snoozeStore.list(req.user.id).filter((x) => reachable(ctx, x.accountId)));
 
     app.post('/snoozes', async (req) => {
       const body = parse(z.object({ targets: z.array(snoozeTargetSchema).min(1).max(200), until: z.string().max(40) }), req.body);
@@ -568,7 +574,7 @@ export default defineModule({
 
     /* ───────────── Nachfassen ───────────── */
 
-    app.get('/followups', async (req): Promise<FollowUp[]> => followupStore.list(req.user.id));
+    app.get('/followups', async (req): Promise<FollowUp[]> => followupStore.list(req.user.id).filter((x) => reachable(ctx, x.accountId)));
 
     /** Nachträglich an einer gesendeten Nachricht setzen */
     app.post('/followups', async (req): Promise<FollowUp> => {

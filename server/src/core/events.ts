@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { ServerEvent } from '@tellr/shared';
 import type { AccountRecord } from './module.js';
+import { outsideRequest } from './request-context.js';
 
 type Listener = (event: ServerEvent) => void;
 
@@ -53,7 +54,7 @@ export class EventBus {
     if (!set) this.listeners.set(userId, (set = new Set()));
     const first = set.size === 0;
     set.add(fn);
-    if (first) this.internal.emit('user.connection', userId, true);
+    if (first) outsideRequest(() => this.internal.emit('user.connection', userId, true));
     let active = true;
     return () => {
       if (!active) return;
@@ -67,7 +68,8 @@ export class EventBus {
   }
 
   publish(userId: string, event: ServerEvent) {
-    this.internal.emit('user.event', userId, event);
+    // Zuhörer (Automationen, Webhooks …) arbeiten im Hintergrund, nicht im Namen der auslösenden Anfrage
+    outsideRequest(() => this.internal.emit('user.event', userId, event));
     const set = this.listeners.get(userId);
     if (!set) return;
     for (const fn of set) {

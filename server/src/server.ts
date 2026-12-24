@@ -24,6 +24,8 @@ import { byNet } from './core/ip.js';
 import { Hooks } from './core/hooks.js';
 import { MailService } from './core/mail-service.js';
 import type { ModuleContext } from './core/module.js';
+import { MAIL, moduleNetworkGuard } from './core/module-access.js';
+import { requestContext } from './core/request-context.js';
 import { envAllows, moduleAvailable, moduleSettings } from './core/module-settings.js';
 import { Registry } from './core/registry.js';
 import { uploads } from './core/uploads.js';
@@ -34,6 +36,7 @@ import { accountRoutes } from './routes/accounts.js';
 import { authRoutes } from './routes/auth.js';
 import { eventRoutes } from './routes/events.js';
 import { mailRoutes } from './routes/mail.js';
+import { moduleAccessRoutes } from './routes/module-access.js';
 import { pimRoutes } from './routes/pim.js';
 import { settingsRoutes } from './routes/settings.js';
 
@@ -409,6 +412,12 @@ export async function buildServer(): Promise<{ app: FastifyInstance; ctx: Module
     guestCheck(req);
   });
 
+  // E-Mail gehört zum Kern, lässt sich aber wie ein Modul auf Netze beschränken
+  const mailGuard = moduleNetworkGuard(MAIL);
+  app.addHook('onRequest', async (req) => {
+    if (/^\/api\/mail(\/|$)/.test(routePath(req))) await mailGuard(req);
+  });
+
   // Wer löst ausgehende Abrufe aus? → Grenze je Benutzer im SSRF-Schutz (safe-fetch). Als preHandler (nach dem
   // Body-Parsing), damit der Kontext bis in den Handler reicht; callback-Stil, damit run() die Kette umschließt.
   app.addHook('preHandler', (req, _reply, done) => {
@@ -416,6 +425,8 @@ export async function buildServer(): Promise<{ app: FastifyInstance; ctx: Module
     if (uid) fetchOwner.run(uid, done);
     else done();
   });
+  // Client-IP für die Netz-Beschränkung einzelner Module (core/module-access.ts)
+  app.addHook('preHandler', (req, reply, done) => requestContext(req, reply, done));
 
   app.setErrorHandler((err: FastifyError | AppError, req, reply) => {
     if (err instanceof AppError) {
@@ -478,17 +489,22 @@ export async function buildServer(): Promise<{ app: FastifyInstance; ctx: Module
   await eventRoutes(app, ctx);
   await profileRoutes(app, ctx);
   await adminRoutes(app, ctx);
+  await moduleAccessRoutes(app, ctx);
   await configTransferRoutes(app, ctx);
   webhooks.install(bus, app.log);
   app.get('/api/health', { config: { public: true } }, async () => ({ ok: true, version: config.version }));
 
   /* ───────────── Modul-Routen & Initialisierung ───────────── */
   for (const mod of registry.modules) {
-    if (mod.routes) await app.register(async (scoped) => mod.routes!(scoped, ctx), { prefix: `/api/${mod.id}` });
+    if (mod.routes) await app.register(async (scoped) => {
+      if (mod.networkRestrictable !== false) scoped.addHook('onRequest', moduleNetworkGuard(mod.id));
+      await mod.routes!(scoped, ctx);
+    }, { prefix: `/api/${mod.id}` });
   }
   for (const mod of registry.modules) {
     try {
       await mod.init?.(ctx);
+      hooks.claim(mod.id);
     } catch (err) {
       app.log.error({ err }, `Initialisierung von Modul ${mod.id} fehlgeschlagen`);
     }

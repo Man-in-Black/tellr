@@ -242,6 +242,27 @@ die dieselbe Site nutzen. Je Firma beliebig viele Regeln:
 - Ältere Checkmk-Versionen ohne Label/Gruppen-Spalten in der Host-Tabelle funktionieren – Zuordnungen per Label bzw.
   Gruppe greifen dort aber nicht.
 
+## Zugriff nur aus bestimmten Netzen
+
+Unter *Admin → Module → Zugriff nur aus bestimmten Netzen* legt die Administration benannte Netze an (IP-Adressen und
+CIDR-Netze, IPv4/IPv6) und ordnet sie in einer Matrix den Modulen zu. E-Mail steht dort als eigene Zeile. Ein Modul ohne
+Häkchen ist überall erreichbar; Änderungen wirken sofort.
+
+- **Änderungen brauchen einen 2FA-Code** (Authenticator-App oder Wiederherstellungscode) und eine Browser-Anmeldung.
+  Wer in Tellr keine 2FA hat – auch bei SSO –, richtet sie zuerst ein. Ein Konfigurationsimport ändert die Netze nicht.
+- Von anderen Adressen wirkt ein Modul wie abgeschaltet: Bereich weg, Routen 403 (`module_network`, auch für API-Tokens),
+  keine Inhalte in Kontakt-Verlauf, KI-Chat, Briefing, Kontakten, Aufgaben und Echtzeit-Meldungen. Bei Konto-Modulen
+  (Microsoft, Google, IMAP, DAV, mailcow) sind die Konten dieses Typs ausgeblendet.
+- **E-Mail** sperrt den Mailbereich aller Konten (Kalender und Kontakte bleiben) samt Mail-Werkzeugen, KI-Triage und
+  Team-Posteingang.
+- Öffentliche Zugänge bleiben frei: Buchungsseiten, sichere Links, Gast-Zugang zu Anrufen und Chats, Office-Server.
+- `TRUST_PROXY` muss stimmen, sonst sieht Tellr nur die Adresse des Proxys. Der Admin-Bereich zeigt die erkannte
+  eigene Adresse und warnt bei einem Proxy, dem Tellr nicht vertraut. Haben die Clients IPv6, auch das IPv6-Netz eintragen.
+- Die Beschränkung selbst bleibt für Super-Admins von überall änderbar (kein Aussperren). Die Gesamtkonfiguration lässt
+  sich nur aus einem Netz sichern oder einspielen, aus dem alle Module erreichbar sind.
+- **Nicht erfasst:** Hintergrundarbeit (Automationen, Webhooks, Push-Meldungen, automatische Briefings) und bereits
+  gespeicherte KI-Chats und Briefings. Nachrichten verbundener Chat-Dienste gehören zum Modul Chat.
+
 ## 3CX (Click-to-Call, eingehende Anrufe)
 
 Anbindung an die Telefonanlage **3CX V20** über die **Call Control API**: Ein Klick auf eine

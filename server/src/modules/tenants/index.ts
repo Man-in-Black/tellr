@@ -11,6 +11,7 @@ import { setTenantsModuleActive } from '../../core/tenants.js';
 
 export default defineModule({
   id: 'tenants',
+  networkRestrictable: false,
   name: 'Mandanten',
   description: 'Mehrere voneinander abgeschottete Firmen bzw. Teams in einer Instanz, Zuordnung neuer Benutzer per Domain',
   features: ['tenants'],

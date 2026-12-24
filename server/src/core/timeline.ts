@@ -180,8 +180,9 @@ const sourceAvailable = (s: ContactSource, userId: string) => {
 
 /** Kontaktindex des Benutzers; abgelaufen → im Hintergrund neu aufbauen und bis dahin den alten Stand liefern */
 function contactIndex(ctx: ModuleContext, userId: string): Promise<ContactIndex> {
-  // Je Auswahl verfügbarer Kontaktquellen ein eigener Stand: Welche Quellen gelten, kann von der Anfrage abhängen
-  const key = [userId, ...ctx.hooks.contactSources.filter((s) => sourceAvailable(s, userId)).map((s) => s.id)].join('\u0000');
+  // Je Auswahl verfügbarer Konten und Kontaktquellen ein eigener Stand: Was gilt, kann von der Anfrage abhängen
+  const accounts = ctx.accounts.withCapability(userId, 'contacts').map((a) => a.id);
+  const key = [userId, ...accounts, ...ctx.hooks.contactSources.filter((s) => sourceAvailable(s, userId)).map((s) => s.id)].join('\u0000');
   let entry = indexes.get(key);
   if (!entry || Date.now() - entry.at >= INDEX_TTL) {
     const data = allContacts(ctx, userId).then(buildContactIndex);

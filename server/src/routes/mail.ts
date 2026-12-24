@@ -621,7 +621,12 @@ export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
     return m.saveDraft(resolved, body.existing);
   });
 
-  app.get('/api/mail/scheduled', async (req) => ctx.mail.listScheduled(req.user.id));
+  app.get('/api/mail/scheduled', async (req) =>
+    ctx.mail.listScheduled(req.user.id).filter((j) => {
+      const acc = accounts.findById(j.accountId);
+      return !acc || accounts.allowed(acc);
+    }),
+  );
 
   app.post<{ Params: { id: string } }>('/api/mail/scheduled/:id/cancel', async (req) => ({ message: ctx.mail.cancel(req.user.id, req.params.id) }));
 

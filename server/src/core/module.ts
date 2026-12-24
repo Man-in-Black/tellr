@@ -155,6 +155,8 @@ export interface ServerModule {
    * requirePermission(req, '<modul>.config') – Super-Admins dürfen immer alles.
    */
   permissions?: ModulePermission[];
+  /** false: Zugriff lässt sich nicht auf Netze beschränken (reine Verwaltung). Standard: true, siehe core/module-access.ts */
+  networkRestrictable?: boolean;
 }
 
 /**

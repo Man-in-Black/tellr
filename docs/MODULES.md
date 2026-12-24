@@ -70,6 +70,7 @@ Vorgänge mit `audit.log('modul.aktion', { req, details })` protokollieren.
 | `taskSources` | zusätzliche Aufgabenquelle ohne Mailkonto (eigene Pseudo-Konto-ID, voller `TasksProvider`) | Tellr-eigene Aufgaben (`localtasks`) |
 | `timelineSources` | Kontakt-Verlauf: Einträge zu einer Person (Adressen, Nummern) bzw. Firma (Domain); `fetch(userId, query)` mit Zeitraum, Limit und AbortSignal, Fehler einzelner Quellen brechen den Verlauf nicht ab. `query.companyDomain` ist auch bei einer Person gesetzt (Firma aus ihrer Adresse) – für Quellen, die nur Firmen kennen | Anrufe (3CX), Notizen, Paperless, Zeiterfassung, Monitoring (Checkmk), Fernwartung |
 | `timeSuggestionSources` | Vorschläge für den Tagesabschluss der Zeiterfassung (`suggest(userId, range)`) | Termine, gesendete Mails, 3CX-Anrufe |
+| `eventFilters` | Echtzeit-Ereignis je Verbindung bereinigen: `(event, ip) => event` – für Inhalte gesperrter Module in fremden Ereignissen (Admin → Module, `core/module-access.ts`; Ereignisse eines Moduls selbst, seine Quellen und Routen sperrt der Kern) | – |
 | `automationActions` | Aktion für Automationen („Wenn → Dann“): `kind`, `available(userId)`, `run(userId, action, { event, render })` – läuft mit den Rechten des Regel-Besitzers | Chat-Nachricht, Zammad-Ticket |
 | `reviewSources` | Abschnitte für den KI-Wochenrückblick „Was war diese Woche?“; mit `accountCapability` lässt sich die Quelle im Dialog auf einzelne Konten einschränken (`opts.accounts`) | Zeiterfassung (Stunden je Projekt) |
 

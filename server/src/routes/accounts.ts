@@ -4,6 +4,7 @@ import type { AccountInfo, FieldDef } from '@tellr/shared';
 import { config } from '../config.js';
 import { randomId } from '../core/crypto.js';
 import { AppError, BadRequestError, publicErrorMessage } from '../core/errors.js';
+import { blockedError } from '../core/module-access.js';
 import type { ModuleContext } from '../core/module.js';
 import { createPkce } from '../core/oauth.js';
 import { sessions } from '../core/users.js';
@@ -132,6 +133,7 @@ export async function accountRoutes(app: FastifyInstance, ctx: ModuleContext) {
 
   /** Richtlinien prüfen: erlaubter Kontotyp, maximale Anzahl Konten */
   const checkPolicy = (userId: string, type: string, isNew: boolean) => {
+    if (!accounts.allowed({ type })) throw blockedError();
     if (!policies.accountTypeAllowed(type)) throw new AppError(403, 'policy', 'Dieser Kontotyp ist vom Administrator nicht freigegeben');
     const max = policies.get().maxAccountsPerUser || HARD_MAX_ACCOUNTS;
     if (isNew && max > 0 && accounts.list(userId).length >= max) {
@@ -139,7 +141,7 @@ export async function accountRoutes(app: FastifyInstance, ctx: ModuleContext) {
     }
   };
 
-  app.get('/api/accounts', async (req): Promise<AccountInfo[]> => accounts.list(req.user.id).map((a) => accounts.toInfo(a)));
+  app.get('/api/accounts', async (req): Promise<AccountInfo[]> => accounts.list(req.user.id).filter((a) => accounts.allowed(a)).map((a) => accounts.toInfo(a)));
 
   app.get('/api/accounts/types', async (req) => registry.listAccountTypes(req.user.id).filter((t) => policies.accountTypeAllowed(t.type)));
 
@@ -214,6 +216,7 @@ export async function accountRoutes(app: FastifyInstance, ctx: ModuleContext) {
 
   app.patch<{ Params: { id: string } }>('/api/accounts/:id', async (req) => {
     const body = parse(patchSchema, req.body);
+    accounts.get(req.user.id, req.params.id); // Zugriff prüfen (update tut das bewusst nicht)
     if (body.settings && 'sharedMailboxes' in body.settings) {
       // Freigegebene Postfächer gibt es nur bei Microsoft-Konten (Graph prüft den Zugriff) – bei anderen Kontotypen
       // wäre die Liste eine bloße Behauptung (z. B. „Postfach eingebunden“ im Team-Posteingang) → verwerfen

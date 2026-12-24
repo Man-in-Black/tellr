@@ -222,7 +222,7 @@ export async function profileRoutes(app: FastifyInstance, ctx: ModuleContext) {
       user: req.user,
       profile: users.getProfile(uid),
       settings: users.getSettings(uid),
-      accounts: ctx.accounts.list(uid).map((a) => ({ type: a.type, name: a.name, email: a.email, color: a.color, settings: a.settings, config: a.config })),
+      accounts: ctx.accounts.list(uid).filter((a) => ctx.accounts.allowed(a)).map((a) => ({ type: a.type, name: a.name, email: a.email, color: a.color, settings: a.settings, config: a.config })),
       signatures: getDb().prepare('SELECT name, mode, content, account_id, default_new, default_reply FROM signatures WHERE user_id = ?').all(uid),
       templates: getDb().prepare('SELECT name, subject, html FROM templates WHERE user_id = ?').all(uid),
       webhooks: webhooks.list(uid),

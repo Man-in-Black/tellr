@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { ServerEvent } from '@tellr/shared';
+import { visibleEvent } from '../core/module-access.js';
 import type { ModuleContext } from '../core/module.js';
 import { apiTokens } from '../core/tokens.js';
 import { sessions } from '../core/users.js';
@@ -23,7 +24,10 @@ export async function eventRoutes(app: FastifyInstance, ctx: ModuleContext) {
     });
     const send = (e: ServerEvent) => res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
     send({ type: 'hello', time: new Date().toISOString() });
-    const unsubscribe = ctx.bus.subscribe(req.user.id, send);
+    const unsubscribe = ctx.bus.subscribe(req.user.id, (e) => {
+      const visible = visibleEvent(ctx, e, req.ip);
+      if (visible) send(visible);
+    });
     let ticks = 0;
     const timer = setInterval(() => {
       if (!stillValid()) {

@@ -415,7 +415,8 @@ oder per Mehrfachauswahl → „Mit KI einordnen“.
 - **Module:** Unter *Admin → Module* lassen sich Module ein- und ausschalten (z. B. Chat, Anrufe, KI-Triage, 3CX).
   Die Änderung wirkt nach einem Neustart – im Docker-Container direkt per Knopf „Jetzt neu starten“
   (die Restart-Richtlinie startet Tellr wieder). Per `TELLR_MODULES`/`TELLR_DISABLED_MODULES` festgelegte
-  Module sind dort nicht schaltbar.
+  Module sind dort nicht schaltbar. Dort lässt sich auch festlegen, aus welchen Netzen (IP-Adressen)
+  jedes Modul erreichbar ist – Änderungen mit 2FA-Code –, siehe [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md#zugriff-nur-aus-bestimmten-netzen).
 
 ### Mandanten
 

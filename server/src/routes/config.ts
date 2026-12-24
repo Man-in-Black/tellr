@@ -12,6 +12,7 @@ import type { ConfigExportRequest, ConfigFile, ConfigImportResult, ConfigSection
 import { audit } from '../core/audit.js';
 import { ConfigTransfer } from '../core/config-transfer.js';
 import { AppError } from '../core/errors.js';
+import { MAIL, moduleAllowed } from '../core/module-access.js';
 import type { ModuleContext } from '../core/module.js';
 import { apiTokens } from '../core/tokens.js';
 import { confirmCurrentPassword } from '../core/users.js';
@@ -46,10 +47,16 @@ function summary(r: ConfigImportResult) {
   };
 }
 
+/** Gesamtsicherung nur, wenn von hier aus alles erreichbar ist – sonst wäre sie unbemerkt unvollständig */
+function assertAllModules(ctx: ModuleContext) {
+  if (moduleAllowed(MAIL) && ctx.registry.modules.every((m) => moduleAllowed(m.id))) return;
+  throw new AppError(403, 'module_network', 'Aus deinem Netz sind nicht alle Module erreichbar – die Gesamtkonfiguration lässt sich nur aus einem Netz mit vollem Zugriff sichern oder einspielen');
+}
+
 export async function configTransferRoutes(app: FastifyInstance, ctx: ModuleContext) {
   const transfer = new ConfigTransfer(
     ctx,
-    () => [...coreConfigSections, ...ctx.registry.modules.flatMap((m) => m.configSections ?? [])],
+    () => [...coreConfigSections, ...ctx.registry.modules.filter((m) => moduleAllowed(m.id)).flatMap((m) => m.configSections ?? [])],
     // Wie beim Sperren im Admin-Bereich: API-Zugang entziehen, Verbindungen und Chat-Brücken stoppen
     async (userId) => {
       apiTokens.deleteAllForUser(userId);
@@ -91,6 +98,7 @@ export async function configTransferRoutes(app: FastifyInstance, ctx: ModuleCont
   app.post('/api/admin/config/export', { config: LIMIT }, async (req): Promise<ConfigFile> => {
     requireAdmin(req);
     sessionOnly(req);
+    assertAllModules(ctx);
     const body = parse(exportSchema, req.body);
     if (body.passphrase) await confirmCurrentPassword(req, body.password);
     const file = await transfer.export({
@@ -110,6 +118,7 @@ export async function configTransferRoutes(app: FastifyInstance, ctx: ModuleCont
   app.post('/api/admin/config/import', { config: LIMIT, bodyLimit: 200 * 1024 * 1024 }, async (req): Promise<ConfigImportResult> => {
     requireAdmin(req);
     sessionOnly(req);
+    assertAllModules(ctx);
     const body = parse(importSchema, req.body);
     await confirmCurrentPassword(req, body.password);
     const result = await transfer.import(body.file, {

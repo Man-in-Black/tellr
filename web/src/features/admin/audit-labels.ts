@@ -43,6 +43,7 @@ const LABELS: Record<string, string> = {
   'admin.microsoft_app_provisioned': 'Microsoft-365-App eingerichtet',
   'admin.module_enabled': 'Modul aktiviert',
   'admin.module_disabled': 'Modul deaktiviert',
+  'admin.module_networks': 'Netz-Beschränkung der Module geändert',
   'admin.restart': 'Neustart ausgelöst',
   'api.token_created': 'API-Token erstellt',
   'api.token_deleted': 'API-Token widerrufen',

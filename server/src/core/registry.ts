@@ -1,11 +1,13 @@
 import { TENANT_ADMIN_PERMISSION, type AccountTypeInfo, type ModuleInfo, type PermissionInfo } from '@tellr/shared';
 import type { AccountTypeDefinition, ServerModule } from './module.js';
+import { moduleAllowed } from './module-access.js';
 import { tenantsModuleActive } from './tenants.js';
 
 /** Hält alle geladenen Module und deren Kontotypen. */
 export class Registry {
   readonly modules: ServerModule[] = [];
   private accountTypes = new Map<string, AccountTypeDefinition>();
+  private typeModules = new Map<string, string>();
 
   add(mod: ServerModule) {
     if (this.modules.some((m) => m.id === mod.id)) throw new Error(`Modul doppelt registriert: ${mod.id}`);
@@ -13,6 +15,7 @@ export class Registry {
     for (const t of mod.accountTypes ?? []) {
       if (this.accountTypes.has(t.type)) throw new Error(`Kontotyp doppelt registriert: ${t.type}`);
       this.accountTypes.set(t.type, t);
+      this.typeModules.set(t.type, mod.id);
     }
   }
 
@@ -20,9 +23,14 @@ export class Registry {
     return this.accountTypes.get(type);
   }
 
+  /** Modul, das den Kontotyp bereitstellt */
+  accountTypeModule(type: string | undefined): string | undefined {
+    return type ? this.typeModules.get(type) : undefined;
+  }
+
   /** userId: Formularfelder für diesen Benutzer (fieldsFor), sonst die allgemeinen */
-  listAccountTypes(userId?: string): AccountTypeInfo[] {
-    return [...this.accountTypes.values()].map((t) => ({
+  listAccountTypes(userId?: string, ip?: string): AccountTypeInfo[] {
+    return [...this.accountTypes.values()].filter((t) => moduleAllowed(this.typeModules.get(t.type), ip)).map((t) => ({
       type: t.type,
       label: t.label,
       description: t.description,
@@ -37,8 +45,9 @@ export class Registry {
     }));
   }
 
-  listModules(): ModuleInfo[] {
-    return this.modules.map((m) => ({ id: m.id, name: m.name, description: m.description, features: m.features }));
+  /** ip: ohne Module, die von dieser Adresse aus gesperrt sind (Standard: Adresse der laufenden Anfrage) */
+  listModules(ip?: string): ModuleInfo[] {
+    return this.modules.filter((m) => moduleAllowed(m.id, ip)).map((m) => ({ id: m.id, name: m.name, description: m.description, features: m.features }));
   }
 
   /** Über Rollen vergebbare Berechtigungen: Kern (Mandanten-Admin) und aller aktiven Module */
@@ -69,9 +78,9 @@ export class Registry {
     ));
   }
 
-  features(): Record<string, boolean> {
+  features(ip?: string): Record<string, boolean> {
     const f: Record<string, boolean> = {};
-    for (const m of this.modules) for (const feat of m.features ?? []) f[feat] = true;
+    for (const m of this.modules) if (moduleAllowed(m.id, ip)) for (const feat of m.features ?? []) f[feat] = true;
     return f;
   }
 }

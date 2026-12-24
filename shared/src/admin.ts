@@ -351,6 +351,27 @@ export interface AdminModulesView {
   pending: boolean;
 }
 
+/** Benanntes Netz für die Zugriffsbeschränkung (Admin → Module) */
+export interface AccessNetwork {
+  id: string;
+  name: string;
+  /** IP-Adressen und Netze (CIDR), IPv4 oder IPv6 */
+  entries: string[];
+}
+
+/** Aus welchen Netzen sind welche Module erreichbar? */
+export interface ModuleNetworksView {
+  networks: AccessNetwork[];
+  /** Beschränkbare Module mit den IDs ihrer erlaubten Netze (leer = überall erreichbar) */
+  modules: { id: string; name: string; networkIds: string[]; hint?: string }[];
+  /** Adresse, unter der Tellr diese Anfrage sieht */
+  clientIp: string;
+  /** Vorgeschalteter Proxy, dem Tellr nicht vertraut (TRUST_PROXY) – clientIp ist dann die des Proxys */
+  proxyUntrusted: boolean;
+  /** Zwei-Faktor-Anmeldung in Tellr eingerichtet? Ohne sie lässt sich nichts ändern */
+  twoFactorEnabled: boolean;
+}
+
 /* ───────────────────────────── Dienste (OAuth-Apps, KI) ───────────────────────────── */
 
 export type ServiceKey = 'microsoft' | 'google' | 'ai' | 'search' | 'places' | 'sso' | 'transcription' | 'office';

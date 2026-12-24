@@ -5,9 +5,11 @@ import { getDb } from './db.js';
 import { decryptJson, encryptJson, uuid } from './crypto.js';
 import { AppError, AuthError, NotFoundError, NotSupportedError } from './errors.js';
 import type { AccountContext, AccountRecord, AccountSetupResult } from './module.js';
+import { blockedError, MAIL, moduleAllowed } from './module-access.js';
 import type { ProviderSet } from './providers.js';
 import type { Registry } from './registry.js';
 import type { EventBus } from './events.js';
+import { outsideRequest } from './request-context.js';
 import { loginIdentity } from './login-identity.js';
 
 const PALETTE = ['#2563eb', '#16a34a', '#dc2626', '#9333ea', '#ea580c', '#0891b2', '#ca8a04', '#db2777', '#4f46e5', '#059669'];
@@ -98,7 +100,18 @@ export class AccountService {
     return row ? rowToRecord(row) : undefined;
   }
 
+  /** Ist das Modul hinter dem Konto aus dem Netz der laufenden Anfrage erreichbar? (core/module-access.ts) */
+  allowed(acc: Pick<AccountRecord, 'type'>): boolean {
+    return moduleAllowed(this.registry.accountTypeModule(acc.type));
+  }
+
   get(userId: string, id: string): AccountRecord {
+    const acc = this.owned(userId, id);
+    if (!this.allowed(acc)) throw blockedError();
+    return acc;
+  }
+
+  private owned(userId: string, id: string): AccountRecord {
     const acc = this.findById(id);
     if (!acc || acc.userId !== userId) throw new NotFoundError('Konto');
     return acc;
@@ -107,7 +120,8 @@ export class AccountService {
   capabilities(acc: AccountRecord): Capability[] {
     const def = this.registry.getAccountType(acc.type);
     if (!def) return [];
-    return def.getCapabilities ? def.getCapabilities(acc) : def.capabilities;
+    const caps = def.getCapabilities ? def.getCapabilities(acc) : def.capabilities;
+    return moduleAllowed(MAIL) ? caps : caps.filter((c) => c !== 'mail');
   }
 
   toInfo(acc: AccountRecord): AccountInfo {
@@ -129,7 +143,7 @@ export class AccountService {
 
   /** Alle aktiven Konten eines Benutzers mit einer bestimmten Fähigkeit */
   withCapability(userId: string, cap: Capability): AccountRecord[] {
-    return this.list(userId).filter((a) => a.enabled && this.capabilities(a).includes(cap));
+    return this.list(userId).filter((a) => a.enabled && this.allowed(a) && this.capabilities(a).includes(cap));
   }
 
   /* ───────────── Schreiben ───────────── */
@@ -172,7 +186,7 @@ export class AccountService {
         opts.loginProven ? loginIdentity(type, setup.config, setup.email) : null,
       );
     const acc = this.findById(id)!;
-    this.bus.internal.emit('account.created', acc);
+    outsideRequest(() => this.bus.internal.emit('account.created', acc));
     return acc;
   }
 
@@ -200,7 +214,7 @@ export class AccountService {
       settings?: Partial<AccountSettings>;
     },
   ): AccountRecord {
-    const acc = this.get(userId, id);
+    const acc = this.owned(userId, id);
     const next: AccountRecord = {
       ...acc,
       ...patch,
@@ -233,7 +247,7 @@ export class AccountService {
     const connectionRelevant = patch.config || patch.secrets || patch.enabled !== undefined || patch.settings?.sharedMailboxes;
     if (connectionRelevant) void this.invalidate(id);
     const updated = this.findById(id)!;
-    this.bus.internal.emit('account.updated', updated);
+    outsideRequest(() => this.bus.internal.emit('account.updated', updated));
     return updated;
   }
 
@@ -247,11 +261,11 @@ export class AccountService {
   }
 
   async delete(userId: string, id: string) {
-    const acc = this.get(userId, id);
+    const acc = this.owned(userId, id);
     await this.invalidate(id);
     getDb().prepare('DELETE FROM accounts WHERE id = ?').run(id);
     void this.invalidate(id); // während des Abmeldens neu entstandene Verbindungen
-    this.bus.internal.emit('account.deleted', acc);
+    outsideRequest(() => this.bus.internal.emit('account.deleted', acc));
   }
 
   reorder(userId: string, ids: string[]) {
@@ -318,6 +332,7 @@ export class AccountService {
   }
 
   providersFor(acc: AccountRecord): ProviderSet {
+    if (!this.allowed(acc)) throw blockedError();
     if (!acc.enabled) throw new AppError(409, 'account_disabled', `Konto "${acc.name}" ist deaktiviert`);
     let set = this.cache.get(acc.id);
     if (!set) {
@@ -341,6 +356,14 @@ export class AccountService {
         if (v) (set as Record<string, unknown>)[k] = this.wrap(acc.id, v as object, k === 'mail' ? onLogin : undefined);
       }
       this.cache.set(acc.id, set);
+    }
+    if (!moduleAllowed(MAIL) && set.mail) {
+      return Object.defineProperty({ ...set }, 'mail', {
+        enumerable: false,
+        get: () => {
+          throw blockedError();
+        },
+      });
     }
     return set;
   }

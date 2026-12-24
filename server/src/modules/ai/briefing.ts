@@ -17,6 +17,7 @@ import type { BriefingSection } from '../../core/hooks.js';
 import { clip, formatDateTime, formatDay, formatTime, safeTimeZone, withTimeout } from '../../core/knowledge.js';
 import { htmlToText } from '../../core/mime.js';
 import type { AccountRecord, ModuleContext } from '../../core/module.js';
+import { keepRestriction } from '../../core/request-context.js';
 import { fetchOwner } from '../../core/safe-fetch.js';
 import { eventPath, resolveSubject, runTimeline } from '../../core/timeline.js';
 import { users } from '../../core/users.js';
@@ -588,7 +589,8 @@ export function generateBriefing(ctx: ModuleContext, userId: string, ev: Meeting
   const log = ctx.log.child({ module: 'ai', briefing: row.id });
   const timeZone = safeTimeZone(users.getProfile(userId).timezone || opts.timeZone);
 
-  const job = slot(() =>
+  // Material aus gesperrten Modulen bleibt auch nach der Antwort außen vor (das Ergebnis wird gespeichert)
+  const job = keepRestriction(() => slot(() =>
     fetchOwner.run(userId, async () => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), GENERATE_TIMEOUT);
@@ -613,7 +615,7 @@ export function generateBriefing(ctx: ModuleContext, userId: string, ev: Meeting
         clearTimeout(timer);
       }
     }),
-  ).finally(() => {
+  )).finally(() => {
     running.delete(row.id);
     const r = briefingStore.get(userId, row.id);
     if (r) ctx.bus.publish(userId, { type: 'ai.briefing', briefing: toInfo(r) });

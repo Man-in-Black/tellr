@@ -55,6 +55,7 @@ async function check(ctx: ModuleContext) {
 
 export default defineModule({
   id: 'updates',
+  networkRestrictable: false,
   name: 'Update-Hinweise',
   description: 'Hinweis auf neue Versionen von Tellr (für Admins) und Tellr Desktop (für Nutzer der App) – fragt dazu GitHub ab',
   features: ['updates'],

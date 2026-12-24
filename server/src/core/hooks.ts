@@ -1,4 +1,5 @@
-import type { AddressSuggestion, AutomationAction, AutomationActionKind, AutomationTriggerKind, CalendarEvent, Capability, Contact, MessageDetail, MessageSummary, OutgoingMessage, TimelineItem, TimelineItemType, TimelineMode } from '@tellr/shared';
+import type { AddressSuggestion, AutomationAction, AutomationActionKind, AutomationTriggerKind, CalendarEvent, Capability, Contact, MessageDetail, MessageSummary, OutgoingMessage, ServerEvent, TimelineItem, TimelineItemType, TimelineMode } from '@tellr/shared';
+import { moduleAllowed } from './module-access.js';
 import type { BinaryContent, MailProvider, TasksProvider } from './providers.js';
 
 export interface MessageViewContext {
@@ -366,6 +367,9 @@ export interface AutomationActionRunner {
   run(userId: string, action: AutomationAction, ctx: { event: AutomationEvent; render: (template: string) => string }): Promise<string>;
 }
 
+/** Liefert das Ereignis für eine Verbindung von dieser Client-IP, ggf. ohne Inhalte gesperrter Module */
+export type EventFilter = (event: ServerEvent, ip: string) => ServerEvent;
+
 /** Zentrale Hook-Sammlung – Module registrieren sich in `init()`. */
 export class Hooks {
   readonly messageView: MessageViewHook[] = [];
@@ -387,8 +391,60 @@ export class Hooks {
   readonly upcomingEventWatchers: UpcomingEventWatcher[] = [];
   /** Aktionen der Automationen, die andere Module beisteuern (Chat, Zammad …) */
   readonly automationActions: AutomationActionRunner[] = [];
+  /** Echtzeit-Ereignisse je Verbindung bereinigen (Module mit Netz-Beschränkung, core/module-access.ts) */
+  readonly eventFilters: EventFilter[] = [];
+
+  private index: SearchIndexHook | null = null;
   /** Wird vom Suchmodul gesetzt, wenn ein Index verfügbar ist */
-  searchIndex: SearchIndexHook | null = null;
+  set searchIndex(v: SearchIndexHook | null) {
+    this.index = v;
+  }
+  get searchIndex(): SearchIndexHook | null {
+    return moduleAllowed('search') ? this.index : null;
+  }
+
+  private claimed = new WeakSet<object>();
+  private owners = new Map<string, string>();
+
+  /**
+   * Alles, was das Modul in init() eingetragen hat, an seine Netz-Beschränkung binden (core/module-access.ts): Ist es für
+   * die laufende Anfrage gesperrt, sind seine Quellen nicht verfügbar und seine Anzeige-Hooks wirkungslos. Versand und
+   * Hintergrund-Hooks (rawSend, afterSend, newMail …) bleiben unberührt – eine Mail ginge sonst z. B. unsigniert hinaus.
+   */
+  claim(moduleId: string) {
+    const each = <T extends object>(list: T[], wrap: (item: T) => T) =>
+      list.forEach((item, i) => {
+        if (this.claimed.has(item)) return;
+        const wrapped = wrap(item);
+        this.claimed.add(wrapped);
+        list[i] = wrapped;
+      });
+    const source = <T extends { available?(userId: string): boolean }>(item: T): T =>
+      new Proxy(item, {
+        get: (target, prop) => {
+          if (prop === 'available') return (userId: string) => moduleAllowed(moduleId) && (target.available?.(userId) ?? true);
+          const v = Reflect.get(target, prop, target) as unknown;
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+    for (const s of [...this.contactSources, ...this.taskSources]) if (!this.owners.has(s.id)) this.owners.set(s.id, moduleId);
+    each(this.contactSources, source);
+    each(this.taskSources, source);
+    each(this.knowledgeSources, source);
+    each(this.timelineSources, source);
+    each(this.timeSuggestionSources, source);
+    each(this.reviewSources, source);
+    each(this.briefingSources, source);
+    each(this.automationActions, source);
+    each(this.messageView, (hook) => async (ctx, msg) => (moduleAllowed(moduleId) ? hook(ctx, msg) : msg));
+    each(this.messageList, (hook) => (ctx, items) => (moduleAllowed(moduleId) ? hook(ctx, items) : items));
+    each(this.attachmentResolvers, (hook) => async (...args) => (moduleAllowed(moduleId) ? hook(...args) : undefined));
+  }
+
+  /** Modul hinter einer Pseudo-Konto-ID (Kontakt- bzw. Aufgabenquelle) */
+  sourceOwner(accountId: string): string | undefined {
+    return this.owners.get(accountId);
+  }
 
   async runMessageView(ctx: MessageViewContext, msg: MessageDetail): Promise<MessageDetail> {
     let result = msg;

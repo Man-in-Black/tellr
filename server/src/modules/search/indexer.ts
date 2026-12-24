@@ -895,7 +895,7 @@ export class SearchIndexer {
   /* ═════════════════════════════ Status ═════════════════════════════ */
 
   async userStatus(userId: string): Promise<SearchAccountStatus[]> {
-    const accs = this.ctx.accounts.list(userId).filter((a) => this.ctx.accounts.capabilities(a).includes('mail'));
+    const accs = this.ctx.accounts.list(userId).filter((a) => this.ctx.accounts.allowed(a) && this.ctx.accounts.capabilities(a).includes('mail'));
     const counts = await this.documentCounts(accs.map((a) => a.id));
     const pending = await this.documentCounts(accs.map((a) => a.id), 'hasBody = false');
     return accs.map((a) => {

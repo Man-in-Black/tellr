@@ -28,6 +28,7 @@ import { audit } from '../../core/audit.js';
 import { uuid } from '../../core/crypto.js';
 import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
 import type { AutomationActionRunner, AutomationEvent } from '../../core/hooks.js';
+import { moduleAllowed } from '../../core/module-access.js';
 import { defineModule, type ModuleContext } from '../../core/module.js';
 import { safeFetch } from '../../core/safe-fetch.js';
 import { resolveSubject, runTimeline } from '../../core/timeline.js';
@@ -123,6 +124,10 @@ const ruleSchema = z.object({
 /** password: aktuelles Passwort, nötig für neue oder wieder eingeschaltete Webhook-Aktionen */
 const ruleInputSchema = ruleSchema.extend({ password: z.string().max(1024).optional() });
 
+/** Protokoll von Monitoring-Regeln nennt Hosts – nicht zeigen, wenn das Monitoring aus diesem Netz gesperrt ist */
+const monitoringHidden = (kind: string) => kind === 'monitoring' && !moduleAllowed('checkmk');
+const HIDDEN_RUN = 'Monitoring ist aus deinem Netz nicht erreichbar';
+
 function toRule(r: RuleRow): AutomationRule {
   return {
     id: r.id,
@@ -133,7 +138,7 @@ function toRule(r: RuleRow): AutomationRule {
     createdAt: r.created_at,
     lastRunAt: r.last_run_at,
     lastOk: r.last_ok === null ? null : !!r.last_ok,
-    lastResult: r.last_result,
+    lastResult: monitoringHidden(r.trigger_kind) ? null : r.last_result,
     runCount: r.run_count,
   };
 }
@@ -549,8 +554,9 @@ export default defineModule({
 
     app.get<{ Params: { id: string } }>('/:id/runs', async (req): Promise<AutomationRun[]> => {
       const r = own(req.user.id, req.params.id);
+      const hidden = monitoringHidden(r.trigger_kind);
       return (db.prepare('SELECT at, ok, subject, result FROM automation_runs WHERE rule_id = ? ORDER BY at DESC').all(r.id) as { at: string; ok: number; subject: string; result: string }[]).map(
-        (x) => ({ ...x, ok: !!x.ok }),
+        (x) => ({ ...x, ok: !!x.ok, ...(hidden ? { subject: HIDDEN_RUN, result: '' } : {}) }),
       );
     });
 

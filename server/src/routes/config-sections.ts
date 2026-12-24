@@ -13,6 +13,7 @@ import { getDb, kv } from '../core/db.js';
 import { groupRefSchema, userGroups, type GroupRef } from '../core/groups.js';
 import { roles } from '../core/roles.js';
 import { DEFAULT_TENANT_ID, tenants } from '../core/tenants.js';
+import { networkAccessSection } from '../core/module-access.js';
 import { moduleSettings } from '../core/module-settings.js';
 import { policies } from '../core/policies.js';
 import { SERVICE_FIELDS, systemSettings } from '../core/system-settings.js';
@@ -78,7 +79,7 @@ const accountsSection: ConfigSection = {
   order: 10,
   hasSecrets: true,
   export({ userId, app }) {
-    const list = app.accounts.list(userId);
+    const list = app.accounts.list(userId).filter((a) => app.accounts.allowed(a));
     if (!list.length) return undefined;
     return {
       data: list.map((a) => ({ id: a.id, type: a.type, name: a.name, email: a.email, color: a.color, config: a.config, settings: a.settings, enabled: a.enabled, sort: a.sort })),
@@ -92,6 +93,7 @@ const accountsSection: ConfigSection = {
     rows.forEach((row, i) => {
       const label = `${row.name || row.email} (${row.type})`;
       if (!ctx.app.registry.getAccountType(row.type)) return ctx.warn(`${label}: Kontotyp hier nicht verfügbar – übersprungen`);
+      if (!ctx.app.accounts.allowed(row)) return ctx.warn(`${label}: aus deinem Netz nicht erreichbar – übersprungen`);
       if (!ctx.byAdmin && !policies.accountTypeAllowed(row.type)) return ctx.warn(`${label}: Kontotyp vom Administrator nicht freigegeben – übersprungen`);
       if (jsonBytes(row.config) > 64 * 1024 || jsonBytes(row.settings) > ACCOUNT_SETTINGS_MAX_BYTES) return ctx.warn(`${label}: Daten zu groß – übersprungen`);
       const sec = secrets[i] && typeof secrets[i] === 'object' && !Array.isArray(secrets[i]) ? (secrets[i] as Record<string, unknown>) : null;
@@ -534,6 +536,7 @@ export const coreConfigSections: ConfigSection[] = [
   servicesSection,
   policiesSection,
   modulesSection,
+  networkAccessSection,
   tenantsSection,
   groupsSection,
   rolesSection,

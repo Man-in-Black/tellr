@@ -6,6 +6,7 @@ import type { AdminModulesView, AdminModuleState } from '@tellr/shared';
 import { api, errorMessage } from '@/lib/api';
 import { Badge, Button, Card, CodeBox, Modal, PageHeader, Skeleton, Spinner, Switch, useConfirm } from '@/components/ui';
 import { HelpBox } from '@/features/settings/ui';
+import { ModuleNetworksCard } from './ModuleNetworksCard';
 
 export const modulesKey = ['admin', 'modules'] as const;
 
@@ -135,6 +136,8 @@ export function ModulesSection() {
         Module, die per <code className="font-mono">TELLR_MODULES</code> oder <code className="font-mono">TELLR_DISABLED_MODULES</code> festgelegt sind, lassen sich hier
         nicht ändern. Beim Abschalten bleiben die Daten eines Moduls erhalten.
       </p>
+
+      <ModuleNetworksCard />
 
       <Modal open={restarting} onClose={() => undefined} size="sm">
         <div className="flex flex-col items-center gap-3 py-4 text-center">

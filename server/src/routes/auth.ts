@@ -7,6 +7,7 @@ import { audit } from '../core/audit.js';
 import { randomId } from '../core/crypto.js';
 import { byNet } from '../core/ip.js';
 import { AppError, BadRequestError } from '../core/errors.js';
+import { MAIL, moduleAllowed } from '../core/module-access.js';
 import type { ModuleContext } from '../core/module.js';
 import { placesAvailable } from '../core/places.js';
 import { policies } from '../core/policies.js';
@@ -79,15 +80,34 @@ function checkSecondFactor(userId: string, code: string): 'totp' | 'recovery' | 
   return null;
 }
 
+/**
+ * Heikle Änderung mit dem zweiten Faktor freigeben (TOTP oder Wiederherstellungscode). Wer in Tellr keine 2FA
+ * eingerichtet hat – auch bei Anmeldung per SSO –, kann sie nicht vornehmen.
+ */
+export function confirmSecondFactor(req: FastifyRequest, code: string, context: string) {
+  const id = req.user.id;
+  if (!users.totp(id).enabled) {
+    throw new AppError(403, 'two_factor_required', 'Dafür ist die Zwei-Faktor-Authentifizierung nötig – bitte zuerst unter Profil → Sicherheit einrichten');
+  }
+  if (!code.trim()) throw new AppError(400, 'code_required', 'Bitte einen Code aus der Authenticator-App oder einen Wiederherstellungscode angeben');
+  reauthCodeGuard.assertNotLocked(id);
+  if (!checkSecondFactor(id, code)) {
+    reauthCodeGuard.fail(id);
+    audit.log('auth.2fa_failed', { req, details: { context } });
+    throw new AppError(400, 'invalid_code', 'Code ungültig');
+  }
+  reauthCodeGuard.reset(id);
+}
+
 /** Module, die Gäste nutzen dürfen */
 const GUEST_MODULES = new Set(['chat', 'meet', 'notifications']);
 /** Verbundene Chat-Dienste und Gast-Links für Anrufe gibt es für Gäste nicht */
 const GUEST_HIDDEN_FEATURES = new Set(['chatBridges', 'meetGuests']);
 
 /** Feature-Flags für Gäste: nur die der erlaubten Module, ohne verbundene Chat-Dienste */
-function guestFeatures(ctx: ModuleContext): Record<string, boolean> {
+function guestFeatures(ctx: ModuleContext, ip: string): Record<string, boolean> {
   const f: Record<string, boolean> = {};
-  for (const m of ctx.registry.listModules()) {
+  for (const m of ctx.registry.listModules(ip)) {
     if (!GUEST_MODULES.has(m.id)) continue;
     for (const feat of m.features ?? []) if (!GUEST_HIDDEN_FEATURES.has(feat)) f[feat] = true;
   }
@@ -107,9 +127,9 @@ export async function authRoutes(app: FastifyInstance, ctx: ModuleContext) {
       allowRegistration: p.allowRegistration,
       user,
       // Gäste: nur Chat, Anrufe und Benachrichtigungen (Server sperrt alles andere ohnehin)
-      modules: user?.isGuest ? ctx.registry.listModules().filter((m) => GUEST_MODULES.has(m.id)) : ctx.registry.listModules(),
-      accountTypes: user && !user.isGuest ? ctx.registry.listAccountTypes(user.id).filter((t) => policies.accountTypeAllowed(t.type)) : [],
-      features: user?.isGuest ? guestFeatures(ctx) : { ...ctx.registry.features(), ...(user && placesAvailable() ? { places: true } : {}) },
+      modules: user?.isGuest ? ctx.registry.listModules(req.ip).filter((m) => GUEST_MODULES.has(m.id)) : ctx.registry.listModules(req.ip),
+      accountTypes: user && !user.isGuest ? ctx.registry.listAccountTypes(user.id, req.ip).filter((t) => policies.accountTypeAllowed(t.type)) : [],
+      features: user?.isGuest ? guestFeatures(ctx, req.ip) : { ...ctx.registry.features(req.ip), mail: moduleAllowed(MAIL, req.ip), ...(user && placesAvailable() ? { places: true } : {}) },
       vapidPublicKey: (ctx.kv.get<string>('push', 'vapidPublicKey') ?? config.vapid.publicKey) || null,
       publicUrl: config.publicUrl,
       policies: {

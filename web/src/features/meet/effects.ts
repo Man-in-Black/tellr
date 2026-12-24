@@ -8,6 +8,7 @@
  */
 import { Track, type LocalVideoTrack, type Room } from 'livekit-client';
 import type { BackgroundProcessorWrapper } from '@livekit/track-processors';
+import { desktop } from '@/lib/desktop';
 import type { Enhancements } from './segmentation';
 
 export type { Enhancements };
@@ -469,6 +470,16 @@ export async function selectEnhancements(room: Room, e: Enhancements): Promise<v
   await ensureEffect(room);
 }
 
+/**
+ * Warum Effekte nicht gehen. Fehlt nur WebGL, liegt es meist nicht am Browser: Nach mehreren Abstürzen des
+ * GPU-Prozesses schaltet Chromium (auch Tellr Desktop) die Grafikbeschleunigung bis zum Neustart ab.
+ */
+function unsupportedReason(): string {
+  if (document.createElement('canvas').getContext('webgl2')) return 'Dieser Browser unterstützt keine Hintergrund-Effekte';
+  const app = desktop ? 'Tellr' : 'den Browser';
+  return `Die Grafikbeschleunigung (WebGL) ist nicht verfügbar. Bitte ${app} vollständig beenden und neu starten.`;
+}
+
 /** Gespeicherten bzw. angegebenen Effekt auf die laufende Kamera anwenden */
 export async function ensureEffect(room: Room, id: EffectId = savedEffect()): Promise<void> {
   const track = cameraTrack(room);
@@ -483,7 +494,7 @@ export async function ensureEffect(room: Room, id: EffectId = savedEffect()): Pr
     return;
   }
   const mod = await loadModule();
-  if (!mod.supportsBackgroundProcessors()) throw new Error('Dieser Browser unterstützt keine Hintergrund-Effekte');
+  if (!mod.supportsBackgroundProcessors()) throw new Error(unsupportedReason());
   const quality = savedQuality();
   // Anderes Modell: Prozessor neu aufbauen (das Modell lässt sich nicht im laufenden Betrieb tauschen)
   const transformer = current?.transformer as { quality?: EffectQuality } | undefined;

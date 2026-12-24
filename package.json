@@ -8,7 +8,7 @@
       "url": "https://github.com/Man-in-Black"
     }
   ],
-  "version": "1.36.0",
+  "version": "1.37.0",
   "description": "Tellr – modularer, selbst gehosteter Webmail-, Kalender-, Kontakte- und Aufgaben-Client",
   "workspaces": ["shared", "server", "web"],
   "scripts": {
@@ -17,6 +17,7 @@
     "dev:web": "npm run dev --workspace web",
     "build": "npm run build --workspace web && npm run build --workspace server",
     "typecheck": "npm run typecheck --workspace server && npm run typecheck --workspace web",
+    "check:gateway": "npm run check:gateway --workspace server",
     "start": "npm run start --workspace server"
   },
   "engines": { "node": ">=22.12" },

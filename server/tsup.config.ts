@@ -1,7 +1,8 @@
 import { defineConfig } from 'tsup';
 
 export default defineConfig({
-  entry: ['src/index.ts'],
+  // gateway: eigener Prozess für Externe (docker-compose.extern.yml), teilt keinen Code mit dem Server
+  entry: ['src/index.ts', 'src/gateway.ts'],
   format: ['esm'],
   target: 'node22',
   platform: 'node',

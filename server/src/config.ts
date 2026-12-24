@@ -246,8 +246,10 @@ function linkUrl(): string {
  */
 function trustProxy(): boolean | string[] | ((addr: string, hop: number) => boolean) {
   const v = env('TRUST_PROXY').trim();
-  if (!v) return ['loopback'];
-  if (v.toLowerCase() === 'false') return false;
+  // Gateway für Externe (docker-compose.extern.yml): eigenes internes Netz, meldet die geprüfte Client-IP
+  const gateway = list('GATEWAY_NET');
+  if (!v) return ['loopback', ...gateway];
+  if (v.toLowerCase() === 'false' || v === '0') return gateway.length ? gateway : false;
   if (v.toLowerCase() === 'true') return true;
   if (/^\d+$/.test(v)) {
     // Die ersten n Hops (vom Server aus gesehen) sind Proxys – wie Fastifys trustProxy: <Zahl>
@@ -257,7 +259,8 @@ function trustProxy(): boolean | string[] | ((addr: string, hop: number) => bool
   return v
     .split(',')
     .map((s) => s.trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    .concat(gateway);
 }
 
 export const config = {

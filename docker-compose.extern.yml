@@ -1,0 +1,56 @@
+# Gateway für Externe (optional): eigener Container vor Tellr für PUBLIC_LINK_URL. Er reicht nur die Seiten und
+# API-Aufrufe weiter, die Gäste brauchen (sichere Links, Terminbuchung, Anrufe, Chat) – zusätzlich zur Prüfung in Tellr.
+# Er hat keinen Zugriff auf Datenbank, .env oder Schlüssel und erreicht nur Tellr, nicht Meilisearch, Collabora & Co.
+# Voraussetzungen:
+#   - in der .env: PUBLIC_LINK_URL=https://link.example.com (README: „Eigene Adresse für Externe“)
+#   - Reverse Proxy/Tunnel: link.example.com → http://localhost:8081 (statt 8080), mit WebSocket-Weiterleitung
+# Starten:
+#   docker compose -f docker-compose.yml -f docker-compose.extern.yml up -d
+# (oder in der .env: COMPOSE_FILE=docker-compose.yml:docker-compose.extern.yml)
+# Zurück: Proxy wieder auf Port 8080 zeigen lassen – Tellr beantwortet die Adresse auch selbst.
+services:
+  tellr:
+    environment:
+      # Tellr glaubt dem Gateway die gemeldete Client-IP (Rate-Limits, Anmeldesperren, Audit-Log) – zusätzlich zu TRUST_PROXY
+      GATEWAY_NET: ${GATEWAY_SUBNET:-172.30.255.0/29}
+    networks:
+      - default
+      - extern
+
+  tellr-extern:
+    # Dasselbe Image wie Tellr, nur anderer Startbefehl (selbst gebaut: TELLR_IMAGE=tellr:local in der .env)
+    image: ${TELLR_IMAGE:-ghcr.io/man-in-black/tellr:${TELLR_VERSION:-latest}}
+    container_name: tellr-extern
+    command: ["node", "server/dist/gateway.js"]
+    restart: unless-stopped
+    depends_on:
+      - tellr
+    ports:
+      # Nur lokal, für den Reverse Proxy bzw. Tunnel auf dem Host. Direkt erreichbar dürfte sonst jeder seine IP fälschen.
+      - "127.0.0.1:${GATEWAY_PORT:-8081}:8080"
+    # Bewusst kein env_file: Das Gateway braucht keine Zugangsdaten
+    environment:
+      GATEWAY_UPSTREAM: http://tellr:8080
+      PUBLIC_LINK_URL: ${PUBLIC_LINK_URL:?PUBLIC_LINK_URL in der .env setzen (z. B. https://link.example.com)}
+      # Anzahl Proxys vor dem Gateway, die X-Forwarded-For ergänzen (cloudflared oder nginx auf dem Host: 1)
+      GATEWAY_PROXY_HOPS: ${GATEWAY_PROXY_HOPS:-1}
+    read_only: true
+    tmpfs:
+      - /data
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - eingang
+      - extern
+
+networks:
+  # Zwischen Gateway und Tellr, ohne Weg nach außen. Festes Netz, damit Tellr genau ihm vertrauen kann;
+  # bei Überschneidung mit einem vorhandenen Netz GATEWAY_SUBNET in der .env ändern.
+  extern:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${GATEWAY_SUBNET:-172.30.255.0/29}
+  # Nur für den veröffentlichten Port des Gateways
+  eingang:

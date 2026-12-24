@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import Fastify, { type FastifyError, type FastifyInstance, type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyContextConfig, type FastifyError, type FastifyInstance, type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
 import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
@@ -20,7 +20,7 @@ import { AccountService } from './core/accounts.js';
 import { getDb, kv, registerMigration, runMigrations } from './core/db.js';
 import { AppError, AuthError, HttpError, publicErrorMessage } from './core/errors.js';
 import { EventBus } from './core/events.js';
-import { isExternalHost } from './core/external-host.js';
+import { externalAllow, guestAllow, isExternalHost } from './core/external-host.js';
 import { byNet } from './core/ip.js';
 import { Hooks } from './core/hooks.js';
 import { MailService } from './core/mail-service.js';
@@ -205,7 +205,11 @@ const LARGE_BODY_ROUTES = new Set([
   'PATCH /api/calendar/accounts/:accountId/events',
 ]);
 
-export async function buildServer(): Promise<{ app: FastifyInstance; ctx: ModuleContext }> {
+/** Eine registrierte API-Route (für server/scripts/check-gateway.ts) */
+export type RouteInfo = { method: string; url: string; config?: FastifyContextConfig };
+
+/** onRoute: bekommt jede registrierte Route – damit gleicht scripts/check-gateway.ts die Freigabeliste des Gateways ab */
+export async function buildServer(onRoute?: (r: RouteInfo) => void): Promise<{ app: FastifyInstance; ctx: ModuleContext }> {
   const pretty = process.env.NODE_ENV !== 'production' && process.stdout.isTTY;
   const app = Fastify({
     logger: {
@@ -260,6 +264,12 @@ export async function buildServer(): Promise<{ app: FastifyInstance; ctx: Module
     const methods = Array.isArray(route.method) ? route.method : [route.method];
     if (methods.some((m) => LARGE_BODY_ROUTES.has(`${m} ${route.url}`))) route.bodyLimit = LARGE_BODY_LIMIT;
   });
+
+  if (onRoute) {
+    app.addHook('onRoute', (route) => {
+      for (const method of [route.method].flat()) onRoute({ method, url: route.url, config: route.config });
+    });
+  }
 
   /* ───────────── Module laden ───────────── */
   const registry = new Registry();
@@ -326,23 +336,10 @@ export async function buildServer(): Promise<{ app: FastifyInstance; ctx: Module
   const routePath = (req: FastifyRequest) => req.routeOptions.url ?? req.url;
   /** Erlaubte Pfade, solange 2FA-Einrichtung bzw. Passwortänderung erzwungen wird */
   const restrictedAllow = (url: string) => /^\/api\/(app(\?|$)|auth\/|profile(\?|$)|events|users\/[^/]+\/avatar)/.test(url);
-  /**
-   * Gäste (per Einladung) dürfen nur Chat, Anrufe, Profil/Sicherheit und die nötigen Grundfunktionen nutzen –
-   * kein Mail, Kalender, Kontakte, keine Konten, API-Tokens, Webhooks oder verbundenen Chat-Dienste.
-   */
-  const guestAllow = (url: string) =>
-    /^\/api\/(app(\?|$)|auth\/|events|settings(\?|$)|uploads|users\/[^/]+\/avatar|notifications\/|profile(\?|$|\/(avatar|sessions|export))|chat\/(?!connections|categories|ext\/)|meet\/(?!meetings|admin|c\/[^/]+\/guest-link|lobby\/))/.test(url);
   // meet/lobby/…: Anklopfende zulassen/abweisen nur für Mitglieder (wartende Gäste nutzen die öffentlichen Lobby-Routen)
   const guestCheck = (req: FastifyRequest) => {
     if (req.user.isGuest && !guestAllow(routePath(req))) throw new AppError(403, 'guest_forbidden', 'Für Gäste nicht verfügbar');
   };
-  /** Über die Adresse für Externe erreichbar? Öffentliche Routen nur mit `external`, angemeldete nur, soweit für Gäste erlaubt */
-  const externalAllow = (req: FastifyRequest) => {
-    const c = req.routeOptions.config;
-    if (c?.ownAuth) return false;
-    return c?.public ? !!c.external : guestAllow(routePath(req));
-  };
-
   /**
    * Einmal je Prozess warnen, wenn ein Reverse Proxy davorsitzt, dem Tellr nicht vertraut: Dann ist req.ip die
    * Adresse des Proxys, und Rate-Limits/Anmeldesperren je IP treffen alle Benutzer gemeinsam.
@@ -360,7 +357,7 @@ export async function buildServer(): Promise<{ app: FastifyInstance; ctx: Module
     // Adresse für Externe (PUBLIC_LINK_URL): nur freigegebene Routen, sonst 404 wie bei unbekannten (externalAllow).
     // Die Dateien der Web-Oberfläche sind frei – ohne API-Zugriff zeigt sie nur die Anmeldung für Gastkonten.
     const external = isExternalHost(req.headers);
-    if (external && routePath(req).startsWith('/api/') && !externalAllow(req)) {
+    if (external && routePath(req).startsWith('/api/') && !externalAllow(routePath(req), req.routeOptions.config)) {
       if (req.headers['content-length'] !== undefined || req.headers['transfer-encoding'] !== undefined) reply.header('Connection', 'close');
       return reply.status(404).send(notFound(req));
     }

@@ -175,6 +175,32 @@ Tellr neu starten und die neue Adresse testen. Erst **danach** sperren (Netze an
 
 Port 8080 darf nicht am Tunnel vorbei erreichbar sein, sonst greift die Sperre nicht.
 
+#### Gateway in einem eigenen Container (optional)
+
+Tellr prüft die Adresse für Externe selbst. Mit `docker-compose.extern.yml` kommt eine zweite, unabhängige Schranke davor:
+der Container `tellr-extern` (gleiches Image, anderer Startbefehl) reicht nur eine **feste Liste** von Seiten und
+API-Aufrufen an Tellr weiter. Er kennt weder Datenbank noch `.env` oder Schlüssel und erreicht im Docker-Netz nur Tellr.
+
+```
+link.example.com  → Proxy/Tunnel → tellr-extern (127.0.0.1:8081) → tellr
+tellr.example.com → Proxy/Tunnel ────────────────────────────────→ tellr
+```
+
+1. In der `.env` `PUBLIC_LINK_URL` und `COMPOSE_FILE=docker-compose.yml:docker-compose.extern.yml` setzen (weitere
+   Zusatzdateien mit `:` anhängen), dann `docker compose up -d`.
+2. `curl -H 'Host: link.example.com' http://127.0.0.1:8081/api/app` muss `"external":true` liefern,
+   `http://127.0.0.1:8081/api/users` „Nicht gefunden“.
+3. Im Proxy bzw. Tunnel den Hostnamen für Externe von Port 8080 auf **8081** umstellen (mit WebSockets).
+
+- **Zurück:** Hostnamen wieder auf 8080 zeigen lassen. Externe vorübergehend aussperren: `docker compose stop tellr-extern`.
+- **Client-IP:** Das Gateway übernimmt aus `X-Forwarded-For` den Eintrag des letzten Proxys (`GATEWAY_PROXY_HOPS=1`; bei zwei
+  hintereinander `2`) und meldet nur diese Adresse. Tellr vertraut dafür dem internen Netz `GATEWAY_SUBNET`
+  (Vorgabe `172.30.255.0/29`), `TRUST_PROXY` bleibt unverändert. Port 8081 nicht nach außen veröffentlichen.
+- **Grenzen:** Erlaubte Aufrufe verarbeitet weiterhin Tellr; steht Tellr, zeigt das Gateway „Gerade nicht erreichbar“.
+  Die Medien der Anrufe laufen wie bisher direkt zu LiveKit.
+- **Entwicklung:** Neue Gast-Routen gehören zusätzlich in `server/src/gateway.ts`; `npm run check:gateway` (auch in der CI)
+  meldet jede Abweichung.
+
 ## Einrichtungsassistent
 
 Neue Benutzer landen nach der ersten Anmeldung im **Einrichtungsassistenten** (`/onboarding`): Schritt für Schritt
@@ -984,6 +1010,7 @@ Alle Variablen mit Erklärung: [`.env.example`](.env.example). Die wichtigsten:
 | `BACKUP_DIR` | Ziel der lokalen Server-Sicherung (Vorgabe `DATA_DIR/backups`) |
 | `TEAMINBOX_RETENTION_DAYS` | Team-Posteingang: erledigte Einträge ohne Änderung nach so vielen Tagen entfernen (Vorgabe 365) |
 | `CHAT_BRIDGES` | `false` schaltet die Anbindung von Mattermost/Nextcloud Talk/Teams im Chat ab |
+| `GATEWAY_PORT` / `GATEWAY_SUBNET` / `GATEWAY_PROXY_HOPS` | Gateway für Externe (mit `docker-compose.extern.yml`): Port auf dem Host (Vorgabe 8081), internes Netz (Vorgabe `172.30.255.0/29`), Anzahl Proxys davor (Vorgabe 1) |
 | `TRUST_PROXY` | Vertrauenswürdige Reverse Proxys (leer = nur Loopback, `false` = keine, Zahl = Hops, oder Proxy-IPs/CIDR, z. B. Docker-Gateway `172.18.0.1`), siehe oben |
 | `ALLOW_REGISTRATION` | Selbstregistrierung erlauben |
 

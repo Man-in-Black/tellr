@@ -14,6 +14,7 @@ import {
   CalendarDays,
   ChevronDown,
   ChevronUp,
+  Copy,
   ExternalLink,
   FileCode,
   Flag,
@@ -50,6 +51,7 @@ import { MessageBody, isEncryptedMessage, mayLoadRemote, messageSrcDoc, useMailC
 import { hasRemoteContent } from './sanitize';
 import { safeDecodeURIComponent } from './mailto';
 import { MoveDialog } from './components/MoveDialog';
+import { CopyDialog } from './components/CopyDialog';
 import { useQueryClient } from '@tanstack/react-query';
 import { useIsMobile } from '@/lib/useIsMobile';
 import { SenderMenu } from '@/features/timeline/SenderMenu';
@@ -88,6 +90,7 @@ export function MessageView({
   const messageBanners = useExtensions('messageBanners');
   const [showDetails, setShowDetails] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
+  const [copyOpen, setCopyOpen] = useState(false);
   // Nachrichteninhalt hell/dunkel: folgt der Einstellung, je Nachricht von Hand umschaltbar
   const [contentTheme, setContentTheme] = useState<'light' | 'dark' | null>(null);
   const contentDark = useMailContentDark(contentTheme);
@@ -243,6 +246,9 @@ export function MessageView({
         </IconButton>
         <IconButton label="Verschieben" size="icon-sm" onClick={() => setMoveOpen(true)}>
           <FolderInput className="h-4 w-4" />
+        </IconButton>
+        <IconButton label="Kopieren nach …" size="icon-sm" onClick={() => setCopyOpen(true)}>
+          <Copy className="h-4 w-4" />
         </IconButton>
         <IconButton
           label={isJunk ? 'Kein Spam' : 'Spam'}
@@ -425,6 +431,7 @@ export function MessageView({
 
       {replyBar && !isDraft && <MobileReplyBar msgRef={msgRef} />}
 
+      <CopyDialog refs={copyOpen ? [ref] : null} onClose={() => setCopyOpen(false)} />
       <MoveDialog
         open={moveOpen}
         accountId={msgRef.accountId}

@@ -15,7 +15,7 @@ import type {
   ThreadQuery,
   ThreadResult,
 } from '@tellr/shared';
-import { api } from '@/lib/api';
+import { api, errorMessage } from '@/lib/api';
 import { browserTz } from '@/lib/queries';
 import { notifyOtherWindows } from '@/lib/events';
 
@@ -366,6 +366,43 @@ export async function moveMessages(qc: QueryClient, refs: MessageRef[], targetFo
     await Promise.all(
       groupRefs(refs).map((g) => api(`${acc(g.accountId)}/move`, { method: 'POST', body: { folderId: g.folderId, ids: g.ids, targetFolderId } })),
     );
+  } finally {
+    void qc.invalidateQueries({ queryKey: mailKeys.all });
+    notifyOtherWindows(mailKeys.all);
+  }
+}
+
+export interface CopyResult {
+  copied: number;
+  failed: number;
+  error?: string;
+}
+
+/**
+ * Kopieren, auch in ein anderes Konto. In kleinen Stücken nacheinander: Zwischen Postfächern überträgt der Server jede
+ * Nachricht einzeln, ein großer Aufruf liefe sonst in die Zeitgrenze eines Proxys.
+ */
+export async function copyMessages(qc: QueryClient, refs: MessageRef[], targetAccountId: string, targetFolderId: string): Promise<CopyResult> {
+  const res: CopyResult = { copied: 0, failed: 0 };
+  let firstError: unknown;
+  try {
+    for (const g of groupRefs(refs)) {
+      for (let i = 0; i < g.ids.length; i += 10) {
+        const ids = g.ids.slice(i, i + 10);
+        try {
+          const r = await api<CopyResult>(`${acc(g.accountId)}/copy`, { method: 'POST', body: { folderId: g.folderId, ids, targetAccountId, targetFolderId } });
+          res.copied += r.copied;
+          res.failed += r.failed;
+          res.error ??= r.error;
+        } catch (err) {
+          res.failed += ids.length;
+          res.error ??= errorMessage(err);
+          firstError ??= err;
+        }
+      }
+    }
+    if (!res.copied && firstError) throw firstError;
+    return res;
   } finally {
     void qc.invalidateQueries({ queryKey: mailKeys.all });
     notifyOtherWindows(mailKeys.all);

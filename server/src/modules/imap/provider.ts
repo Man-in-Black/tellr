@@ -20,7 +20,7 @@ import type {
 import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
 import { buildMime, parseRawMessage, type ParsedRaw } from '../../core/mime.js';
 import type { AccountContext } from '../../core/module.js';
-import type { BinaryContent, FolderChangeResult, MailProvider, PollResult, RawSendEnvelope, ResolvedOutgoingMessage } from '../../core/providers.js';
+import type { BinaryContent, FolderChangeResult, ImportMeta, MailProvider, PollResult, RawSendEnvelope, ResolvedOutgoingMessage } from '../../core/providers.js';
 import { imapOptions, smtpTransport, type ImapConfig, type ImapSecrets } from './config.js';
 import { ImapConnection, ImapIdleWatcher } from './connection.js';
 import {
@@ -634,6 +634,24 @@ export class ImapMailProvider implements MailProvider {
     const range = this.range(messageIds);
     await this.conn.withMailbox(folderId, (c) => c.messageMove(range, targetFolderId, { uid: true }));
     this.invalidateMessages(folderId, messageIds);
+  }
+
+  async copy(folderId: string, messageIds: string[], targetFolderId: string): Promise<boolean> {
+    const range = this.range(messageIds);
+    // imapflow meldet eine Ablehnung des Servers (NO) nur als false
+    const res = await this.conn.withMailbox(folderId, (c) => c.messageCopy(range, targetFolderId, { uid: true }));
+    if (!res) throw new AppError(502, 'copy_failed', 'Der Mailserver hat das Kopieren abgelehnt');
+    return true;
+  }
+
+  async importRaw(targetFolderId: string, raw: Buffer, meta: ImportMeta): Promise<void> {
+    const flags: string[] = [];
+    if (meta.seen) flags.push('\\Seen');
+    if (meta.flagged) flags.push('\\Flagged');
+    if (meta.answered) flags.push('\\Answered');
+    if (targetFolderId === (await this.getSpecialFolderId('drafts'))) flags.push('\\Draft');
+    const res = await this.conn.run((c) => c.append(targetFolderId, raw, flags, new Date(meta.date)));
+    if (!res) throw new AppError(502, 'copy_failed', 'Der Mailserver hat die Nachricht nicht angenommen');
   }
 
   async delete(folderId: string, messageIds: string[], permanent?: boolean): Promise<void> {

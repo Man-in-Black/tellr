@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { SERVER_RULE_LIMITS, type FolderRole, type MailFolder, type MessageSummary, type OutgoingMessage, type Paged, type ThreadResult } from '@tellr/shared';
-import { BadRequestError, NotFoundError } from '../core/errors.js';
+import { AppError, BadRequestError, NotFoundError } from '../core/errors.js';
 import type { AccountRecord, ModuleContext } from '../core/module.js';
 import type { FolderChangeResult, MailProvider } from '../core/providers.js';
 import type { MailMutation } from '../core/events.js';
@@ -64,6 +64,9 @@ const outgoingSchema = z.object({
 
 /** Höchstzahl Nachrichten je Ordner bei „Als gelesen markieren“ ohne anbietereigene Umsetzung */
 const READ_ALL_MAX = 10_000;
+
+/** Höchstzahl Nachrichten je Kopier-Aufruf (die Oberfläche teilt größere Mengen auf) */
+const COPY_MAX = 50;
 
 const idsSchema = z.object({ folderId: z.string(), ids: z.array(z.string()).min(1) });
 
@@ -523,6 +526,52 @@ export async function mailRoutes(app: FastifyInstance, ctx: ModuleContext) {
     await mail(req.user.id, req.params.accountId).move(body.folderId, body.ids, body.targetFolderId);
     mutated({ userId: req.user.id, accountId: req.params.accountId, folderId: body.folderId, ids: body.ids, action: 'move', targetFolderId: body.targetFolderId });
     return { ok: true };
+  });
+
+  /**
+   * Kopieren, auch in ein anderes Konto oder freigegebenes Postfach. Innerhalb eines Postfachs kopiert der Anbieter
+   * selbst; sonst wird jede Nachricht als Original (RFC822) geholt und im Ziel abgelegt – nacheinander, damit nie
+   * mehrere große Mails gleichzeitig im Speicher liegen. Teilerfolge meldet die Antwort (failed, error).
+   */
+  app.post<AccParams>('/api/mail/accounts/:accountId/copy', async (req) => {
+    const body = parse(
+      z.object({
+        folderId: z.string().min(1).max(2048),
+        ids: z.array(z.string().min(1).max(2048)).min(1).max(COPY_MAX),
+        targetAccountId: z.string().min(1).max(500).optional(),
+        targetFolderId: z.string().min(1).max(2048),
+      }),
+      req.body,
+    );
+    const { accountId } = req.params;
+    const targetAccountId = body.targetAccountId ?? accountId;
+    const source = mail(req.user.id, accountId);
+    const target = mail(req.user.id, targetAccountId);
+    if (accountId === targetAccountId && body.folderId === body.targetFolderId) throw new BadRequestError('Die Nachrichten liegen bereits in diesem Ordner');
+    let copied = 0;
+    let failed = 0;
+    let firstError: unknown;
+    if (accountId === targetAccountId && source.copy && (await source.copy(body.folderId, body.ids, body.targetFolderId))) {
+      copied = body.ids.length;
+    } else {
+      if (!target.importRaw) throw new BadRequestError('In dieses Konto können keine Nachrichten kopiert werden');
+      for (const id of body.ids) {
+        try {
+          const raw = await source.getRawMessage(body.folderId, id);
+          const { date, seen, flagged, answered } = await source.getMessage(body.folderId, id);
+          await target.importRaw(body.targetFolderId, raw, { date, seen, flagged, answered });
+          copied++;
+        } catch (err) {
+          req.log.info({ err, accountId, targetAccountId }, 'Nachricht kopieren fehlgeschlagen');
+          failed++;
+          firstError ??= err;
+        }
+      }
+    }
+    if (!copied) throw firstError;
+    mutated({ userId: req.user.id, accountId: targetAccountId, folderId: body.targetFolderId, ids: [], action: 'copy' });
+    ctx.bus.publish(req.user.id, { type: 'mail.changed', accountId: targetAccountId });
+    return { copied, failed, error: firstError instanceof AppError ? firstError.message : undefined };
   });
 
   /** Verschieben in einen Ordner mit Rolle (archive, junk, inbox …) */

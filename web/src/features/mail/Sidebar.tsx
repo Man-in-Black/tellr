@@ -14,6 +14,7 @@ import { qk, useFeature, useSettings, useUpdateSettings } from '@/lib/queries';
 import { cn } from '@/lib/utils';
 import { Button, ColorDot, Spinner, useConfirm, type MenuItem } from '@/components/ui';
 import { buildFolderTree, folderLabel, folderPath, mailKeys, markFoldersRead, moveMessages, pathId, type FolderNode, type ListView, type MessageRef } from './api';
+import { copyKey, copyWithToast, draggedMessages, inOtherMailbox } from './copy';
 import { unifiedInboxFolders, unifiedUnreadOf, useAllFolders, useMailAccounts } from './hooks';
 import { ContextMenu, PromptDialog } from './components/menus';
 import { FolderIcon } from './components/FolderIcon';
@@ -180,7 +181,11 @@ function useFavoriteFolders() {
   };
 }
 
-/** Per Drag & Drop abgelegte Nachrichten in einen Ordner verschieben */
+/** Würde das Ablegen hier kopieren? Mit Strg (Mac: Alt) immer, sonst bei Nachrichten aus anderen Postfächern */
+const dropCopies = (qc: QueryClient, e: DragEvent, accountId: string, folder: MailFolder) =>
+  copyKey(e) || draggedMessages().some((r) => inOtherMailbox(qc, r, accountId, folder));
+
+/** Per Drag & Drop abgelegte Nachrichten verschieben; mit Strg (Mac: Alt) und aus anderen Postfächern kopieren */
 async function dropMessages(qc: QueryClient, e: DragEvent, accountId: string, folder: MailFolder) {
   e.preventDefault();
   const raw = e.dataTransfer.getData(DRAG_MIME);
@@ -191,8 +196,11 @@ async function dropMessages(qc: QueryClient, e: DragEvent, accountId: string, fo
   } catch {
     return;
   }
-  const same = refs.filter((r) => r.accountId === accountId && r.folderId !== folder.id);
-  if (same.length < refs.length) toast.warning('Nachrichten können nur innerhalb desselben Kontos verschoben werden');
+  const todo = refs.filter((r) => r.accountId !== accountId || r.folderId !== folder.id);
+  const all = copyKey(e);
+  const copy = todo.filter((r) => all || inOtherMailbox(qc, r, accountId, folder));
+  const same = todo.filter((r) => !copy.includes(r));
+  if (copy.length) void copyWithToast(qc, copy, accountId, folder.id, folderLabel(folder));
   if (!same.length) return;
   try {
     await moveMessages(qc, same, folder.id);
@@ -489,6 +497,7 @@ function FavoritesSection({
                     });
                   }}
                   onDrop={(e) => void dropMessages(qc, e, account.id, folder)}
+                  dropCopies={(e) => dropCopies(qc, e, account.id, folder)}
                 />
               </FavoriteItem>
             );
@@ -770,6 +779,7 @@ function AccountSection({
           onOpen={() => f.selectable !== false && navigate(folderPath(account.id, f.id))}
           onContextMenu={(e) => folderMenu(e, f)}
           onDrop={(e) => void dropMessages(qc, e, account.id, f)}
+          dropCopies={(e) => dropCopies(qc, e, account.id, f)}
           onDragStart={
             // Standardordner (Posteingang, Gesendet …) bleiben, wo sie sind
             f.role === 'other'
@@ -922,6 +932,7 @@ function FolderRow({
   onOpen,
   onContextMenu,
   onDrop,
+  dropCopies,
   onDragStart,
   canDropFolder,
   onDropFolder,
@@ -944,6 +955,8 @@ function FolderRow({
   onOpen: () => void;
   onContextMenu: (e: ReactMouseEvent) => void;
   onDrop: (e: DragEvent) => void;
+  /** Nachrichten hier kopieren statt verschieben (Mauszeiger mit Plus) */
+  dropCopies: (e: DragEvent) => boolean;
   /** Gesetzt = Ordner lässt sich ziehen */
   onDragStart?: (e: DragEvent) => void;
   canDropFolder?: () => boolean;
@@ -965,7 +978,7 @@ function FolderRow({
         const types = e.dataTransfer.types;
         if ((selectable && types.includes(DRAG_MIME)) || (types.includes(FOLDER_MIME) && canDropFolder?.())) {
           e.preventDefault();
-          e.dataTransfer.dropEffect = 'move';
+          e.dataTransfer.dropEffect = types.includes(DRAG_MIME) && dropCopies(e) ? 'copy' : 'move';
           setOver(true);
         }
       }}

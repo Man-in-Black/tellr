@@ -56,6 +56,8 @@ import { deleteMessages, fetchMessage, mailKeys, moveMessages, moveToRole, refKe
 import { useMailActions } from './actions';
 import { DRAG_MIME } from './Sidebar';
 import { MoveDialog } from './components/MoveDialog';
+import { CopyDialog } from './components/CopyDialog';
+import { setDraggedMessages } from './copy';
 import { Highlighted } from './Highlight';
 import { SearchFilterChips, SearchFilterPanel, countSearchFilters } from './SearchFilters';
 import { PRIORITY_FILTER_LABELS, TriageBadge, TriagePendingBadge, conversationTriage, type PriorityFilter } from './components/TriageBadge';
@@ -163,6 +165,7 @@ export function MessageList(p: MessageListProps) {
   const [anchor, setAnchor] = useState<number | null>(null);
   // Verschieben-Dialog: Auswahl (Leiste) oder einzelne Zeile (Rechtsklick)
   const [moveRefs, setMoveRefs] = useState<MessageRef[] | null>(null);
+  const [copyRefs, setCopyRefs] = useState<MessageRef[] | null>(null);
   const ctx = useContextMenu();
   const actions = useMailActions();
   // Wiedervorlage und Regeln (Modul mailtools)
@@ -300,6 +303,7 @@ export function MessageList(p: MessageListProps) {
         { label: 'Archivieren', icon: <Archive />, onClick: () => void run(() => moveToRole(qc, selectedRefs, 'archive').then(clearSel), plural('archiviert')) },
         { label: 'Als Spam markieren', icon: <ShieldAlert />, onClick: () => void run(() => moveToRole(qc, selectedRefs, 'junk').then(clearSel), plural('als Spam verschoben')) },
         { label: 'Verschieben …', icon: <FolderInput />, disabled: !sameAccount, onClick: () => setMoveRefs(selectedRefs) },
+        { label: 'Kopieren nach …', icon: <Copy />, onClick: () => setCopyRefs(selectedRefs) },
         ...(p.triage ? [{ label: 'Mit KI einordnen', icon: <Sparkles />, disabled: !triageable(selectedItems).length, onClick: () => triageNow(triageable(selectedItems)) }] : []),
         ...(mailtools ? [{ label: 'Wiedervorlage …', icon: <AlarmClock />, hint: 'B', onClick: () => openSnoozeDialog(selectedItems) }] : []),
         { divider: true, label: '' },
@@ -339,6 +343,7 @@ export function MessageList(p: MessageListProps) {
       { label: 'Archivieren', icon: <Archive />, onClick: () => void run(() => moveToRole(qc, refs, 'archive'), 'Archiviert') },
       { label: 'Als Spam markieren', icon: <ShieldAlert />, onClick: () => void run(() => moveToRole(qc, refs, 'junk'), 'Als Spam verschoben') },
       { label: 'Verschieben …', icon: <FolderInput />, onClick: () => setMoveRefs(refs) },
+      { label: 'Kopieren nach …', icon: <Copy />, onClick: () => setCopyRefs(refs) },
       { divider: true, label: '' },
       ...(sender
         ? [
@@ -530,6 +535,9 @@ export function MessageList(p: MessageListProps) {
           <IconButton label="Verschieben" size="icon-sm" disabled={!sameAccount} onClick={() => setMoveRefs(selectedRefs)}>
             <FolderInput className="h-4 w-4" />
           </IconButton>
+          <IconButton label="Kopieren nach …" size="icon-sm" onClick={() => setCopyRefs(selectedRefs)}>
+            <Copy className="h-4 w-4" />
+          </IconButton>
           {p.triage && (
             <IconButton
               label="Mit KI einordnen"
@@ -685,6 +693,7 @@ export function MessageList(p: MessageListProps) {
         )}
       </div>
 
+      <CopyDialog refs={copyRefs} onClose={() => setCopyRefs(null)} />
       <MoveDialog
         open={!!moveRefs}
         accountId={moveRefs?.[0]?.accountId}
@@ -936,10 +945,13 @@ function noTextSelectOnDblClick(e: ReactMouseEvent) {
   if (e.detail > 1) e.preventDefault();
 }
 
-/** Drag & Drop in einen Ordner der Seitenleiste */
+/** Drag & Drop in einen Ordner der Seitenleiste: verschieben, mit Strg bzw. in ein anderes Postfach kopieren */
 function startDrag(e: ReactDragEvent, refs: MessageRef[], subject: string) {
   e.dataTransfer.setData(DRAG_MIME, JSON.stringify(refs));
-  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.effectAllowed = 'copyMove';
+  setDraggedMessages(refs);
+  // Am Fenster statt an der Zeile: Die Zeile kann beim Neuladen der Liste während des Ziehens verschwinden
+  window.addEventListener('dragend', () => setDraggedMessages([]), { once: true });
   const ghost = document.createElement('div');
   ghost.textContent = refs.length > 1 ? `${refs.length} Nachrichten` : subject || '(ohne Betreff)';
   ghost.style.cssText = 'position:absolute;top:-1000px;padding:4px 10px;border-radius:6px;background:#2563eb;color:#fff;font:13px sans-serif';

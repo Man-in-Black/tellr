@@ -87,6 +87,15 @@ export interface FolderChangeResult {
   moved: { from: string; to: string }[];
 }
 
+/** Eigenschaften einer Nachricht, die beim Kopieren in ein anderes Postfach erhalten bleiben */
+export interface ImportMeta {
+  /** Empfangszeit (ISO) */
+  date: string;
+  seen: boolean;
+  flagged: boolean;
+  answered?: boolean;
+}
+
 export interface MailProvider {
   listFolders(): Promise<FolderListResult>;
   listMessages(query: MessageListQuery): Promise<Paged<MessageSummary>>;
@@ -109,6 +118,13 @@ export interface MailProvider {
    */
   markFolderRead?(folderId: string): Promise<string[]>;
   move(folderId: string, messageIds: string[], targetFolderId: string): Promise<void>;
+  /**
+   * Optional: Nachrichten direkt beim Anbieter in einen Ordner desselben Kontos kopieren. false = geht so nicht
+   * (z. B. anderes Postfach) – dann überträgt der Kern die Nachrichten einzeln über importRaw().
+   */
+  copy?(folderId: string, messageIds: string[], targetFolderId: string): Promise<boolean>;
+  /** Optional: fertige RFC822-Nachricht in einem Ordner ablegen, ohne sie zu senden (Kopieren zwischen Postfächern) */
+  importRaw?(targetFolderId: string, raw: Buffer, meta: ImportMeta): Promise<void>;
   /** Standard: in Papierkorb verschieben; permanent = endgültig löschen */
   delete(folderId: string, messageIds: string[], permanent?: boolean): Promise<void>;
 

@@ -28,9 +28,9 @@ import type {
 } from '@tellr/shared';
 import { AppError, BadRequestError, NotFoundError, NotSupportedError } from '../../core/errors.js';
 import { apiFetch } from '../../core/http.js';
-import { referencedCids } from '../../core/mime.js';
+import { parseRawMessage, referencedCids } from '../../core/mime.js';
 import type { AccountContext } from '../../core/module.js';
-import type { BinaryContent, FolderChangeResult, MailProvider, PollResult, RawSendEnvelope, ResolvedOutgoingMessage } from '../../core/providers.js';
+import type { BinaryContent, FolderChangeResult, ImportMeta, MailProvider, PollResult, RawSendEnvelope, ResolvedOutgoingMessage } from '../../core/providers.js';
 import {
   assertDownloadSize,
   decId,
@@ -916,6 +916,84 @@ export class GraphMailProvider implements MailProvider {
         body: { destinationId: dst.id },
       })),
     );
+  }
+
+  async copy(folderId: string, messageIds: string[], targetFolderId: string): Promise<boolean> {
+    const src = decId(folderId);
+    const dst = decId(targetFolderId);
+    // Graph kopiert nur innerhalb eines Postfachs
+    if (src.mb !== dst.mb) return false;
+    await this.graph.batchOrThrow(
+      messageIds.map((id) => ({
+        method: 'POST' as const,
+        url: `${mbPath(src.mb)}/messages/${enc(id)}/copy`,
+        body: { destinationId: dst.id },
+      })),
+    );
+    return true;
+  }
+
+  /**
+   * Graph legt eine MIME-Quelle immer als Entwurf an, und das lässt sich nachträglich nicht ändern. Deshalb wird die
+   * Nachricht aus ihren Teilen neu angelegt und PidTagMessageFlags gleich beim Anlegen gesetzt. Signierte und
+   * verschlüsselte Mails würden dabei beschädigt → ablehnen statt still verändern.
+   */
+  async importRaw(targetFolderId: string, raw: Buffer, meta: ImportMeta): Promise<void> {
+    const { mb, id: folder } = decId(targetFolderId);
+    const { detail, attachments } = await parseRawMessage(raw);
+    if (/^(multipart\/(signed|encrypted)|application\/(x-)?pkcs7-mime)/i.test(detail.headers?.['content-type'] ?? '')) {
+      throw new BadRequestError('Signierte und verschlüsselte Nachrichten lassen sich nicht unverändert in ein anderes Microsoft-365-Postfach kopieren');
+    }
+    const msg: ResolvedOutgoingMessage = {
+      from: detail.from ?? { address: '' },
+      to: detail.to,
+      cc: detail.cc ?? [],
+      bcc: detail.bcc ?? [],
+      replyTo: detail.replyTo ?? [],
+      subject: detail.subject,
+      html: detail.html,
+      text: detail.text,
+      importance: detail.importance,
+      attachments: attachments.map((a) => ({
+        filename: a.info.filename,
+        contentType: a.info.contentType,
+        data: a.content,
+        inline: a.info.inline,
+        contentId: a.info.contentId,
+      })),
+    };
+    const isDraft = (await this.roleOf(mb, folder)) === 'drafts';
+    const props = [
+      // PidTagMessageFlags: 1 = gelesen, ohne „unsent“ (8) – sonst wäre die Kopie ein Entwurf
+      ...(isDraft ? [] : [{ id: 'Integer 0x0E07', value: '1' }]),
+      // PidTagMessageDeliveryTime / PidTagClientSubmitTime: ursprüngliche Zeit statt „jetzt“
+      { id: 'SystemTime 0x0E06', value: meta.date },
+      { id: 'SystemTime 0x0039', value: detail.date },
+      // PidTagInternetReferences / PidTagInReplyToId: Zuordnung zur Unterhaltung
+      ...(detail.references?.length ? [{ id: 'String 0x1039', value: detail.references.join(' ') }] : []),
+      ...(detail.inReplyTo ? [{ id: 'String 0x1042', value: detail.inReplyTo }] : []),
+    ];
+    const from = detail.from?.address ? recipient(detail.from) : undefined;
+    const small = attachments.reduce((s, a) => s + a.content.length, 0) * 1.37 < INLINE_ATTACHMENT_LIMIT;
+    const created = await this.graph.json<GMessage>(`${mbPath(mb)}/mailFolders/${enc(folder)}/messages`, {
+      method: 'POST',
+      body: {
+        ...this.buildMessage(msg, { attachments: small }),
+        ...(from ? { from, sender: from } : {}),
+        ...(detail.messageIdHeader ? { internetMessageId: detail.messageIdHeader } : {}),
+        isRead: meta.seen,
+        flag: { flagStatus: meta.flagged ? 'flagged' : 'notFlagged' },
+        singleValueExtendedProperties: props,
+      },
+    });
+    if (small) return;
+    try {
+      await this.addAttachments(mb, created.id, msg.attachments);
+    } catch (err) {
+      // Keine Kopie ohne ihre Anhänge stehen lassen
+      await this.graph.raw(`${mbPath(mb)}/messages/${enc(created.id)}`, { method: 'DELETE' }).catch(() => undefined);
+      throw err;
+    }
   }
 
   async delete(folderId: string, messageIds: string[], permanent?: boolean): Promise<void> {

@@ -11,7 +11,8 @@ export interface MailMutation {
   accountId: string;
   folderId: string;
   ids: string[];
-  action: 'flags' | 'move' | 'delete';
+  /** 'copy': accountId/folderId bezeichnen das Ziel, ids bleibt leer (die neuen IDs sind nicht bei jedem Anbieter bekannt) */
+  action: 'flags' | 'move' | 'copy' | 'delete';
   flags?: { seen?: boolean; flagged?: boolean };
   targetFolderId?: string;
 }

@@ -23,6 +23,7 @@ import { buildMime, parseRawMessage, smimeFromContentType } from '../../core/mim
 import type {
   BinaryContent,
   FolderChangeResult,
+  ImportMeta,
   MailProvider,
   PollResult,
   RawSendEnvelope,
@@ -479,6 +480,36 @@ export class GmailProvider implements MailProvider {
     const remove = keepSource ? [] : [folderId];
     if (targetFolderId === 'SPAM' && !remove.includes('INBOX')) remove.push('INBOX');
     await this.batchModify(messageIds, add, remove);
+  }
+
+  /** Gmail kennt keine Kopien im Postfach: Die Nachricht bekommt das Ziel-Label zusätzlich (wie bei Gmail selbst) */
+  async copy(folderId: string, messageIds: string[], targetFolderId: string): Promise<boolean> {
+    if (targetFolderId === 'SENT' || targetFolderId === 'DRAFT') throw new BadRequestError('Bei Gmail kann nicht in „Gesendet“ oder „Entwürfe“ kopiert werden');
+    // Papierkorb und Spam schließen andere Labels aus → dort nur als eigenständige Kopie
+    const exclusive = ['TRASH', 'SPAM'];
+    if (exclusive.includes(folderId) || exclusive.includes(targetFolderId)) return false;
+    await this.batchModify(messageIds, targetFolderId === ALL ? [] : [targetFolderId], []);
+    return true;
+  }
+
+  async importRaw(targetFolderId: string, raw: Buffer, meta: ImportMeta): Promise<void> {
+    if (targetFolderId === 'DRAFT') {
+      await this.postRaw('drafts', raw, {});
+      return;
+    }
+    const labelIds = [
+      ...(targetFolderId === ALL ? [] : [targetFolderId]),
+      ...(meta.seen ? [] : ['UNREAD']),
+      ...(meta.flagged && targetFolderId !== 'STARRED' ? ['STARRED'] : []),
+    ];
+    // insert legt nur ab (kein Versand, kein Spamfilter); Datum aus der Nachricht statt „jetzt“
+    const mp = multipartRelated({ labelIds }, raw, 'message/rfc822');
+    await this.g.json(gurl(`${UPLOAD_BASE}/messages`, { uploadType: 'multipart', internalDateSource: 'dateHeader' }), {
+      method: 'POST',
+      body: mp.body,
+      headers: { 'Content-Type': mp.contentType },
+      timeoutMs: 300_000,
+    });
   }
 
   async delete(folderId: string, messageIds: string[], permanent?: boolean): Promise<void> {

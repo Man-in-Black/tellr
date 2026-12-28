@@ -797,6 +797,10 @@ export class SearchIndexer {
       if (updates.length) await client.updateDocuments(INDEX_UID, updates);
       return;
     }
+    if (m.action === 'copy') {
+      this.requestHeadSync(m.accountId);
+      return;
+    }
     // Verschieben/Löschen: alte Einträge entfernen, Zielordner beim nächsten Lauf nachziehen
     await client.deleteIds(INDEX_UID, m.ids.map((id) => docId(m.accountId, m.folderId, id)));
     if (m.action === 'move') this.requestHeadSync(m.accountId);

@@ -10,7 +10,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Archive, ArrowLeft, ExternalLink, Flag, FolderInput, Mail, MailOpen, Paperclip, ShieldAlert, Trash2 } from 'lucide-react';
+import { Archive, ArrowLeft, Copy, ExternalLink, Flag, FolderInput, Mail, MailOpen, Paperclip, ShieldAlert, Trash2 } from 'lucide-react';
 import type { AccountInfo, FolderRole, MailFolder, MessageSummary } from '@tellr/shared';
 import { errorMessage } from '@/lib/api';
 import { cn, displayAddress, formatListDate } from '@/lib/utils';
@@ -24,6 +24,7 @@ import { MessageView, MobileReplyBar } from './MessageView';
 import { useIsMobile } from '@/lib/useIsMobile';
 import { SmimeIcon } from './SmimeIcon';
 import { MoveDialog } from './components/MoveDialog';
+import { CopyDialog } from './components/CopyDialog';
 import { FolderBadge } from './components/FolderBadge';
 import { TriageBadge, TriagePendingBadge, conversationTriage } from './components/TriageBadge';
 import { useTriagePending } from './triage-pending';
@@ -64,6 +65,7 @@ export function ConversationView({
   const triagePending = useTriagePending();
   const own = useOwnAddresses();
   const [moveOpen, setMoveOpen] = useState(false);
+  const [copyOpen, setCopyOpen] = useState(false);
   const mobile = useIsMobile();
   const accountId = conv.latest.accountId;
 
@@ -189,6 +191,9 @@ export function ConversationView({
         <IconButton label="Unterhaltung verschieben" size="icon-sm" onClick={() => setMoveOpen(true)}>
           <FolderInput className="h-4 w-4" />
         </IconButton>
+        <IconButton label="Unterhaltung kopieren nach …" size="icon-sm" onClick={() => setCopyOpen(true)}>
+          <Copy className="h-4 w-4" />
+        </IconButton>
         <IconButton
           label={isJunk ? 'Kein Spam' : 'Spam'}
           size="icon-sm"
@@ -282,6 +287,7 @@ export function ConversationView({
 
       {mobile && <MobileReplyBar msgRef={toRef(latest)} />}
 
+      <CopyDialog refs={copyOpen ? refs : null} onClose={() => setCopyOpen(false)} />
       <MoveDialog
         open={moveOpen}
         accountId={conv.latest.accountId}

@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Copy, Mail, MoreHorizontal, Palette, Pin, PinOff, Trash2 } from 'lucide-react';
+import { Copy, Mail, MessageSquare, MoreHorizontal, Palette, Pin, PinOff, Trash2 } from 'lucide-react';
 import type { Note, NoteColor, NoteInput } from '@tellr/shared';
 import { NOTE_COLORS } from '@tellr/shared';
 import { Dropdown, EmptyState, IconButton, Spinner, copyText, useConfirm, type MenuItem } from '@/components/ui';
@@ -15,6 +15,7 @@ import { RichEditor } from '@/components/editor/RichEditor';
 import { errorMessage } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { messageUrl } from '@/features/mail/links';
+import { noteChatPath } from './chat-note';
 import { NOTE_COLOR_INFO, applyNote, deleteNote, noteColorHex, removeNoteFromCache, updateNote, useNote } from './api';
 
 const SAVE_DELAY = 800;
@@ -175,9 +176,11 @@ export function NoteEditor({
     })),
   ];
   const r = n.mailRef;
+  const chat = n.chatRef;
   const moreItems: MenuItem[] = [
     ...(compact ? [{ label: 'Farbe …', icon: <Palette />, disabled: true }, ...colorItems, { divider: true, label: '' }] : []),
     ...(r ? [{ label: 'Zugehörige E-Mail öffnen', icon: <Mail />, onClick: () => navigate(messageUrl({ accountId: r.accountId, folderId: r.folderId, id: r.messageId })) }] : []),
+    ...(chat ? [{ label: 'Zugehörigen Chat öffnen', icon: <MessageSquare />, onClick: () => navigate(noteChatPath(chat)) }] : []),
     { label: 'Titel kopieren', icon: <Copy />, onClick: () => void copyText(latest.current.title || 'Notiz', 'Titel kopiert') },
     { divider: true, label: '' },
     { label: 'Löschen', icon: <Trash2 />, danger: true, onClick: () => void remove() },
@@ -245,6 +248,20 @@ export function NoteEditor({
             <span className="truncate">
               {r.subject || 'E-Mail'}
               {r.from ? ` · ${r.from}` : ''}
+            </span>
+          </button>
+        )}
+        {chat && (
+          <button
+            type="button"
+            onClick={() => navigate(noteChatPath(chat))}
+            className={cn('mt-1 flex min-w-0 items-center gap-1.5 self-start text-xs text-muted hover:text-primary', compact ? 'mx-3' : 'mx-4 md:mx-6')}
+            title="Chat öffnen"
+          >
+            <MessageSquare className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              {chat.title || 'Chat'}
+              {chat.from && chat.from !== chat.title ? ` · ${chat.from}` : ''}
             </span>
           </button>
         )}

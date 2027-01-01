@@ -1,6 +1,6 @@
 /**
  * Notizen: formatierte Notizen direkt in der Tellr-Datenbank (Titel, HTML aus dem Editor,
- * Anheften, Farbe, Verweis auf die Ursprungs-Mail). Volltextsuche über Titel und Klartext.
+ * Anheften, Farbe, Verweis auf die Ursprungs-Mail bzw. den Ursprungs-Chat). Volltextsuche über Titel und Klartext.
  *
  * Der Inhalt wird nur im TipTap-Editor dargestellt (festes Schema, keine Skripte/Handler) –
  * er wird deshalb hier nicht bereinigt, aber in der Größe begrenzt.
@@ -9,7 +9,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { NOTE_COLORS, type Note, type NoteColor, type NoteInput, type NoteSummary, type TaskMailRef } from '@tellr/shared';
+import { NOTE_COLORS, type Note, type NoteChatRef, type NoteColor, type NoteInput, type NoteSummary, type TaskMailRef } from '@tellr/shared';
 import type { DB } from '../../core/db.js';
 import { AppError, BadRequestError, NotFoundError } from '../../core/errors.js';
 import { defineModule } from '../../core/module.js';
@@ -48,6 +48,10 @@ const migrations = [
       CREATE INDEX notes_user ON notes(user_id, pinned, updated_at);
     `,
   },
+  {
+    id: 'notes-002-chat',
+    sql: `ALTER TABLE notes ADD COLUMN chat_ref_json TEXT;`,
+  },
 ];
 
 interface NoteRow {
@@ -58,6 +62,7 @@ interface NoteRow {
   pinned: number;
   color: string | null;
   mail_ref_json: string | null;
+  chat_ref_json: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -84,10 +89,10 @@ export function htmlToText(html: string): string {
     .slice(0, MAX_TEXT);
 }
 
-function parseMailRef(json: string | null): TaskMailRef | null {
+function parseRef<T>(json: string | null): T | null {
   if (!json) return null;
   try {
-    return JSON.parse(json) as TaskMailRef;
+    return JSON.parse(json) as T;
   } catch {
     return null;
   }
@@ -101,7 +106,8 @@ function toSummary(r: NoteRow): NoteSummary {
     excerpt: flat.length > EXCERPT ? `${flat.slice(0, EXCERPT).trimEnd()} …` : flat,
     pinned: !!r.pinned,
     color: NOTE_COLORS.includes(r.color as NoteColor) ? (r.color as NoteColor) : null,
-    mailRef: parseMailRef(r.mail_ref_json),
+    mailRef: parseRef<TaskMailRef>(r.mail_ref_json),
+    chatRef: parseRef<NoteChatRef>(r.chat_ref_json),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -129,7 +135,7 @@ class NotesStore {
     const where = terms.map(() => `AND (lower(title) LIKE ? ESCAPE '\\' OR lower(text) LIKE ? ESCAPE '\\')`).join(' ');
     const rows = this.db
       .prepare(
-        `SELECT id, title, text, pinned, color, mail_ref_json, created_at, updated_at FROM notes
+        `SELECT id, title, text, pinned, color, mail_ref_json, chat_ref_json, created_at, updated_at FROM notes
          WHERE user_id = ? ${where} ORDER BY pinned DESC, updated_at DESC LIMIT ${terms.length ? 200 : MAX_NOTES}`,
       )
       .all(this.userId, ...terms.flatMap((t) => [likeTerm(t), likeTerm(t)])) as NoteRow[];
@@ -161,7 +167,7 @@ class NotesStore {
     const id = randomUUID();
     const content = input.content ?? '';
     this.db
-      .prepare('INSERT INTO notes (id, user_id, title, content, text, pinned, color, mail_ref_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .prepare('INSERT INTO notes (id, user_id, title, content, text, pinned, color, mail_ref_json, chat_ref_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(
         id,
         this.userId,
@@ -171,6 +177,7 @@ class NotesStore {
         input.pinned ? 1 : 0,
         input.color ?? null,
         input.mailRef ? JSON.stringify(input.mailRef) : null,
+        input.chatRef ? JSON.stringify(input.chatRef) : null,
       );
     return this.get(id);
   }
@@ -195,6 +202,7 @@ class NotesStore {
     if (input.pinned !== undefined) set('pinned', input.pinned ? 1 : 0);
     if (input.color !== undefined) set('color', input.color);
     if (input.mailRef !== undefined) set('mail_ref_json', input.mailRef ? JSON.stringify(input.mailRef) : null);
+    if (input.chatRef !== undefined) set('chat_ref_json', input.chatRef ? JSON.stringify(input.chatRef) : null);
     if (sets.length) {
       // Anheften/Farbe ändern die Reihenfolge „zuletzt bearbeitet“ nicht
       if (input.title !== undefined || input.content !== undefined) sets.push(`updated_at = ${NOW}`);
@@ -229,7 +237,7 @@ function notesFor(db: DB, userId: string, q: TimelineQuery): NoteSummary[] {
   if (!conds.length) return [];
   const rows = db
     .prepare(
-      `SELECT id, title, text, pinned, color, mail_ref_json, created_at, updated_at FROM notes
+      `SELECT id, title, text, pinned, color, mail_ref_json, chat_ref_json, created_at, updated_at FROM notes
        WHERE user_id = ? AND (${conds.join(' OR ')}) ORDER BY updated_at DESC LIMIT ?`,
     )
     .all(userId, ...args, Math.min(q.limit, 200)) as NoteRow[];
@@ -246,12 +254,24 @@ const mailRef = z
   })
   .nullable();
 
+const chatRef = z
+  .object({
+    conversationId: z.string().min(1).max(2000),
+    messageId: z.string().min(1).max(2000).optional(),
+    seq: z.number().int().nonnegative().optional(),
+    threadId: z.string().min(1).max(2000).optional(),
+    title: z.string().max(500).optional(),
+    from: z.string().max(500).optional(),
+  })
+  .nullable();
+
 const noteInput = z.object({
   title: z.string().max(500).optional(),
   content: z.string().max(MAX_CONTENT, 'Notiz ist zu groß (Bilder verkleinern)').optional(),
   pinned: z.boolean().optional(),
   color: z.enum(NOTE_COLORS).nullable().optional(),
   mailRef: mailRef.optional(),
+  chatRef: chatRef.optional(),
   /** Browser-Tab, der die Änderung auslöst – bekommt das Ereignis nicht als fremde Änderung */
   clientId: z.string().max(100).optional(),
 });
@@ -262,7 +282,7 @@ const BODY_LIMIT = MAX_CONTENT * 1.5 + 64 * 1024;
 export default defineModule({
   id: 'notes',
   name: 'Notizen',
-  description: 'Formatierte Notizen in Tellr, anheften, farbig markieren, durchsuchen; Notizen aus E-Mails',
+  description: 'Formatierte Notizen in Tellr, anheften, farbig markieren, durchsuchen; Notizen aus E-Mails und Chats',
   features: ['notes'],
   migrations,
 
@@ -277,7 +297,7 @@ export default defineModule({
           type: 'note' as const,
           at: n.createdAt,
           title: n.title || n.excerpt.slice(0, 80) || '(Ohne Titel)',
-          subtitle: n.mailRef?.subject ? `zur E-Mail „${n.mailRef.subject}“` : n.title ? n.excerpt.slice(0, 120) || null : null,
+          subtitle: n.mailRef?.subject ? `zur E-Mail „${n.mailRef.subject}“` : n.chatRef?.title ? `aus dem Chat „${n.chatRef.title}“` : n.title ? n.excerpt.slice(0, 120) || null : null,
           link: `/notes?id=${encodeURIComponent(n.id)}`,
         }));
       },

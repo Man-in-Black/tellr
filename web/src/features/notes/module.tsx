@@ -1,6 +1,6 @@
 /**
  * Notizen: eigener Bereich, Panel in der Seitenleiste rechts, zentrale Suche,
- * „Als Notiz speichern“ an E-Mails und Abgleich über Server-Ereignisse.
+ * „Als Notiz speichern“ an E-Mails und im Chat (chat-note.tsx, eingebunden in features/chat) und Abgleich über Server-Ereignisse.
  */
 import { lazy, Suspense } from 'react';
 import { useQueryClient } from '@tanstack/react-query';

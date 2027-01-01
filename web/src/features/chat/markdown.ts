@@ -246,6 +246,68 @@ export function markdownToHtml(md: string): string {
     .join('');
 }
 
+/* ───────────────────────────── Markdown → Notiz ───────────────────────────── */
+
+function plainInline(nodes: Inline[]): string {
+  return nodes
+    .map((n) => {
+      switch (n.t) {
+        case 'text':
+          return esc(n.v);
+        case 'ref':
+          return plainInline(n.c);
+        case 'code':
+          return `<code>${esc(n.v)}</code>`;
+        case 'bold':
+          return `<strong>${plainInline(n.c)}</strong>`;
+        case 'italic':
+          return `<em>${plainInline(n.c)}</em>`;
+        case 'strike':
+          return `<s>${plainInline(n.c)}</s>`;
+        case 'link':
+          return `<a href="${esc(n.href)}">${plainInline(n.c)}</a>`;
+      }
+    })
+    .join('');
+}
+
+const linesToBlock = (lines: Line[]) => {
+  const html = lines.map(plainInline).join('<br>').replace(/^(?:\s*<br>)+|(?:<br>\s*)+$/g, '');
+  return html.trim() ? `<p>${html}</p>` : '';
+};
+const noteItem = (item: Line[]) => `<li><p>${item.map(plainInline).join('<br>')}</p></li>`;
+
+/**
+ * Für Notizen: fertig dargestellt statt als Markdown-Quelltext (anders als markdownToHtml auch Überschriften,
+ * Trennlinien und Tabellen), zusammenhängende Zeilen bleiben ein Absatz.
+ */
+export function markdownToNoteHtml(md: string): string {
+  return parseMarkdown(md)
+    .map((b) => {
+      switch (b.t) {
+        case 'p':
+          return linesToBlock(b.lines);
+        case 'code':
+          return `<pre><code>${esc(b.v)}</code></pre>`;
+        case 'quote':
+          return `<blockquote>${linesToBlock(b.lines) || '<p></p>'}</blockquote>`;
+        case 'ul':
+          return `<ul>${b.items.map(noteItem).join('')}</ul>`;
+        case 'ol':
+          return `<ol${b.start !== 1 ? ` start="${b.start}"` : ''}>${b.items.map(noteItem).join('')}</ol>`;
+        case 'h':
+          return `<h3>${plainInline(b.line)}</h3>`;
+        case 'hr':
+          return '<hr>';
+        case 'table': {
+          const row = (cells: Line[], tag: 'th' | 'td') => `<tr>${cells.map((c) => `<${tag}><p>${plainInline(c)}</p></${tag}>`).join('')}</tr>`;
+          return `<table><tbody>${row(b.head, 'th')}${b.rows.map((r) => row(r, 'td')).join('')}</tbody></table>`;
+        }
+      }
+    })
+    .join('');
+}
+
 /* ───────────────────────────── Editor → Markdown ───────────────────────────── */
 
 type Mark = NonNullable<JSONContent['marks']>[number];

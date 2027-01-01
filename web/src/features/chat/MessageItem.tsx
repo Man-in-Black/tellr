@@ -2,7 +2,7 @@ import { memo, useState, type ReactNode } from 'react';
 import { format } from 'date-fns';
 import { de } from 'date-fns/locale';
 import { toast } from 'sonner';
-import { Check, CheckCheck, Copy, CornerDownRight, Download, File as FileIcon, Flag, Image as ImageIcon, ListPlus, MessageSquareText, MoreHorizontal, Pencil, Phone, PhoneOff, Reply, SmilePlus, Trash2 } from 'lucide-react';
+import { Check, CheckCheck, Copy, CornerDownRight, Download, File as FileIcon, Flag, Image as ImageIcon, ListPlus, MessageSquareText, MoreHorizontal, NotebookPen, NotebookText, Pencil, Phone, PhoneOff, Reply, SmilePlus, Trash2 } from 'lucide-react';
 import { CHAT_QUICK_REACTIONS, type ChatAttachment, type ChatCapabilities, type ChatCard, type ChatMessage, type ChatUser, type Task } from '@tellr/shared';
 import { Modal, copyImage, useContextMenu, type MenuItem } from '@/components/ui';
 import { ZoomableImage } from '@/components/ZoomableImage';
@@ -46,6 +46,8 @@ export interface MessageItemProps {
   onFlag?(m: ChatMessage): void;
   /** Aufgabe aus der Nachricht: Vorlage (ein Klick) oder null = Dialog */
   onTask?(m: ChatMessage, preset: ChatTaskPreset | null): void;
+  /** Als Notiz speichern: nur diese Nachricht oder alles ab hier */
+  onNote?(m: ChatMessage, scope: 'message' | 'from'): void;
   /** Offene Aufgaben, die an dieser Nachricht hängen */
   tasks?: Task[];
   /** Thread der Nachricht öffnen („Im Thread antworten“, „N Antworten“) */
@@ -157,6 +159,13 @@ function MessageItemImpl(p: MessageItemProps) {
           { divider: true as const },
           ...CHAT_TASK_PRESETS.slice(0, 3).map((t) => ({ label: `Aufgabe: ${t.label} (${t.hint})`, icon: t.icon, onClick: () => p.onTask!(m, t.id) })),
           { label: 'Aufgabe anlegen …', icon: <ListPlus />, onClick: () => p.onTask!(m, null) },
+        ]
+      : []),
+    ...(p.onNote
+      ? [
+          { divider: true as const },
+          { label: 'Als Notiz speichern', icon: <NotebookPen />, onClick: () => p.onNote!(m, 'message') },
+          ...(p.inThread || m.threadRootId ? [] : [{ label: 'Ab hier als Notiz speichern', icon: <NotebookText />, onClick: () => p.onNote!(m, 'from') }]),
         ]
       : []),
     ...(canDelete ? [{ divider: true as const }, { label: 'Löschen', icon: <Trash2 />, danger: true, onClick: () => p.onDelete(m) }] : []),

@@ -9,13 +9,14 @@ import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { format, isThisYear, isToday } from 'date-fns';
 import { de } from 'date-fns/locale';
-import { ArrowLeft, Copy, Mail, NotebookPen, Pin, PinOff, Plus, Search, StickyNote, Trash2, X } from 'lucide-react';
+import { ArrowLeft, Copy, Mail, MessageSquare, NotebookPen, Pin, PinOff, Plus, Search, StickyNote, Trash2, X } from 'lucide-react';
 import type { NoteSummary } from '@tellr/shared';
 import { Button, EmptyState, IconButton, Spinner, copyText, useConfirm, useContextMenu, type MenuItem } from '@/components/ui';
 import { errorMessage } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { useIsMobile } from '@/lib/useIsMobile';
 import { messageUrl } from '@/features/mail/links';
+import { noteChatPath } from './chat-note';
 import { NoteEditor } from './NoteEditor';
 import { applyNote, createNote, deleteNote, noteColorHex, noteTitle, removeNoteFromCache, updateNote, useNotes } from './api';
 
@@ -84,9 +85,11 @@ export default function NotesPage() {
 
   const menu = (n: NoteSummary): MenuItem[] => {
     const r = n.mailRef;
+    const chat = n.chatRef;
     return [
       { label: n.pinned ? 'Lösen' : 'Anheften', icon: n.pinned ? <PinOff /> : <Pin />, onClick: () => void togglePin(n) },
       ...(r ? [{ label: 'Zugehörige E-Mail öffnen', icon: <Mail />, onClick: () => navigate(messageUrl({ accountId: r.accountId, folderId: r.folderId, id: r.messageId })) }] : []),
+      ...(chat ? [{ label: 'Zugehörigen Chat öffnen', icon: <MessageSquare />, onClick: () => navigate(noteChatPath(chat)) }] : []),
       { label: 'Titel kopieren', icon: <Copy />, onClick: () => void copyText(noteTitle(n), 'Titel kopiert') },
       { divider: true, label: '' },
       { label: 'Löschen', icon: <Trash2 />, danger: true, onClick: () => void remove(n) },
@@ -222,6 +225,12 @@ export function NoteRow({
           <span className="flex min-w-0 items-center gap-1 text-xs text-subtle">
             <Mail className="h-3 w-3 shrink-0" />
             <span className="truncate">{n.mailRef.from ?? n.mailRef.subject ?? 'E-Mail'}</span>
+          </span>
+        )}
+        {n.chatRef && (
+          <span className="flex min-w-0 items-center gap-1 text-xs text-subtle">
+            <MessageSquare className="h-3 w-3 shrink-0" />
+            <span className="truncate">{n.chatRef.title ?? 'Chat'}</span>
           </span>
         )}
       </button>

@@ -67,6 +67,7 @@ import { FolderBadge } from './components/FolderBadge';
 import { ListRowBadges, ListToolbarExtensions } from './list-extensions';
 import type { MessageListToolbarProps } from './extension-types';
 import { TaskHint, NO_TASKS } from '@/features/tasks/linked-tasks';
+import { useMailNoteMenu } from '@/features/notes/MailNoteAction';
 import { mailTaskKey, useMailTaskIndex, useMailTaskMenu } from '@/features/tasks/mail-tasks';
 import { openSnoozeDialog } from '@/features/mailtools/dialogs';
 import { ruleFromMessage } from '@/features/mailtools/MessageActions';
@@ -158,10 +159,12 @@ export function MessageList(p: MessageListProps) {
   // Offene Tellr-Aufgaben zu Mails (Hinweis in der Zeile)
   const mailTasks = useMailTaskIndex().byMessage;
   // Rechtsklick: Aufgaben-Vorlagen (Dialog lädt die ganze Mail, damit der Text übernommen werden kann)
-  const taskMenu = useMailTaskMenu((m) => {
+  const loadDetail = (m: MessageSummary) => {
     const ref = toRef(m);
     return qc.fetchQuery({ queryKey: mailKeys.message(ref.accountId, ref.folderId, ref.id), queryFn: () => fetchMessage(ref) });
-  });
+  };
+  const taskMenu = useMailTaskMenu(loadDetail);
+  const noteMenu = useMailNoteMenu(loadDetail);
   const [anchor, setAnchor] = useState<number | null>(null);
   // Verschieben-Dialog: Auswahl (Leiste) oder einzelne Zeile (Rechtsklick)
   const [moveRefs, setMoveRefs] = useState<MessageRef[] | null>(null);
@@ -339,6 +342,7 @@ export function MessageList(p: MessageListProps) {
         : []),
       { divider: true, label: '' },
       ...taskMenu.items(m),
+      ...noteMenu.items(m),
       { divider: true, label: '' },
       { label: 'Archivieren', icon: <Archive />, onClick: () => void run(() => moveToRole(qc, refs, 'archive'), 'Archiviert') },
       { label: 'Als Spam markieren', icon: <ShieldAlert />, onClick: () => void run(() => moveToRole(qc, refs, 'junk'), 'Als Spam verschoben') },
@@ -707,6 +711,7 @@ export function MessageList(p: MessageListProps) {
       />
       {ctx.menu}
       {taskMenu.dialog}
+      {noteMenu.dialog}
     </div>
   );
 }

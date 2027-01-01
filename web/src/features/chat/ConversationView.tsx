@@ -1,13 +1,14 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ArrowDown, ArrowLeft, Bell, BellOff, ExternalLink, Flag, Info, Phone, Search, Star, Upload, Video, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, Bell, BellOff, ExternalLink, Flag, Info, NotebookPen, Phone, Search, Star, Upload, Video, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import type { ChatCall, ChatConversation, ChatConversationPrefs, ChatMessage, ChatUser } from '@tellr/shared';
 import { useFeature } from '@/lib/queries';
 import { GuestBadge } from '@/components/GuestBadge';
 import { joinCall, useActiveCall } from '@/features/meet/store';
-import { Button, IconButton, Spinner, useConfirm } from '@/components/ui';
+import { CHAT_NOTE_PERIODS, useChatNotes } from '@/features/notes/chat-note';
+import { Button, Dropdown, IconButton, Spinner, useConfirm } from '@/components/ui';
 import { errorMessage } from '@/lib/api';
 import { cn, openExternal, safeHttpUrl } from '@/lib/utils';
 import {
@@ -413,6 +414,7 @@ export function ConversationView({
   /* ───────────── Anzeige ───────────── */
   const title = conversationTitle(c, me, users);
   titleRef.current = title;
+  const notes = useChatNotes(c, title, users);
   const guestPeer = conversationGuest(c, me, users);
   const other = c.kind === 'direct' ? users.get(otherMember(c, me) ?? '') : undefined;
   const typingIds = useTyping(c.id).filter((id) => id !== me);
@@ -547,6 +549,20 @@ export function ConversationView({
               </IconButton>
             </>
           )}
+          {/* In sehr schmalen Ansichten nur über das Menü der Nachrichten („Ab hier als Notiz speichern“) */}
+          {notes && !onClose && (
+            <div className="hidden @lg:block">
+              <Dropdown
+                align="right"
+                trigger={
+                  <IconButton label="Chat als Notiz speichern" disabled={notes.busy}>
+                    {notes.busy ? <Spinner className="h-[18px] w-[18px]" /> : <NotebookPen className="h-[18px] w-[18px]" />}
+                  </IconButton>
+                }
+                items={[{ label: 'Als Notiz speichern:', disabled: true }, ...CHAT_NOTE_PERIODS.map((p) => ({ label: p.label, onClick: () => void notes.savePeriod(p.id) }))]}
+              />
+            </div>
+          )}
           <IconButton label={c.muted ? 'Benachrichtigungen einschalten' : 'Stummschalten'} onClick={() => void setPrefs({ muted: !c.muted })} className={cn(c.muted && 'text-warning')}>
             {c.muted ? <BellOff className="h-[18px] w-[18px]" /> : <Bell className="h-[18px] w-[18px]" />}
           </IconButton>
@@ -662,6 +678,7 @@ export function ConversationView({
                             onJoinCall={tellrCall && meet ? onJoinCall : undefined}
                             onFlag={onFlag}
                             onTask={guest ? undefined : onTask}
+                            onNote={notes?.saveMessage}
                             tasks={tasksOf(taskIndex.byMessage, m.id)}
                             onThread={caps.threads ? onThread : undefined}
                             memberIds={memberIds}
@@ -739,6 +756,7 @@ export function ConversationView({
           onReact={onReact}
           onFlag={onFlag}
           onTask={guest ? undefined : onTask}
+          notes={notes}
         />
       )}
     </div>

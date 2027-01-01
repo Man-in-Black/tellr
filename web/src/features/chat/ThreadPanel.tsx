@@ -5,9 +5,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Bell, BellOff, X } from 'lucide-react';
+import { Bell, BellOff, NotebookPen, X } from 'lucide-react';
 import type { ChatCapabilities, ChatConversation, ChatMessage, ChatUser } from '@tellr/shared';
 import { IconButton, Spinner } from '@/components/ui';
+import type { useChatNotes } from '@/features/notes/chat-note';
 import { errorMessage } from '@/lib/api';
 import { activeChat, chatApi, chatKeys, upsertMessage, useThread } from './api';
 import type { ChatTaskPreset } from './chat-tasks';
@@ -29,6 +30,7 @@ export function ThreadPanel({
   onReact,
   onFlag,
   onTask,
+  notes,
 }: {
   rootId: string;
   conversation: ChatConversation;
@@ -42,6 +44,8 @@ export function ThreadPanel({
   onReact(m: ChatMessage, emoji: string): void;
   onFlag(m: ChatMessage): void;
   onTask?(m: ChatMessage, preset: ChatTaskPreset | null): void;
+  /** Als Notiz speichern (null = keine Notizen verfügbar) */
+  notes: ReturnType<typeof useChatNotes>;
 }) {
   const qc = useQueryClient();
   const q = useThread(rootId);
@@ -135,6 +139,11 @@ export function ThreadPanel({
             {following ? <Bell className="h-[18px] w-[18px]" /> : <BellOff className="h-[18px] w-[18px]" />}
           </IconButton>
         )}
+        {root && notes && (
+          <IconButton label="Thread als Notiz speichern" disabled={notes.busy} onClick={() => void notes.saveThread(realRoot)}>
+            {notes.busy ? <Spinner className="h-[18px] w-[18px]" /> : <NotebookPen className="h-[18px] w-[18px]" />}
+          </IconButton>
+        )}
         <IconButton label="Thread schließen" onClick={onClose}>
           <X className="h-[18px] w-[18px]" />
         </IconButton>
@@ -174,6 +183,7 @@ export function ThreadPanel({
               onMediaLoad={onMediaLoad}
               onFlag={onFlag}
               onTask={onTask}
+              onNote={notes?.saveMessage}
             />
             <div className="my-3 flex items-center gap-3 px-5 text-[11px] font-semibold uppercase tracking-wide text-muted">
               <span className="h-px flex-1 bg-border" />
@@ -203,6 +213,7 @@ export function ThreadPanel({
                   onMediaLoad={onMediaLoad}
                   onFlag={onFlag}
                   onTask={onTask}
+                  onNote={notes?.saveMessage}
                 />
               );
             })}
